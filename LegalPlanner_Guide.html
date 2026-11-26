@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Юридический планер v1.10 — Руководство пользователя, развертывание и история версий</title>
+    <style>
+        :root {
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --border: #dbe2ea;
+            --text: #1e293b;
+            --muted: #475569;
+            --accent: #1d4ed8;
+            --accent-soft: #eff6ff;
+            --accent-dark: #1e3a5f;
+            --success: #15803d;
+            --success-soft: #f0fdf4;
+            --warn: #b45309;
+            --warn-soft: #fffbeb;
+            --code-bg: #0f172a;
+            --code-fg: #e2e8f0;
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: "Segoe UI", Arial, sans-serif;
+            font-size: 14px;
+            line-height: 1.6;
+            color: var(--text);
+            background: var(--bg);
+            margin: 0;
+            padding: 24px 16px 48px 16px;
+        }
+        .page {
+            max-width: 1040px;
+            margin: 0 auto;
+        }
+        .hero {
+            background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 65%, #1d4ed8 100%);
+            color: #ffffff;
+            border-radius: 12px;
+            padding: 28px 30px;
+            margin-bottom: 20px;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        }
+        .hero-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .hero h1 {
+            margin: 0 0 6px 0;
+            font-size: 26px;
+            letter-spacing: -0.2px;
+        }
+        .hero .subtitle {
+            margin: 0;
+            color: #cbd5e1;
+            font-size: 14px;
+        }
+        .version-badge {
+            background: rgba(255, 255, 255, 0.16);
+            border: 1px solid rgba(255, 255, 255, 0.35);
+            color: #ffffff;
+            padding: 6px 14px;
+            border-radius: 999px;
+            font-weight: 700;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+        .hero-copyright {
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.22);
+            font-size: 13px;
+            color: #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .hero-copyright a {
+            color: #93c5fd;
+            text-decoration: none;
+        }
+        .hero-copyright a:hover {
+            text-decoration: underline;
+        }
+        .nav {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-bottom: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        .nav-label {
+            font-weight: 700;
+            color: var(--muted);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            margin-right: 6px;
+        }
+        .nav a {
+            display: inline-block;
+            padding: 5px 11px;
+            border-radius: 6px;
+            background: var(--accent-soft);
+            color: var(--accent);
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 13px;
+        }
+        .nav a:hover {
+            background: #dbeafe;
+        }
+        .print-btn {
+            margin-left: auto;
+            background: var(--accent-dark);
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        section {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 22px 26px;
+            margin-bottom: 18px;
+        }
+        h2 {
+            margin: 0 0 14px 0;
+            font-size: 19px;
+            color: #0f172a;
+            border-bottom: 2px solid #e2e8f0;
+            padding-bottom: 8px;
+        }
+        h3 {
+            margin: 18px 0 8px 0;
+            font-size: 15px;
+            color: var(--accent-dark);
+        }
+        p {
+            margin: 0 0 10px 0;
+        }
+        ul, ol {
+            margin: 6px 0 12px 0;
+            padding-left: 22px;
+        }
+        li {
+            margin-bottom: 5px;
+        }
+        .grid-2 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 14px;
+            margin-top: 10px;
+        }
+        .card {
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 14px 16px;
+            background: #fcfdff;
+        }
+        .card h4 {
+            margin: 0 0 6px 0;
+            font-size: 14px;
+            color: var(--accent);
+        }
+        .note {
+            border-left: 4px solid var(--accent);
+            background: var(--accent-soft);
+            padding: 10px 14px;
+            border-radius: 0 6px 6px 0;
+            margin: 12px 0;
+            font-size: 13px;
+        }
+        .warn {
+            border-left: 4px solid var(--warn);
+            background: var(--warn-soft);
+            padding: 10px 14px;
+            border-radius: 0 6px 6px 0;
+            margin: 12px 0;
+            font-size: 13px;
+        }
+        .ok {
+            border-left: 4px solid var(--success);
+            background: var(--success-soft);
+            padding: 10px 14px;
+            border-radius: 0 6px 6px 0;
+            margin: 12px 0;
+            font-size: 13px;
+        }
+        code {
+            font-family: Consolas, "Courier New", monospace;
+            font-size: 12.5px;
+            background: #e2e8f0;
+            color: #0f172a;
+            padding: 1px 5px;
+            border-radius: 4px;
+        }
+        pre {
+            background: var(--code-bg);
+            color: var(--code-fg);
+            padding: 12px 14px;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-family: Consolas, "Courier New", monospace;
+            font-size: 12.5px;
+            line-height: 1.5;
+            margin: 8px 0 12px 0;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 10px 0 14px 0;
+            font-size: 13px;
+        }
+        th {
+            background: #1e3a5f;
+            color: #ffffff;
+            text-align: left;
+            padding: 8px 10px;
+            border: 1px solid #1e3a5f;
+        }
+        td {
+            padding: 8px 10px;
+            border: 1px solid var(--border);
+            vertical-align: top;
+        }
+        tr:nth-child(even) td {
+            background: #f8fafc;
+        }
+        .changelog-item {
+            border-left: 3px solid var(--accent);
+            padding: 2px 0 10px 16px;
+            margin-bottom: 14px;
+            position: relative;
+        }
+        .changelog-item.latest {
+            border-left-color: var(--success);
+        }
+        .ver-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 6px;
+        }
+        .ver-tag {
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 5px;
+            font-weight: 700;
+            font-size: 12.5px;
+            background: var(--accent);
+            color: #ffffff;
+        }
+        .changelog-item.latest .ver-tag {
+            background: var(--success);
+        }
+        .ver-title {
+            font-weight: 700;
+            color: #0f172a;
+            font-size: 14.5px;
+        }
+        .ver-date {
+            font-size: 12px;
+            color: var(--muted);
+        }
+        footer {
+            text-align: center;
+            margin-top: 24px;
+            padding: 18px 20px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+        footer strong {
+            color: #0f172a;
+        }
+        @media print {
+            body {
+                background: #ffffff;
+                padding: 0;
+            }
+            .nav, .print-btn {
+                display: none;
+            }
+            section {
+                border: none;
+                padding: 10px 0;
+                page-break-inside: avoid;
+            }
+            .hero {
+                box-shadow: none;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+        }
+    </style>
+</head>
+<body>
+<div class="page">
+
+    <header class="hero">
+        <div class="hero-top">
+            <div>
+                <h1>Юридический планер — Задачник юрисконсульта</h1>
+                <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов и журнала работы</p>
+            </div>
+            <div class="version-badge">Версия 1.10 &nbsp;|&nbsp; 26.11.2026</div>
+        </div>
+        <div class="hero-copyright">
+            <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
+            <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
+        </div>
+    </header>
+
+    <nav class="nav">
+        <span class="nav-label">Разделы:</span>
+        <a href="#features">Функциональность и применение</a>
+        <a href="#deploy">Развертывание (ПК / Флешка / HDD)</a>
+        <a href="#files">Структура файлов</a>
+        <a href="#hotkeys">Горячие клавиши и советы</a>
+        <a href="#changelog">История изменений по версиям</a>
+        <button class="print-btn" onclick="window.print()">Печать / PDF</button>
+    </nav>
+
+    <!-- =================================================================== -->
+    <!-- РАЗДЕЛ 1: ФУНКЦИОНАЛЬНОСТЬ И ПРИМЕНЕНИЕ                             -->
+    <!-- =================================================================== -->
+    <section id="features">
+        <h2>1. Описание функциональности и применения программы</h2>
+        <p>
+            <strong>Юридический планер</strong> предназначен для систематизации ежедневной работы юрисконсульта,
+            сотрудника юридического отдела или частнопрактикующего юриста. Программа работает полностью автономно
+            (не требует интернета, серверов и подписок), хранит данные в локальной базе SQLite и объединяет в одном окне
+            реестр всех поручений (слева) и детальную рабочую карточку выбранной задачи (справа).
+        </p>
+
+        <div class="grid-2">
+            <div class="card">
+                <h4>Интерактивный дашборд контроля сроков</h4>
+                <p>Пять верхних карточек автоматически подсчитывают текущую нагрузку и работают как мгновенные фильтры по клику:</p>
+                <ul>
+                    <li><strong>Все в работе</strong> — все незавершённые задачи;</li>
+                    <li><strong>Горит (&le; 3 дн.)</strong> — дедлайн наступает сегодня или в ближайшие 3 дня;</li>
+                    <li><strong>Просрочено</strong> — срок исполнения уже истёк;</li>
+                    <li><strong>Процессуальный срок</strong> — задачи с критическим приоритетом;</li>
+                    <li><strong>На согласовании</strong> — документы и проекты в статусе согласования.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Реестр задач, живой поиск и сортировка</h4>
+                <ul>
+                    <li>При запуске записи автоматически выстраиваются <strong>по номеру ID в порядке возрастания</strong> (<code>1, 2, 3…</code>).</li>
+                    <li>Сортировка по любой колонке кликом по заголовку (повторный клик меняет направление ▲/▼).</li>
+                    <li>Цветовая индикация строк: просроченные (красный оттенок), горящие &le; 3 дн. (янтарный), выполненные (приглушённый серый).</li>
+                    <li>Живой поиск с учётом кириллицы по названию, контрагенту, № дела/договора, описанию, категории и ID + фильтры по категории, статусу, приоритету и свитч «Скрыть выполненные».</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Карточка задачи и управление номерами (ID)</h4>
+                <ul>
+                    <li>Поля: порядковый номер <code>№ (ID)</code>, наименование, контрагент / № договора / № дела / кадастровый №, категория, статус, приоритет, дедлайн (встроенный календарь + быстрые кнопки <code>Сегодня</code>, <code>+3</code>, <code>+7</code>, <code>+10</code>, <code>+30 дн.</code>) и подробная правовая позиция.</li>
+                    <li>При удалении ошибочно заведённой задачи новые задачи автоматически занимают минимальный свободный номер без пробелов.</li>
+                    <li>Номер любой задачи можно изменить вручную прямо в карточке (с поддержкой обмена номеров местами), а кнопка <strong>«Нумерация 1..N»</strong> убирает все пропуски одним нажатием.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Промежуточные этапы (чек-лист дела)</h4>
+                <ul>
+                    <li>Пошаговое разбиение сложных поручений с индикатором прогресса (прогресс-бар + счётчик <code>выполнено/всего</code>, мгновенно синхронизирующийся с таблицей).</li>
+                    <li>Автоматический многострочный перенос длинных формулировок без обрезания текста.</li>
+                    <li>По клику на текст этапа или кнопку <strong>«Ред.»</strong> открывается окно полного просмотра, редактирования и копирования текста этапа в буфер обмена.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Документы и вложения (портативное хранилище)</h4>
+                <ul>
+                    <li>Прикрепление любых файлов (DOCX, PDF, XLSX, сканы и т. д.): файлы физически копируются в папку <code>attachments/task_&lt;ID&gt;/</code> рядом с БД.</li>
+                    <li>При совпадении имени автоматически добавляется суффикс даты и времени — существующий файл не затирается.</li>
+                    <li>В базе хранятся только относительные пути — при переносе на флешку или другой ПК все вложения открываются без перепривязки.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Журнал хода работы (хронология)</h4>
+                <ul>
+                    <li>Лента событий по задаче (новые записи сверху) с точной меткой времени <code>ДД.ММ.ГГГГ ЧЧ:ММ</code>.</li>
+                    <li>Ручная фиксация звонков, писем, подач документов, дат заседаний и поручений (быстрая отправка по <code>Ctrl+Enter</code>).</li>
+                    <li>Автоматическое протоколирование создания задачи, смены статуса/дедлайна/приоритета, смены ID и добавления/удаления документов.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Отчёты для руководства и печати</h4>
+                <ul>
+                    <li><strong>Экспорт в Excel (CSV):</strong> выгрузка текущей отфильтрованной выборки в кодировке <code>utf-8-sig</code> с разделителем <code>;</code> — корректно открывается в российском Microsoft Excel двойным кликом.</li>
+                    <li><strong>Отчёт на печать (HTML):</strong> готовая к печати на лист A4 (альбомная ориентация) сводка с показателями KPI, правовой позицией, чек-листом этапов и последней записью из журнала по каждой задаче.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>База данных, перенос и бэкапы (.zip)</h4>
+                <ul>
+                    <li>Кнопка <strong>«Бэкап (.zip)»</strong> создаёт целостный архив (снимок БД через SQLite Backup API + вся папка <code>attachments/</code>) в папке <code>backups/</code>.</li>
+                    <li>Окно <strong>«База данных»</strong> позволяет подключать существующий файл <code>.db</code>, переносить текущую базу с вложениями в другое место, создавать новую пустую БД, сбрасывать путь на портативный по умолчанию и <strong>восстанавливать данные из любого .zip-бэкапа</strong> с автоматическим созданием страховочной копии перед заменой.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h4>Быстрый перенос на внешний носитель и обратно (в 1 клик)</h4>
+                <ul>
+                    <li>Кнопка <strong>«Перенос / Носитель»</strong> на верхней панели открывает мастер двусторонней синхронизации между компьютером и USB-флешкой / внешним диском (или другим стационарным ПК).</li>
+                    <li>Автоматически определяет подключённые диски Windows, запоминает последнюю папку синхронизации и в реальном времени сравнивает актуальность данных (число задач, этапов, вложений и дату последнего изменения с точностью до секунды).</li>
+                    <li>Кнопка <strong>«Отправить программу и данные ТУДА →»</strong> копирует весь комплект (<code>LegalPlanner.exe</code>, руководство, консистентную <code>legal_planner.db</code> и <code>attachments/</code>) для немедленного продолжения работы прямо с носителя.</li>
+                    <li>Кнопка <strong>«← Забрать актуальные данные ОТТУДА сюда»</strong> переносит обновлённую базу и документы с носителя обратно на рабочий или иной стационарный компьютер с автоматической перезагрузкой интерфейса и страховочным бэкапом перед заменой.</li>
+                </ul>
+            </div>
+        </div>
+
+        <h3>Справочники категорий, приоритетов и статусов</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Категории задач</th>
+                    <th>Приоритеты</th>
+                    <th>Статусы исполнения</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>
+                        • Договорная работа<br>
+                        • Суды и претензии<br>
+                        • Закупки (44-ФЗ / 223-ФЗ)<br>
+                        • Недвижимость и реестры<br>
+                        • Аренда и контроль оплат<br>
+                        • Запросы органов / Прочее
+                    </td>
+                    <td>
+                        • Низкий<br>
+                        • Средний<br>
+                        • Высокий<br>
+                        • Критический (Процессуальный срок)
+                    </td>
+                    <td>
+                        • Новая<br>
+                        • В работе<br>
+                        • На согласовании<br>
+                        • Ожидание ответа<br>
+                        • Выполнена<br>
+                        • Отложена
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- РАЗДЕЛ 2: ПОДРОБНАЯ ИНСТРУКЦИЯ ПО РАЗВЕРТЫВАНИЮ                     -->
+    <!-- =================================================================== -->
+    <section id="deploy">
+        <h2>2. Подробная инструкция по развертыванию программы</h2>
+
+        <h3>Вариант 1. Развертывание готовой программы на новом компьютере (Windows 10 / 11)</h3>
+        <div class="ok">
+            <strong>Python не требуется:</strong> после сборки <code>LegalPlanner.exe</code> является полностью автономным приложением и запускается на любом компьютере с 64-битной Windows.
+        </div>
+        <ol>
+            <li>Создайте постоянную рабочую папку на диске, например <code>C:\Юридический планер\</code> или <code>D:\LegalPlanner\</code>. Не размещайте программу внутри системных папок <code>Program Files</code> или <code>Windows</code> (там ограничены права на запись базы данных).</li>
+            <li>Скопируйте в эту папку два файла из каталога <code>dist\</code>:
+                <ul>
+                    <li><code>LegalPlanner.exe</code> — сама программа;</li>
+                    <li><code>LegalPlanner_Guide.html</code> — данная инструкция и история версий (открывается и двойным кликом, и кликом по номеру версии в правом нижнем углу программы).</li>
+                </ul>
+            </li>
+            <li><em>Если переносите уже накопленные данные со старого ПК:</em> дополнительно скопируйте рядом файл <code>legal_planner.db</code> и папку <code>attachments\</code> (при необходимости и <code>backups\</code>). Перед копированием обязательно закройте программу на старом ПК, чтобы завершилась запись WAL-журнала.</li>
+            <li>Создайте ярлык на Рабочий стол: нажмите правой кнопкой мыши по <code>LegalPlanner.exe</code> &rarr; <strong>Отправить &rarr; Рабочий стол (создать ярлык)</strong>.</li>
+            <li>Запустите <code>LegalPlanner.exe</code>. При первом запуске на чистом ПК программа автоматически создаст рядом с собой <code>legal_planner.db</code>, <code>attachments\</code> и <code>backups\</code>.</li>
+        </ol>
+
+        <h3>Вариант 2. Развертывание на USB-флешке (портативный режим «всё с собой»)</h3>
+        <ol>
+            <li>Создайте на флешке папку, например <code>E:\LegalPlanner\</code>.</li>
+            <li>Поместите в неё <code>LegalPlanner.exe</code> и <code>LegalPlanner_Guide.html</code> (и, если переходите с ПК на флешку, скопируйте туда же существующие <code>legal_planner.db</code> и папку <code>attachments\</code>).</li>
+            <li>Убедитесь, что в файле <code>planner_config.json</code> (если он есть рядом с <code>.exe</code>) не прописан жёсткий локальный путь к диску <code>C:</code> — при переносе на флешку лучше удалить <code>planner_config.json</code> либо нажать в программе <strong>«База данных» &rarr; «Сбросить на путь по умолчанию»</strong>.</li>
+            <li>Программа автоматически определяет текущую букву флешки (<code>E:</code>, <code>F:</code>, <code>G:</code> — не имеет значения) и открывает <code>legal_planner.db</code> и все вложения строго из папки флешки.</li>
+        </ol>
+        <div class="ok">
+            <strong>Быстрый ежедневный перенос в 1 клик (с версии 1.10):</strong> не нужно копировать файлы вручную через Проводник. В конце рабочего дня подключите флешку или внешний диск, нажмите в программе кнопку <strong>«Перенос / Носитель»</strong>, выберите диск (папка запомнится автоматически) и нажмите <strong>«Отправить программу и данные ТУДА &rarr;»</strong>. На другом компьютере откройте программу с флешки и продолжайте работу; по возвращении либо нажмите в копии на флешке <strong>«Отправить программу и данные ТУДА &rarr;»</strong> (указав папку на стационарном ПК), либо откройте программу на рабочем ПК и нажмите <strong>«&larr; Забрать актуальные данные ОТТУДА сюда»</strong>. Программа сама сравнит время изменения обеих баз, предупредит при попытке затереть более свежую версию и перед перезаписью создаст страховочный бэкап в <code>backups\</code>.
+        </div>
+        <div class="warn">
+            <strong>Важно при работе с флешки:</strong> всегда сначала закрывайте окно программы (крестиком), ждите 2–3 секунды и только затем выполняйте «Безопасное извлечение устройства» в Windows. Это гарантирует целостность базы данных и отсутствие потерь данных. Регулярно делайте копию кнопкой <strong>«Бэкап (.zip)»</strong> и периодически дублируйте архивы из <code>backups\</code> на компьютер.
+        </div>
+
+        <h3>Вариант 3. Развертывание на внешнем жёстком диске (HDD / SSD)</h3>
+        <p>Поддерживаются два удобных сценария работы с внешним накопителем:</p>
+        <ul>
+            <li><strong>Сценарий А — полностью портативная папка на внешнем диске:</strong> полностью аналогичен работе с флешкой (скопируйте <code>LegalPlanner.exe</code>, <code>LegalPlanner_Guide.html</code>, <code>legal_planner.db</code> и <code>attachments\</code> в папку на внешнем HDD/SSD и запускайте прямо оттуда на любом ПК).</li>
+            <li><strong>Сценарий Б — программа на компьютере, а база данных на внешнем диске:</strong>
+                <ol>
+                    <li>Запустите <code>LegalPlanner.exe</code> на компьютере и нажмите <strong>«База данных»</strong> на верхней панели.</li>
+                    <li>Если база уже лежит на внешнем диске — нажмите <strong>«Подключить существующую БД...»</strong> и выберите файл <code>.db</code> на внешнем диске.</li>
+                    <li>Если база пока на компьютере и вы хотите перенести её на внешний диск — отметьте галочку <em>«Копировать папку вложений (attachments)»</em>, нажмите <strong>«Перенести текущую базу в...»</strong> и укажите папку на внешнем диске.</li>
+                    <li>Выбранный путь сохранится в <code>planner_config.json</code>. Если внешний диск окажется отключён при запуске, программа не завершится с ошибкой, а предупредит и временно откроет локальную базу по умолчанию.</li>
+                </ol>
+            </li>
+        </ul>
+
+        <h3>Вариант 4. Сборка .exe из исходников на новом компьютере (для разработчика)</h3>
+        <ol>
+            <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
+            <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v1.10.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
+        </ol>
+
+        <h3>Обновление программы на новую версию без потери данных</h3>
+        <ol>
+            <li>Закройте работающий <code>LegalPlanner.exe</code>.</li>
+            <li>Скопируйте в рабочую папку новые <code>LegalPlanner.exe</code> и <code>LegalPlanner_Guide.html</code> с заменой старых файлов.</li>
+            <li><strong>Не удаляйте</strong> <code>legal_planner.db</code>, <code>attachments\</code>, <code>backups\</code> и <code>planner_config.json</code> — все задачи, этапы, журнал, документы и выбранная тема оформления автоматически сохранятся.</li>
+        </ol>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- РАЗДЕЛ 3: СТРУКТУРА ФАЙЛОВ                                          -->
+    <!-- =================================================================== -->
+    <section id="files">
+        <h2>3. Структура рабочей папки программы</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th style="width: 240px;">Файл / Папка</th>
+                    <th>Назначение</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>LegalPlanner.exe</code></td>
+                    <td>Исполняемый файл приложения с вшитой юридической иконкой «Весы правосудия» (автономный, не требует установленного Python и отдельного файла иконки).</td>
+                </tr>
+                <tr>
+                    <td><code>LegalPlanner_Guide.html</code></td>
+                    <td>Руководство пользователя, инструкция по развертыванию и полная история изменений по версиям.</td>
+                </tr>
+                <tr>
+                    <td><code>legal_planner.db</code></td>
+                    <td>Локальная база данных SQLite (задачи, этапы, ссылки на вложения, журнал работы, настройки темы).</td>
+                </tr>
+                <tr>
+                    <td><code>attachments\</code></td>
+                    <td>Хранилище прикреплённых документов, разложенное по подпапкам <code>task_&lt;ID&gt;\</code>.</td>
+                </tr>
+                <tr>
+                    <td><code>backups\</code></td>
+                    <td>Полные резервные копии (<code>legal_planner_backup_*.zip</code>) и автоматические страховочные копии перед восстановлением (<code>pre_restore_safety_*.zip</code>).</td>
+                </tr>
+                <tr>
+                    <td><code>planner_config.json</code></td>
+                    <td>Необязательный локальный файл конфигурации пути к пользовательской БД (создаётся при смене расположения базы через кнопку «База данных»).</td>
+                </tr>
+            </tbody>
+        </table>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- РАЗДЕЛ 4: ГОРЯЧИЕ КЛАВИШИ И СОВЕТЫ                                  -->
+    <!-- =================================================================== -->
+    <section id="hotkeys">
+        <h2>4. Горячие клавиши и практические советы</h2>
+        <ul>
+            <li><code>Ctrl+C</code>, <code>Ctrl+V</code>, <code>Ctrl+X</code>, <code>Ctrl+A</code> — копирование, вставка, вырезание и выделение всего текста в любых полях программы работают <strong>на обеих раскладках (RU и EN)</strong>; также везде доступно контекстное меню по правой кнопке мыши.</li>
+            <li><code>Enter</code> в строке ввода нового этапа — мгновенное добавление этапа в список.</li>
+            <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
+            <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
+            <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 1.10 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+        </ul>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- РАЗДЕЛ 5: ПОЛНАЯ ИСТОРИЯ ИЗМЕНЕНИЙ ПО ВЕРСИЯМ (CHANGELOG)           -->
+    <!-- =================================================================== -->
+    <section id="changelog">
+        <h2>5. История изменений по версиям</h2>
+        <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
+
+        <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v1.10</span>
+                <span class="ver-title">Двусторонний перенос программы и данных на внешний носитель и обратно в 1 клик</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>На верхнюю панель добавлена кнопка <strong>«Перенос / Носитель»</strong> и мастер двусторонней синхронизации (<code>PortableSyncDialog</code>) для сценария «рабочий ПК &rarr; флешка/внешний диск &rarr; продолжение работы с носителя &rarr; возврат актуальных данных на рабочий или другой стационарный ПК».</li>
+                <li>Реализован автопоиск подключённых съёмных и внешних дисков Windows (<code>list_available_drives</code>) с запоминанием последней папки синхронизации в локальном <code>planner_config.json</code>.</li>
+                <li>Добавлено живое сравнение актуальности баз данных (<code>inspect_planner_folder</code>) с защитным предупреждением при попытке перезаписать более свежую базу и автоматическим созданием страховочного архива <code>backups/pre_sync_safety_*.zip</code> перед любой заменой.</li>
+                <li>Метод <code>export_portable_to_folder</code> атомарно переносит <code>LegalPlanner.exe</code>, руководство <code>LegalPlanner_Guide.html</code>, консистентный снимок <code>legal_planner.db</code> (через SQLite Online Backup API) и папку <code>attachments/</code> без жёсткой привязки к букве диска.</li>
+                <li>Метод <code>import_data_from_folder</code> переносит обновлённую БД и вложения с внешнего носителя обратно на стационарный компьютер с безопасным откатом при блокировке файлов и мгновенной перезагрузкой интерфейса.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.9</span>
+                <span class="ver-title">Фирменная юридическая иконка (Весы правосудия) для .exe, окна и панели задач</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Создана многоразмерная иконка <code>app_icon.ico</code> (16&times;16 &ndash; 256&times;256) в юридической тематике: золотые Весы правосудия на тёмно-синем щите с золотой окантовкой.</li>
+                <li>Иконка вшивается непосредственно внутрь исполняемого файла <code>LegalPlanner.exe</code> (флаги <code>--icon</code> и <code>--add-data</code> в <code>build_exe.bat</code>), поэтому отдельный файл <code>.ico</code> рядом с готовым <code>.exe</code> не требуется.</li>
+                <li>Одинаковая иконка отображается на файле <code>LegalPlanner.exe</code> в Проводнике Windows, в панели задач Windows (через <code>SetCurrentProcessExplicitAppUserModelID</code>), в левом верхнем углу главного окна и во всех всплывающих диалогах (календарь, редактирование этапа, управление БД) с защитой от отложенного сброса иконки библиотекой <code>CustomTkinter</code>.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.8</span>
+                <span class="ver-title">Автосортировка реестра по ID при запуске и встроенная документация сборки</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>При запуске программы (а также после смены или восстановления БД) записи в таблице «Реестр задач» автоматически выстраиваются по номеру <strong>ID в порядке возрастания</strong> (<code>1, 2, 3…</code>).</li>
+                <li>Унифицирована сортировка по умолчанию в методе <code>DatabaseManager.get_tasks()</code> (<code>ORDER BY t.id ASC</code>).</li>
+                <li>Создан и включён в комплект сборки самодостаточный файл документации <code>LegalPlanner_Guide.html</code> с историей версий, подробной инструкцией по развертыванию (новый ПК, флешка, внешний HDD/SSD), описанием функциональности и копирайтом разработчика.</li>
+                <li>Обновлён сборщик <code>build_exe.bat</code>: документация <code>LegalPlanner_Guide.html</code> автоматически копируется в папку <code>dist\</code> рядом с готовым <code>LegalPlanner.exe</code>.</li>
+                <li>Добавлено открытие руководства <code>LegalPlanner_Guide.html</code> по клику на версию и копирайт разработчика в правом нижнем углу статус-бара, а также вывод копирайта в подвале печатного HTML-отчёта.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.7</span>
+                <span class="ver-title">Восстановление базы данных и вложений из .zip-бэкапа</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>В окне «База данных» добавлена кнопка <strong>«Восстановить базу и вложения из бэкапа (.zip)...»</strong>.</li>
+                <li>Реализована предварительная проверка архива (<code>inspect_backup</code>): валидация формата ZIP, защита от небезопасных путей (Zip Slip), проверка структуры SQLite и показ точного числа задач, этапов и файлов до подтверждения.</li>
+                <li>Перед заменой данных автоматически создаётся страховочный бэкап текущего состояния (<code>backups/pre_restore_safety_*.zip</code>) и предусмотрен откат при блокировке открытых файлов Windows.</li>
+                <li>Реализована автоматическая перезагрузка темы, фильтров, дашборда и реестра без перезапуска приложения.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.6</span>
+                <span class="ver-title">Редактирование ID, автонумерация без пробелов и новая версионность 1.x</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Новые задачи автоматически получают минимальный свободный порядковый номер (<code>get_next_free_task_id</code>), исключая пробелы после удаления ошибочно заведённых задач.</li>
+                <li>В карточку задачи добавлено редактируемое поле <strong>«№ (ID) *»</strong> с поддержкой переноса на свободный номер и обмена номеров двух задач местами (с полной перепривязкой этапов, журнала, записей вложений и папок <code>attachments/task_&lt;ID&gt;/</code>).</li>
+                <li>В шапку реестра добавлена кнопка <strong>«Нумерация 1..N»</strong> для мгновенного устранения всех пропусков в нумерации.</li>
+                <li>Установлена схема версионности вида <code>1.X</code> (последовательное увеличение второго номера версии).</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.5 (ранее 6.0)</span>
+                <span class="ver-title">Выбор, перенос и смена пути к рабочей базе данных в интерфейсе</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>На верхнюю панель добавлена кнопка <strong>«База данных»</strong> и диалог управления расположением БД (подключение существующего файла <code>.db</code>, перенос текущей базы вместе с <code>attachments/</code>, создание новой пустой БД, сброс на путь по умолчанию).</li>
+                <li>Сохранение пользовательского пути в <code>planner_config.json</code> и защитный откат на базу по умолчанию при недоступности внешнего диска.</li>
+                <li>Постоянное отображение активного пути к БД в нижней строке состояния.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.4 (ранее 5.0)</span>
+                <span class="ver-title">Полный просмотр и редактирование этапов, отображение версии</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Переработан рендер вкладки «Этапы»: длинные описания автоматически переносятся по строкам по ширине панели и больше не обрезаются у правого края.</li>
+                <li>Добавлено модальное окно просмотра, копирования и редактирования текста этапа по клику на текст или кнопку <strong>«Ред.»</strong> (метод <code>update_subtask</code> в БД).</li>
+                <li>Внедрена единая синхронизированная версия программы и сборщика (отображается в заголовке окна, верхней шапке, статус-баре и HTML-отчёте).</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.3 (ранее 4.0)</span>
+                <span class="ver-title">Стабильное сохранение темы, чистый автосборщик и копирайт</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Повышена надёжность сохранения темы в SQLite (принудительный <code>PRAGMA wal_checkpoint(TRUNCATE)</code>, повторная синхронизация темы после старта окна и сохранение при закрытии <code>WM_DELETE_WINDOW</code>).</li>
+                <li>Исправлен синтаксис <code>build_exe.bat</code> (устранено мгновенное закрытие окна из-за круглых скобок в блоках <code>IF</code>), добавлена автоматическая очистка кеша PyInstaller перед сборкой.</li>
+                <li>Добавлена подпись с копирайтом разработчика в нижней строке состояния.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.2 (ранее 3.0)</span>
+                <span class="ver-title">Сохранение выбранной темы оформления в базе данных</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>В <code>database.py</code> добавлена таблица настроек <code>settings</code> и методы <code>get_setting</code> / <code>set_setting</code>.</li>
+                <li>Приложение запоминает последнюю выбранную тему (Светлая / Тёмная) и применяет её при следующем запуске.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.1 (ранее 2.0)</span>
+                <span class="ver-title">Исправление контрастности и фона подписей в светлой теме</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Устранён баг <code>CustomTkinter</code> с затемнением фонов подписей полей внутри прокручиваемых вкладок при переключении с тёмной темы на светлую.</li>
+                <li>Повышена контрастность вкладок и карточек этапов, вложений и журнала в светлой теме.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
+            <div class="ver-head">
+                <span class="ver-tag">v1.0</span>
+                <span class="ver-title">Базовый релиз приложения «Юридический планер»</span>
+                <span class="ver-date">26.11.2026</span>
+            </div>
+            <ul>
+                <li>Реализована архитектура БД SQLite (<code>tasks</code>, <code>subtasks</code>, <code>attachments</code>, <code>logs</code>) с каскадным удалением и регистронезависимым поиском по кириллице (<code>PY_LOWER</code>).</li>
+                <li>Построен интерфейс Master-Detail (<code>CustomTkinter</code> + стилизованный <code>ttk.Treeview</code>), дашборд с 5 фильтрами, встроенный календарь без <code>tkcalendar</code>, глобальные горячие клавиши Windows для русской раскладки, контекстное меню ПКМ, экспорт в Excel (CSV <code>utf-8-sig</code>), печатный HTML-отчёт и полное резервное копирование в <code>.zip</code>.</li>
+                <li>Подготовлен портативный режим работы и автоматический сборщик <code>build_exe.bat</code> под <code>PyInstaller</code>.</li>
+            </ul>
+        </div>
+    </section>
+
+    <footer>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 1.10</strong><br>
+        &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
+        E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
+    </footer>
+
+</div>
+</body>
+</html>
