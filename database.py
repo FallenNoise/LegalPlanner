@@ -1,0 +1,2687 @@
+# -*- coding: utf-8 -*-
+"""
+Модуль работы с локальной базой данных, вложениями, настройками, отчетами и резервными копиями
+для приложения «Юридический планер / Задачник юрисконсульта».
+"""
+
+from __future__ import annotations
+
+import csv
+import html
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import zipfile
+from contextlib import contextmanager
+from datetime import date, datetime
+from typing import Any, Iterator, Optional
+
+
+# =============================================================================
+# Версия и справочники приложения (единый источник истины для database.py и main.py)
+# =============================================================================
+
+APP_VERSION: str = "1.10"
+DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
+GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
+APP_ICON_FILENAME: str = "app_icon.ico"
+
+CATEGORIES: tuple[str, ...] = (
+    "Договорная работа",
+    "Суды и претензии",
+    "Закупки (44-ФЗ / 223-ФЗ)",
+    "Недвижимость и реестры",
+    "Аренда и контроль оплат",
+    "Запросы органов / Прочее",
+)
+
+PRIORITIES: tuple[str, ...] = (
+    "Низкий",
+    "Средний",
+    "Высокий",
+    "Критический (Процессуальный срок)",
+)
+
+PRIORITY_WEIGHTS: dict[str, int] = {
+    "Низкий": 1,
+    "Средний": 2,
+    "Высокий": 3,
+    "Критический (Процессуальный срок)": 4,
+}
+
+STATUSES: tuple[str, ...] = (
+    "Новая",
+    "В работе",
+    "На согласовании",
+    "Ожидание ответа",
+    "Выполнена",
+    "Отложена",
+)
+
+STATUS_COMPLETED = "Выполнена"
+STATUS_APPROVAL = "На согласовании"
+PRIORITY_PROCEDURAL = "Критический (Процессуальный срок)"
+
+DATE_FORMAT_RU = "%d.%m.%Y"
+DATE_FORMAT_ISO = "%Y-%m-%d"
+DATETIME_FORMAT_RU = "%d.%m.%Y %H:%M"
+
+
+# =============================================================================
+# Утилиты портативности и дат
+# =============================================================================
+
+def get_base_dir() -> str:
+    """
+    Возвращает корневую директорию приложения для полной портативности (режим флешки).
+    При запуске из собранного PyInstaller .exe — папку рядом с исполняемым файлом,
+    при запуске из исходников — папку с текущим .py файлом.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_resource_path(filename: str) -> str:
+    """
+    Возвращает путь к встроенному ресурсу приложения (например, app_icon.ico).
+    Сначала ищет внутри распакованного бандла PyInstaller (_MEIPASS),
+    затем рядом с исполняемым файлом или исходниками.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = os.path.join(meipass, filename)
+        if os.path.isfile(bundled):
+            return bundled
+
+    base_candidate = os.path.join(get_base_dir(), filename)
+    if os.path.isfile(base_candidate):
+        return base_candidate
+
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+
+
+def now_ru_str() -> str:
+    """Возвращает текущие дату и время в формате ДД.ММ.ГГГГ ЧЧ:ММ."""
+    return datetime.now().strftime(DATETIME_FORMAT_RU)
+
+
+def parse_date_to_iso(date_str: Optional[str]) -> str:
+    """
+    Преобразует строку даты (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД) в ISO-формат ГГГГ-ММ-ДД.
+    Пустая строка возвращается как "".
+    При некорректной дате выбрасывает ValueError.
+    """
+    if not date_str or not date_str.strip():
+        return ""
+    cleaned = date_str.strip()
+    for fmt in (DATE_FORMAT_RU, DATE_FORMAT_ISO):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return dt.strftime(DATE_FORMAT_ISO)
+        except ValueError:
+            continue
+    raise ValueError(
+        f"Некорректный формат даты: «{cleaned}». Ожидается формат ДД.ММ.ГГГГ."
+    )
+
+
+def format_iso_to_ru(iso_str: Optional[str]) -> str:
+    """Преобразует ISO-дату ГГГГ-ММ-ДД в отображаемый формат ДД.ММ.ГГГГ."""
+    if not iso_str or not iso_str.strip():
+        return ""
+    cleaned = iso_str.strip()
+    for fmt in (DATE_FORMAT_ISO, DATE_FORMAT_RU):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return dt.strftime(DATE_FORMAT_RU)
+        except ValueError:
+            continue
+    return cleaned
+
+
+def calculate_days_left(iso_deadline: Optional[str]) -> Optional[int]:
+    """
+    Вычисляет количество календарных дней до дедлайна.
+    Отрицательное значение означает просрочку, 0 — дедлайн сегодня,
+    None — дедлайн не задан.
+    """
+    if not iso_deadline or not iso_deadline.strip():
+        return None
+    try:
+        target = datetime.strptime(iso_deadline.strip(), DATE_FORMAT_ISO).date()
+        return (target - date.today()).days
+    except ValueError:
+        return None
+
+
+CONFIG_FILENAME = "planner_config.json"
+
+
+def get_config_path() -> str:
+    """Возвращает путь к файлу локальной конфигурации рядом с программой."""
+    return os.path.join(get_base_dir(), CONFIG_FILENAME)
+
+
+def get_default_db_path() -> str:
+    """Возвращает путь к базе данных по умолчанию (портативно рядом с программой)."""
+    return os.path.join(get_base_dir(), "legal_planner.db")
+
+
+def _same_path(path_a: str, path_b: str) -> bool:
+    """Сравнивает два файловых пути с учетом регистра ОС (Windows)."""
+    return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
+
+
+def _load_local_config() -> dict[str, Any]:
+    """Читает локальный JSON-конфиг planner_config.json рядом с программой."""
+    cfg_path = get_config_path()
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError, TypeError):
+            pass
+    return {}
+
+
+def _save_local_config(data: dict[str, Any]) -> None:
+    """Сохраняет локальный JSON-конфиг planner_config.json рядом с программой."""
+    cfg_path = get_config_path()
+    os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_configured_db_path() -> str:
+    """
+    Читает сохраненный путь к рабочей БД из planner_config.json.
+    Если файл отсутствует, поврежден или путь пуст — возвращает путь по умолчанию.
+    """
+    data = _load_local_config()
+    raw_path = str(data.get("db_path", "") or "").strip()
+    if raw_path:
+        return os.path.abspath(raw_path)
+    return get_default_db_path()
+
+
+def save_configured_db_path(db_path: Optional[str]) -> str:
+    """
+    Сохраняет выбранный путь к БД в planner_config.json рядом с программой,
+    сохраняя остальные локальные настройки (например, папку синхронизации).
+    """
+    default_path = get_default_db_path()
+    cleaned = (db_path or "").strip()
+    if not cleaned or _same_path(cleaned, default_path):
+        stored_value = ""
+        effective_path = default_path
+    else:
+        effective_path = os.path.abspath(cleaned)
+        stored_value = effective_path
+
+    data = _load_local_config()
+    data["db_path"] = stored_value
+    _save_local_config(data)
+    return effective_path
+
+
+def load_sync_target_dir() -> str:
+    """Возвращает последнюю сохраненную папку для переноса/синхронизации."""
+    data = _load_local_config()
+    return str(data.get("sync_target_dir", "") or "").strip()
+
+
+def save_sync_target_dir(folder_path: str) -> None:
+    """Сохраняет последнюю использованную папку переноса/синхронизации в локальный конфиг."""
+    data = _load_local_config()
+    cleaned = (folder_path or "").strip()
+    data["sync_target_dir"] = os.path.abspath(cleaned) if cleaned else ""
+    _save_local_config(data)
+
+
+def _is_nested_or_same_path(path_a: str, path_b: str) -> bool:
+    """Проверяет, совпадают ли пути или является ли одна папка вложенной в другую."""
+    norm_a = os.path.normcase(os.path.abspath(path_a))
+    norm_b = os.path.normcase(os.path.abspath(path_b))
+    if norm_a == norm_b:
+        return True
+    try:
+        common = os.path.commonpath([norm_a, norm_b])
+        return common in (norm_a, norm_b)
+    except ValueError:
+        return False
+
+
+def list_available_drives() -> list[dict[str, Any]]:
+    """
+    Возвращает список доступных дисков Windows (в первую очередь съемных USB-флешек
+    и внешних HDD/SSD) с меткой тома и признаком наличия папки Юридического планера.
+    """
+    drives: list[dict[str, Any]] = []
+    if sys.platform != "win32":
+        return drives
+
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        bitmask = kernel32.GetLogicalDrives()
+        current_drive = os.path.splitdrive(os.path.abspath(get_base_dir()))[0].upper()
+
+        for idx in range(26):
+            if not (bitmask & (1 << idx)):
+                continue
+            letter = chr(ord("A") + idx)
+            root = f"{letter}:\\"
+            drive_type = kernel32.GetDriveTypeW(root)
+            # 2 = DRIVE_REMOVABLE (флешка), 3 = DRIVE_FIXED (локальный или внешний USB HDD/SSD)
+            if drive_type not in (2, 3):
+                continue
+
+            vol_buf = ctypes.create_unicode_buffer(256)
+            fs_buf = ctypes.create_unicode_buffer(256)
+            label = ""
+            try:
+                ok = kernel32.GetVolumeInformationW(
+                    root, vol_buf, 256, None, None, None, fs_buf, 256
+                )
+                if ok:
+                    label = vol_buf.value.strip()
+            except Exception:
+                label = ""
+
+            # Ищем существующую папку планера на этом диске
+            suggested_folder = os.path.join(root, "Юридический планер")
+            for candidate in (
+                os.path.join(root, "Юридический планер"),
+                os.path.join(root, "LegalPlanner"),
+                root,
+            ):
+                if os.path.isfile(os.path.join(candidate, "legal_planner.db")):
+                    suggested_folder = candidate
+                    break
+
+            is_removable = drive_type == 2
+            is_current = f"{letter}:" == current_drive
+            type_label = "Съемный носитель" if is_removable else "Локальный / внешний диск"
+            display_label = f"{letter}:\\"
+            if label:
+                display_label += f" ({label})"
+            display_label += f" — {type_label}"
+            if is_current:
+                display_label += " [текущий]"
+
+            drives.append(
+                {
+                    "letter": f"{letter}:",
+                    "root": root,
+                    "label": label,
+                    "is_removable": is_removable,
+                    "is_current": is_current,
+                    "type_label": type_label,
+                    "display": display_label,
+                    "suggested_folder": suggested_folder,
+                }
+            )
+    except Exception:
+        return []
+
+    # Сначала съемные носители, затем не-текущие диски (внешние HDD / D:), в конце текущий диск
+    drives.sort(
+        key=lambda d: (
+            0 if (d["is_removable"] and not d["is_current"]) else (1 if not d["is_current"] else 2),
+            d["letter"],
+        )
+    )
+    return drives
+
+
+def find_db_file_in_folder(folder_path: str) -> Optional[str]:
+    """Ищет файл базы данных SQLite в указанной папке (приоритет у legal_planner.db)."""
+    if not folder_path or not os.path.isdir(folder_path):
+        return None
+    default_candidate = os.path.join(folder_path, "legal_planner.db")
+    if os.path.isfile(default_candidate):
+        return os.path.abspath(default_candidate)
+
+    for fname in sorted(os.listdir(folder_path)):
+        if fname.lower().endswith((".db", ".sqlite", ".sqlite3")):
+            full = os.path.join(folder_path, fname)
+            if os.path.isfile(full):
+                return os.path.abspath(full)
+    return None
+
+
+def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
+    """
+    Анализирует произвольную папку (на ПК, флешке или внешнем диске) и возвращает сводку:
+    наличие программы, БД, число задач/этапов/вложений и точную метку последнего обновления.
+    """
+    cleaned = (folder_path or "").strip()
+    if not cleaned:
+        return {
+            "folder": "",
+            "exists": False,
+            "has_exe": False,
+            "has_db": False,
+            "db_path": "",
+            "tasks_count": 0,
+            "subtasks_count": 0,
+            "logs_count": 0,
+            "attachments_count": 0,
+            "last_updated_str": "—",
+            "last_updated_ts": 0.0,
+            "error": "",
+        }
+
+    abs_folder = os.path.abspath(cleaned)
+    exists = os.path.isdir(abs_folder)
+    has_exe = exists and os.path.isfile(os.path.join(abs_folder, "LegalPlanner.exe"))
+    db_path = find_db_file_in_folder(abs_folder) if exists else None
+
+    attachments_count = 0
+    att_dir = os.path.join(abs_folder, "attachments")
+    if os.path.isdir(att_dir):
+        for _root, _dirs, files in os.walk(att_dir):
+            attachments_count += len(files)
+
+    result: dict[str, Any] = {
+        "folder": abs_folder,
+        "exists": exists,
+        "has_exe": has_exe,
+        "has_db": False,
+        "db_path": db_path or os.path.join(abs_folder, "legal_planner.db"),
+        "tasks_count": 0,
+        "subtasks_count": 0,
+        "logs_count": 0,
+        "attachments_count": attachments_count,
+        "last_updated_str": "—",
+        "last_updated_ts": 0.0,
+        "error": "",
+    }
+
+    if not db_path or not os.path.isfile(db_path):
+        return result
+
+    try:
+        validate_sqlite_file(db_path)
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if "tasks" not in tables:
+                result["error"] = "Файл БД не содержит таблицу tasks."
+                return result
+
+            tasks_count = int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+            subtasks_count = (
+                int(conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
+                if "subtasks" in tables
+                else 0
+            )
+            logs_count = (
+                int(conn.execute("SELECT COUNT(*) FROM logs").fetchone()[0])
+                if "logs" in tables
+                else 0
+            )
+
+            max_ts = os.path.getmtime(db_path)
+            wal_path = db_path + "-wal"
+            if os.path.isfile(wal_path):
+                max_ts = max(max_ts, os.path.getmtime(wal_path))
+
+            latest_record_dt: Optional[datetime] = None
+            for tbl, col in (("tasks", "updated_at"), ("logs", "created_at")):
+                if tbl not in tables:
+                    continue
+                for (val,) in conn.execute(f"SELECT {col} FROM {tbl}").fetchall():
+                    if not val:
+                        continue
+                    try:
+                        parsed = datetime.strptime(str(val).strip(), DATETIME_FORMAT_RU)
+                        if latest_record_dt is None or parsed > latest_record_dt:
+                            latest_record_dt = parsed
+                    except ValueError:
+                        continue
+
+            if latest_record_dt is not None:
+                max_ts = max(max_ts, latest_record_dt.timestamp())
+
+            result["has_db"] = True
+            result["tasks_count"] = tasks_count
+            result["subtasks_count"] = subtasks_count
+            result["logs_count"] = logs_count
+            result["last_updated_ts"] = max_ts
+            result["last_updated_str"] = datetime.fromtimestamp(max_ts).strftime(
+                "%d.%m.%Y %H:%M:%S"
+            )
+        finally:
+            conn.close()
+    except Exception as exc:
+        result["error"] = str(exc)
+
+    return result
+
+
+def validate_sqlite_file(file_path: str) -> None:
+    """
+    Проверяет, что существующий непустой файл является корректной базой данных SQLite,
+    чтобы предотвратить случайное повреждение посторонних файлов.
+    """
+    if not os.path.exists(file_path):
+        return
+    if os.path.isdir(file_path):
+        raise ValueError(f"Указанный путь является папкой, а не файлом БД:\n{file_path}")
+    if os.path.getsize(file_path) == 0:
+        return
+
+    with open(file_path, "rb") as f:
+        header = f.read(16)
+    if header != b"SQLite format 3\x00":
+        raise ValueError(
+            "Выбранный файл не является базой данных SQLite.\n"
+            "Выберите корректный файл с расширением .db или создайте новую базу."
+        )
+
+    conn = sqlite3.connect(file_path, timeout=10.0)
+    try:
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1;").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"Файл базы данных поврежден или недоступен:\n{exc}") from exc
+    finally:
+        conn.close()
+
+
+def _py_lower(value: Optional[str]) -> str:
+    """Пользовательская SQL-функция регистронезависимого сравнения для кириллицы."""
+    if value is None:
+        return ""
+    return str(value).casefold()
+
+
+# =============================================================================
+# Основной класс управления базой данных
+# =============================================================================
+
+class DatabaseManager:
+    """Управляет SQLite-базой, настройками, вложениями, журналом, отчетами и бэкапами."""
+
+    DB_FILENAME = "legal_planner.db"
+    ATTACHMENTS_DIRNAME = "attachments"
+    BACKUPS_DIRNAME = "backups"
+
+    def __init__(
+        self,
+        base_dir: Optional[str] = None,
+        db_path: Optional[str] = None,
+    ) -> None:
+        if db_path:
+            resolved_db = os.path.abspath(db_path)
+            self.db_path: str = resolved_db
+            self.base_dir: str = os.path.dirname(resolved_db)
+            self.db_filename: str = os.path.basename(resolved_db)
+        elif base_dir:
+            self.base_dir = os.path.abspath(base_dir)
+            self.db_filename = self.DB_FILENAME
+            self.db_path = os.path.join(self.base_dir, self.db_filename)
+        else:
+            resolved_db = load_configured_db_path()
+            self.db_path = os.path.abspath(resolved_db)
+            self.base_dir = os.path.dirname(self.db_path)
+            self.db_filename = os.path.basename(self.db_path)
+
+        validate_sqlite_file(self.db_path)
+
+        self.attachments_dir: str = os.path.join(self.base_dir, self.ATTACHMENTS_DIRNAME)
+        self.backups_dir: str = os.path.join(self.base_dir, self.BACKUPS_DIRNAME)
+
+        os.makedirs(self.base_dir, exist_ok=True)
+        os.makedirs(self.attachments_dir, exist_ok=True)
+        os.makedirs(self.backups_dir, exist_ok=True)
+
+        self._init_database()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Открывает соединение SQLite с включенными внешними ключами и PY_LOWER."""
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.create_function("PY_LOWER", 1, _py_lower)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_database(self) -> None:
+        """Создает таблицы и индексы, если они еще не существуют."""
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title       TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category    TEXT NOT NULL DEFAULT 'Договорная работа',
+                    priority    TEXT NOT NULL DEFAULT 'Средний',
+                    status      TEXT NOT NULL DEFAULT 'Новая',
+                    entity_ref  TEXT NOT NULL DEFAULT '',
+                    created_at  TEXT NOT NULL,
+                    deadline    TEXT NOT NULL DEFAULT '',
+                    updated_at  TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS subtasks (
+                    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id  INTEGER NOT NULL,
+                    title    TEXT NOT NULL,
+                    is_done  INTEGER NOT NULL DEFAULT 0 CHECK (is_done IN (0, 1)),
+                    position INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS attachments (
+                    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id  INTEGER NOT NULL,
+                    filename TEXT NOT NULL,
+                    rel_path TEXT NOT NULL,
+                    added_at TEXT NOT NULL,
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS logs (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id    INTEGER NOT NULL,
+                    note       TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key   TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tasks_status   ON tasks(status);
+                CREATE INDEX IF NOT EXISTS idx_tasks_priority ON tasks(priority);
+                CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category);
+                CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON tasks(deadline);
+                CREATE INDEX IF NOT EXISTS idx_subtasks_task  ON subtasks(task_id, position, id);
+                CREATE INDEX IF NOT EXISTS idx_attach_task    ON attachments(task_id, id);
+                CREATE INDEX IF NOT EXISTS idx_logs_task      ON logs(task_id, id DESC);
+                """
+            )
+
+    # -------------------------------------------------------------------------
+    # Настройки приложения (settings)
+    # -------------------------------------------------------------------------
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        """Возвращает сохраненное значение настройки или default, если ключ не задан."""
+        with self._connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row is not None else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Сохраняет или обновляет значение настройки приложения в локальной БД."""
+        with self._connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                (key, str(value)),
+            )
+        self.checkpoint()
+
+    def checkpoint(self) -> None:
+        """Сбрасывает WAL-журнал в основной файл legal_planner.db для гарантированной записи на диск."""
+        try:
+            with self._connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.Error:
+            pass
+
+    # -------------------------------------------------------------------------
+    # Внутреннее обогащение записи задачи вычисляемыми полями
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _enrich_task_row(row: sqlite3.Row) -> dict[str, Any]:
+        """Преобразует строку SQLite в словарь с вычисляемыми полями для UI и отчетов."""
+        data = dict(row)
+        iso_deadline = data.get("deadline", "") or ""
+        days_left = calculate_days_left(iso_deadline)
+        is_completed = data.get("status") == STATUS_COMPLETED
+
+        subtasks_done = int(data.get("subtasks_done") or 0)
+        subtasks_total = int(data.get("subtasks_total") or 0)
+        attachments_count = int(data.get("attachments_count") or 0)
+
+        is_overdue = (not is_completed) and (days_left is not None) and (days_left < 0)
+        is_burning = (not is_completed) and (days_left is not None) and (0 <= days_left <= 3)
+
+        data["deadline_ru"] = format_iso_to_ru(iso_deadline)
+        data["days_left"] = days_left
+        data["is_completed"] = is_completed
+        data["is_overdue"] = is_overdue
+        data["is_burning"] = is_burning
+        data["subtasks_done"] = subtasks_done
+        data["subtasks_total"] = subtasks_total
+        data["subtasks_label"] = f"{subtasks_done}/{subtasks_total}" if subtasks_total > 0 else "—"
+        data["attachments_count"] = attachments_count
+        return data
+
+    # -------------------------------------------------------------------------
+    # CRUD и управление нумерацией (ID) таблицы tasks
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _sync_tasks_sequence(conn: sqlite3.Connection) -> None:
+        """Синхронизирует счетчик sqlite_sequence с фактическим максимальным ID в таблице tasks."""
+        has_seq = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+        ).fetchone()
+        if not has_seq:
+            return
+        max_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM tasks").fetchone()
+        max_id = int(max_row["max_id"]) if max_row else 0
+        updated = conn.execute(
+            "UPDATE sqlite_sequence SET seq = ? WHERE name = 'tasks'",
+            (max_id,),
+        )
+        if updated.rowcount == 0 and max_id > 0:
+            conn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('tasks', ?)",
+                (max_id,),
+            )
+
+    @staticmethod
+    def _rewrite_attachment_rel_path(rel_path: str, old_task_id: int, new_task_id: int) -> str:
+        """Переписывает относительный путь вложения при смене ID задачи."""
+        normalized = rel_path.replace("\\", "/")
+        old_prefix = f"{DatabaseManager.ATTACHMENTS_DIRNAME}/task_{old_task_id}/"
+        new_prefix = f"{DatabaseManager.ATTACHMENTS_DIRNAME}/task_{new_task_id}/"
+        if normalized.startswith(old_prefix):
+            return new_prefix + normalized[len(old_prefix):]
+        return normalized
+
+    def get_next_free_task_id(self) -> int:
+        """
+        Возвращает минимальный свободный положительный порядковый номер (ID) задачи (1, 2, 3...),
+        чтобы при удалении ошибочной задачи новые задачи не образовывали пробелов.
+        """
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id FROM tasks ORDER BY id ASC").fetchall()
+        expected = 1
+        for row in rows:
+            current = int(row["id"])
+            if current == expected:
+                expected += 1
+            elif current > expected:
+                break
+        return expected
+
+    def has_id_gaps(self) -> bool:
+        """Возвращает True, если в нумерации задач имеются пропуски или номера не начинаются с 1."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id FROM tasks ORDER BY id ASC").fetchall()
+        for expected, row in enumerate(rows, start=1):
+            if int(row["id"]) != expected:
+                return True
+        return False
+
+    def create_task(
+        self,
+        title: str,
+        description: str = "",
+        category: str = CATEGORIES[0],
+        priority: str = PRIORITIES[1],
+        status: str = STATUSES[0],
+        entity_ref: str = "",
+        deadline: str = "",
+        add_initial_log: bool = True,
+        task_id: Optional[int] = None,
+    ) -> int:
+        """
+        Создает новую задачу и возвращает ее ID.
+        Если task_id не указан — автоматически подбирает минимальный свободный номер без пробелов.
+        """
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Наименование задачи не может быть пустым.")
+
+        iso_deadline = parse_date_to_iso(deadline)
+        timestamp = now_ru_str()
+
+        if task_id is not None:
+            if not isinstance(task_id, int) or task_id <= 0:
+                raise ValueError("Порядковый номер (ID) задачи должен быть целым числом больше 0.")
+            target_id = task_id
+        else:
+            target_id = self.get_next_free_task_id()
+
+        with self._connect() as conn:
+            occupied = conn.execute(
+                "SELECT id FROM tasks WHERE id = ?",
+                (target_id,),
+            ).fetchone()
+            if occupied is not None:
+                raise ValueError(f"Задача с номером (ID) #{target_id} уже существует.")
+
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    id, title, description, category, priority, status,
+                    entity_ref, created_at, deadline, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_id,
+                    clean_title,
+                    description.strip(),
+                    category or CATEGORIES[0],
+                    priority or PRIORITIES[1],
+                    status or STATUSES[0],
+                    entity_ref.strip(),
+                    timestamp,
+                    iso_deadline,
+                    timestamp,
+                ),
+            )
+
+            if add_initial_log:
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (target_id, f"Задача создана (статус: «{status or STATUSES[0]}»).", timestamp),
+                )
+            self._sync_tasks_sequence(conn)
+            return target_id
+
+    def update_task(
+        self,
+        task_id: int,
+        title: str,
+        description: str = "",
+        category: str = CATEGORIES[0],
+        priority: str = PRIORITIES[1],
+        status: str = STATUSES[0],
+        entity_ref: str = "",
+        deadline: str = "",
+        log_changes: bool = True,
+    ) -> bool:
+        """Обновляет существующую задачу. При смене статуса или дедлайна пишет запись в журнал."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Наименование задачи не может быть пустым.")
+
+        iso_deadline = parse_date_to_iso(deadline)
+        timestamp = now_ru_str()
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT status, deadline, priority FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if existing is None:
+                return False
+
+            conn.execute(
+                """
+                UPDATE tasks
+                SET title = ?,
+                    description = ?,
+                    category = ?,
+                    priority = ?,
+                    status = ?,
+                    entity_ref = ?,
+                    deadline = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_title,
+                    description.strip(),
+                    category or CATEGORIES[0],
+                    priority or PRIORITIES[1],
+                    status or STATUSES[0],
+                    entity_ref.strip(),
+                    iso_deadline,
+                    timestamp,
+                    task_id,
+                ),
+            )
+
+            if log_changes:
+                change_notes: list[str] = []
+                if existing["status"] != status:
+                    change_notes.append(f"Статус: «{existing['status']}» -> «{status}»")
+                if existing["deadline"] != iso_deadline:
+                    old_d = format_iso_to_ru(existing["deadline"]) or "не задан"
+                    new_d = format_iso_to_ru(iso_deadline) or "не задан"
+                    change_notes.append(f"Дедлайн: {old_d} -> {new_d}")
+                if existing["priority"] != priority:
+                    change_notes.append(f"Приоритет: «{existing['priority']}» -> «{priority}»")
+
+                if change_notes:
+                    conn.execute(
+                        "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                        (task_id, "Изменены реквизиты карточки. " + "; ".join(change_notes) + ".", timestamp),
+                    )
+            return True
+
+    def delete_task(self, task_id: int) -> bool:
+        """
+        Удаляет задачу вместе с этапами, записями журнала и вложениями (ON DELETE CASCADE),
+        синхронизирует счетчик ID и физически удаляет папку attachments/task_<id>/.
+        """
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            deleted = cursor.rowcount > 0
+            if deleted:
+                self._sync_tasks_sequence(conn)
+
+        if deleted:
+            task_folder = self.get_task_attachments_dir(task_id, ensure_exists=False)
+            if os.path.isdir(task_folder):
+                shutil.rmtree(task_folder, ignore_errors=True)
+        return deleted
+
+    def _move_attachment_folder(self, old_id: int, new_id: int) -> None:
+        """Переносит папку attachments/task_<old_id>/ в attachments/task_<new_id>/."""
+        src = self.get_task_attachments_dir(old_id, ensure_exists=False)
+        dst = self.get_task_attachments_dir(new_id, ensure_exists=False)
+        if not os.path.isdir(src):
+            return
+        if os.path.exists(dst):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+            shutil.rmtree(src, ignore_errors=True)
+        else:
+            os.rename(src, dst)
+
+    def _swap_attachment_folders(self, id_a: int, id_b: int) -> None:
+        """Меняет местами папки вложений двух задач на диске."""
+        dir_a = self.get_task_attachments_dir(id_a, ensure_exists=False)
+        dir_b = self.get_task_attachments_dir(id_b, ensure_exists=False)
+        has_a = os.path.isdir(dir_a)
+        has_b = os.path.isdir(dir_b)
+        if not has_a and not has_b:
+            return
+
+        tmp_dir = os.path.join(self.attachments_dir, f"_tmp_swap_{id_a}_{id_b}")
+        if os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        if has_a:
+            os.rename(dir_a, tmp_dir)
+        if has_b:
+            os.rename(dir_b, dir_a)
+        if has_a:
+            os.rename(tmp_dir, dir_b)
+
+    def change_task_id(
+        self,
+        old_id: int,
+        new_id: int,
+        swap_if_exists: bool = False,
+    ) -> int:
+        """
+        Безопасно меняет порядковый номер (ID) задачи old_id -> new_id с перепривязкой
+        всех этапов, записей журнала, записей вложений и папки attachments/task_<id>/.
+        При swap_if_exists=True и занятом new_id меняет номера двух задач местами.
+        """
+        if not isinstance(new_id, int) or new_id <= 0:
+            raise ValueError("Порядковый номер (ID) задачи должен быть целым числом больше 0.")
+        if old_id == new_id:
+            return new_id
+
+        timestamp = now_ru_str()
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        swapped = False
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("BEGIN IMMEDIATE;")
+
+            src_row = conn.execute("SELECT id FROM tasks WHERE id = ?", (old_id,)).fetchone()
+            if src_row is None:
+                raise ValueError(f"Задача #{old_id} не найдена в базе данных.")
+
+            dst_row = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (new_id,)).fetchone()
+            if dst_row is not None and not swap_if_exists:
+                raise ValueError(f"Задача с номером (ID) #{new_id} уже существует.")
+
+            if dst_row is None:
+                # Перенос на свободный ID
+                conn.execute(
+                    "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
+                    (new_id, timestamp, old_id),
+                )
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+                att_rows = conn.execute(
+                    "SELECT id, rel_path FROM attachments WHERE task_id = ?",
+                    (old_id,),
+                ).fetchall()
+                for arow in att_rows:
+                    new_rel = self._rewrite_attachment_rel_path(arow["rel_path"], old_id, new_id)
+                    conn.execute(
+                        "UPDATE attachments SET task_id = ?, rel_path = ? WHERE id = ?",
+                        (new_id, new_rel, int(arow["id"])),
+                    )
+
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (new_id, f"Изменен порядковый номер (ID) задачи: #{old_id} -> #{new_id}.", timestamp),
+                )
+            else:
+                # Обмен номеров двух задач через временный отрицательный ID
+                swapped = True
+                tmp_id = -(max(old_id, new_id) + 1_000_000)
+
+                att_old = conn.execute(
+                    "SELECT id, rel_path FROM attachments WHERE task_id = ?",
+                    (old_id,),
+                ).fetchall()
+                att_new = conn.execute(
+                    "SELECT id, rel_path FROM attachments WHERE task_id = ?",
+                    (new_id,),
+                ).fetchall()
+
+                # Шаг 1: old_id -> tmp_id
+                conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+
+                # Шаг 2: new_id -> old_id
+                conn.execute(
+                    "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
+                    (old_id, timestamp, new_id),
+                )
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (old_id, new_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (old_id, new_id))
+                for arow in att_new:
+                    rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], new_id, old_id)
+                    conn.execute(
+                        "UPDATE attachments SET task_id = ?, rel_path = ? WHERE id = ?",
+                        (old_id, rewritten, int(arow["id"])),
+                    )
+
+                # Шаг 3: tmp_id -> new_id
+                conn.execute(
+                    "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
+                    (new_id, timestamp, tmp_id),
+                )
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                for arow in att_old:
+                    rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], old_id, new_id)
+                    conn.execute(
+                        "UPDATE attachments SET task_id = ?, rel_path = ? WHERE id = ?",
+                        (new_id, rewritten, int(arow["id"])),
+                    )
+
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (new_id, f"Выполнен обмен порядковых номеров (ID): #{old_id} <-> #{new_id}.", timestamp),
+                )
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (old_id, f"Выполнен обмен порядковых номеров (ID): #{new_id} <-> #{old_id}.", timestamp),
+                )
+
+            self._sync_tasks_sequence(conn)
+            conn.execute("COMMIT;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            fk_issues = conn.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_issues:
+                raise RuntimeError(f"Нарушение целостности внешних ключей: {len(fk_issues)}")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+        if swapped:
+            self._swap_attachment_folders(old_id, new_id)
+        else:
+            self._move_attachment_folder(old_id, new_id)
+
+        self.checkpoint()
+        return new_id
+
+    def renumber_tasks_sequentially(self) -> dict[int, int]:
+        """
+        Перенумеровывает все задачи по порядку 1..N без пробелов (с сохранением текущего порядка ID).
+        Перепривязывает этапы, журнал, вложения и переименовывает папки attachments/task_<id>/.
+        Возвращает словарь соответствия {старый_id: новый_id}.
+        """
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id FROM tasks ORDER BY id ASC").fetchall()
+
+        old_ids = [int(r["id"]) for r in rows]
+        mapping = {old_id: idx for idx, old_id in enumerate(old_ids, start=1)}
+        changed_pairs = [(o, n) for o, n in mapping.items() if o != n]
+        if not changed_pairs:
+            return mapping
+
+        timestamp = now_ru_str()
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("BEGIN IMMEDIATE;")
+
+            att_by_old: dict[int, list[dict[str, Any]]] = {}
+            for old_id, _new_id in changed_pairs:
+                arows = conn.execute(
+                    "SELECT id, rel_path FROM attachments WHERE task_id = ?",
+                    (old_id,),
+                ).fetchall()
+                att_by_old[old_id] = [dict(r) for r in arows]
+
+            # Фаза 1: переносим все изменяемые ID во временный отрицательный диапазон
+            for old_id, _new_id in changed_pairs:
+                tmp_id = -old_id
+                conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+
+            # Фаза 2: назначаем итоговые номера 1..N без пробелов
+            for old_id, new_id in changed_pairs:
+                tmp_id = -old_id
+                conn.execute(
+                    "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
+                    (new_id, timestamp, tmp_id),
+                )
+                conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                for arow in att_by_old[old_id]:
+                    rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], old_id, new_id)
+                    conn.execute(
+                        "UPDATE attachments SET task_id = ?, rel_path = ? WHERE id = ?",
+                        (new_id, rewritten, int(arow["id"])),
+                    )
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (new_id, f"Автонумерация без пробелов: ID #{old_id} -> #{new_id}.", timestamp),
+                )
+
+            self._sync_tasks_sequence(conn)
+            conn.execute("COMMIT;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            fk_issues = conn.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_issues:
+                raise RuntimeError(f"Нарушение целостности внешних ключей: {len(fk_issues)}")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+        # Двухфазное переименование папок вложений без коллизий
+        staged_folders: list[tuple[str, int]] = []
+        for old_id, new_id in changed_pairs:
+            src = self.get_task_attachments_dir(old_id, ensure_exists=False)
+            if os.path.isdir(src):
+                tmp_folder = os.path.join(self.attachments_dir, f"_tmp_renum_{old_id}")
+                if os.path.exists(tmp_folder):
+                    shutil.rmtree(tmp_folder, ignore_errors=True)
+                os.rename(src, tmp_folder)
+                staged_folders.append((tmp_folder, new_id))
+
+        for tmp_folder, new_id in staged_folders:
+            dst = self.get_task_attachments_dir(new_id, ensure_exists=False)
+            if os.path.exists(dst):
+                shutil.copytree(tmp_folder, dst, dirs_exist_ok=True)
+                shutil.rmtree(tmp_folder, ignore_errors=True)
+            else:
+                os.rename(tmp_folder, dst)
+
+        self.checkpoint()
+        return mapping
+
+    def get_task_by_id(self, task_id: int) -> Optional[dict[str, Any]]:
+        """Возвращает одну задачу по ID со счетчиками этапов и вложений."""
+        query = """
+            SELECT
+                t.*,
+                COALESCE(s.done_cnt, 0)  AS subtasks_done,
+                COALESCE(s.total_cnt, 0) AS subtasks_total,
+                COALESCE(a.att_cnt, 0)   AS attachments_count
+            FROM tasks t
+            LEFT JOIN (
+                SELECT task_id,
+                       SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
+                       COUNT(*) AS total_cnt
+                FROM subtasks
+                GROUP BY task_id
+            ) s ON s.task_id = t.id
+            LEFT JOIN (
+                SELECT task_id, COUNT(*) AS att_cnt
+                FROM attachments
+                GROUP BY task_id
+            ) a ON a.task_id = t.id
+            WHERE t.id = ?
+        """
+        with self._connect() as conn:
+            row = conn.execute(query, (task_id,)).fetchone()
+            return self._enrich_task_row(row) if row else None
+
+    # -------------------------------------------------------------------------
+    # Фильтрация, поиск и статистика дашборда
+    # -------------------------------------------------------------------------
+
+    def get_tasks(
+        self,
+        search_query: str = "",
+        category: str = "",
+        status: str = "",
+        priority: str = "",
+        hide_completed: bool = False,
+        dashboard_filter: str = "all",
+    ) -> list[dict[str, Any]]:
+        """
+        Возвращает список задач с учетом фильтров, живого поиска и быстрого среза дашборда.
+
+        Допустимые значения dashboard_filter:
+            - "all"        : без дополнительного среза дашборда
+            - "active"     : «Все в работе» (status != 'Выполнена')
+            - "burning"    : «Горит (<= 3 дн.)» (не выполнена, дедлайн от 0 до 3 дней включительно)
+            - "overdue"    : «Просрочено» (не выполнена, дедлайн < сегодня)
+            - "procedural" : «Процессуальный срок» (не выполнена, критический приоритет)
+            - "approval"   : «На согласовании» (status == 'На согласовании')
+        """
+        where_clauses: list[str] = []
+        params: list[Any] = []
+
+        if search_query and search_query.strip():
+            needle = f"%{search_query.strip().casefold()}%"
+            where_clauses.append(
+                """(
+                    PY_LOWER(t.title) LIKE ?
+                    OR PY_LOWER(t.description) LIKE ?
+                    OR PY_LOWER(t.entity_ref) LIKE ?
+                    OR PY_LOWER(t.category) LIKE ?
+                    OR CAST(t.id AS TEXT) LIKE ?
+                )"""
+            )
+            params.extend([needle, needle, needle, needle, needle])
+
+        if category and category != "Все":
+            where_clauses.append("t.category = ?")
+            params.append(category)
+
+        if status and status != "Все":
+            where_clauses.append("t.status = ?")
+            params.append(status)
+
+        if priority and priority != "Все":
+            where_clauses.append("t.priority = ?")
+            params.append(priority)
+
+        if hide_completed:
+            where_clauses.append("t.status != ?")
+            params.append(STATUS_COMPLETED)
+
+        today_iso = date.today().strftime(DATE_FORMAT_ISO)
+        if dashboard_filter == "active":
+            where_clauses.append("t.status != ?")
+            params.append(STATUS_COMPLETED)
+        elif dashboard_filter == "overdue":
+            where_clauses.append("t.status != ? AND t.deadline != '' AND t.deadline < ?")
+            params.extend([STATUS_COMPLETED, today_iso])
+        elif dashboard_filter == "burning":
+            limit_iso = date.fromordinal(date.today().toordinal() + 3).strftime(DATE_FORMAT_ISO)
+            where_clauses.append(
+                "t.status != ? AND t.deadline != '' AND t.deadline >= ? AND t.deadline <= ?"
+            )
+            params.extend([STATUS_COMPLETED, today_iso, limit_iso])
+        elif dashboard_filter == "procedural":
+            where_clauses.append("t.status != ? AND t.priority = ?")
+            params.extend([STATUS_COMPLETED, PRIORITY_PROCEDURAL])
+        elif dashboard_filter == "approval":
+            where_clauses.append("t.status = ?")
+            params.append(STATUS_APPROVAL)
+
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        query = f"""
+            SELECT
+                t.*,
+                COALESCE(s.done_cnt, 0)  AS subtasks_done,
+                COALESCE(s.total_cnt, 0) AS subtasks_total,
+                COALESCE(a.att_cnt, 0)   AS attachments_count
+            FROM tasks t
+            LEFT JOIN (
+                SELECT task_id,
+                       SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
+                       COUNT(*) AS total_cnt
+                FROM subtasks
+                GROUP BY task_id
+            ) s ON s.task_id = t.id
+            LEFT JOIN (
+                SELECT task_id, COUNT(*) AS att_cnt
+                FROM attachments
+                GROUP BY task_id
+            ) a ON a.task_id = t.id
+            {where_sql}
+            ORDER BY
+                t.id ASC
+        """
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._enrich_task_row(row) for row in rows]
+
+    def get_dashboard_stats(self) -> dict[str, int]:
+        """Подсчитывает показатели для карточек верхнего дашборда."""
+        today_iso = date.today().strftime(DATE_FORMAT_ISO)
+        limit_iso = date.fromordinal(date.today().toordinal() + 3).strftime(DATE_FORMAT_ISO)
+
+        query = """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status != ? THEN 1 ELSE 0 END) AS active,
+                SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed,
+                SUM(
+                    CASE WHEN status != ? AND deadline != '' AND deadline >= ? AND deadline <= ?
+                         THEN 1 ELSE 0 END
+                ) AS burning,
+                SUM(
+                    CASE WHEN status != ? AND deadline != '' AND deadline < ?
+                         THEN 1 ELSE 0 END
+                ) AS overdue,
+                SUM(
+                    CASE WHEN status != ? AND priority = ?
+                         THEN 1 ELSE 0 END
+                ) AS procedural,
+                SUM(
+                    CASE WHEN status = ?
+                         THEN 1 ELSE 0 END
+                ) AS approval
+            FROM tasks
+        """
+        params = (
+            STATUS_COMPLETED,
+            STATUS_COMPLETED,
+            STATUS_COMPLETED,
+            today_iso,
+            limit_iso,
+            STATUS_COMPLETED,
+            today_iso,
+            STATUS_COMPLETED,
+            PRIORITY_PROCEDURAL,
+            STATUS_APPROVAL,
+        )
+
+        with self._connect() as conn:
+            row = conn.execute(query, params).fetchone()
+            return {
+                "total": int(row["total"] or 0),
+                "active": int(row["active"] or 0),
+                "completed": int(row["completed"] or 0),
+                "burning": int(row["burning"] or 0),
+                "overdue": int(row["overdue"] or 0),
+                "procedural": int(row["procedural"] or 0),
+                "approval": int(row["approval"] or 0),
+            }
+
+    # -------------------------------------------------------------------------
+    # Промежуточные этапы (subtasks)
+    # -------------------------------------------------------------------------
+
+    def get_subtasks(self, task_id: int) -> list[dict[str, Any]]:
+        """Возвращает список этапов задачи в порядке следования."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, task_id, title, is_done, position
+                FROM subtasks
+                WHERE task_id = ?
+                ORDER BY position ASC, id ASC
+                """,
+                (task_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def add_subtask(self, task_id: int, title: str) -> int:
+        """Добавляет новый этап в конец списка этапов задачи и возвращает его ID."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Текст этапа не может быть пустым.")
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(position), -1) AS max_pos FROM subtasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            next_pos = int(row["max_pos"]) + 1
+            cursor = conn.execute(
+                """
+                INSERT INTO subtasks (task_id, title, is_done, position)
+                VALUES (?, ?, 0, ?)
+                """,
+                (task_id, clean_title, next_pos),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return int(cursor.lastrowid)
+
+    def update_subtask(self, subtask_id: int, title: str) -> Optional[int]:
+        """Обновляет текст промежуточного этапа. Возвращает task_id затронутой задачи."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Текст этапа не может быть пустым.")
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute(
+                "UPDATE subtasks SET title = ? WHERE id = ?",
+                (clean_title, subtask_id),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
+
+    def toggle_subtask(self, subtask_id: int, is_done: bool) -> Optional[int]:
+        """Переключает статус выполнения этапа. Возвращает task_id затронутой задачи."""
+        flag = 1 if is_done else 0
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute(
+                "UPDATE subtasks SET is_done = ? WHERE id = ?",
+                (flag, subtask_id),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
+
+    def delete_subtask(self, subtask_id: int) -> Optional[int]:
+        """Удаляет этап. Возвращает task_id затронутой задачи."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute("DELETE FROM subtasks WHERE id = ?", (subtask_id,))
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
+
+    def get_subtasks_progress(self, task_id: int) -> tuple[int, int]:
+        """Возвращает кортеж (выполнено, всего) для указанной задачи."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END), 0) AS done_cnt,
+                    COUNT(*) AS total_cnt
+                FROM subtasks
+                WHERE task_id = ?
+                """,
+                (task_id,),
+            ).fetchone()
+            return int(row["done_cnt"]), int(row["total_cnt"])
+
+    # -------------------------------------------------------------------------
+    # Документы и вложения (attachments)
+    # -------------------------------------------------------------------------
+
+    def get_task_attachments_dir(self, task_id: int, ensure_exists: bool = True) -> str:
+        """Возвращает полный путь к папке вложений конкретной задачи."""
+        folder = os.path.join(self.attachments_dir, f"task_{task_id}")
+        if ensure_exists:
+            os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def resolve_attachment_path(self, rel_path: str) -> str:
+        """Собирает абсолютный путь к файлу из относительного пути, хранящегося в БД."""
+        normalized_parts = [part for part in rel_path.replace("\\", "/").split("/") if part]
+        return os.path.normpath(os.path.join(self.base_dir, *normalized_parts))
+
+    def get_attachments(self, task_id: int) -> list[dict[str, Any]]:
+        """Возвращает список вложений задачи с динамически вычисленным полным путем."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, task_id, filename, rel_path, added_at
+                FROM attachments
+                WHERE task_id = ?
+                ORDER BY id DESC
+                """,
+                (task_id,),
+            ).fetchall()
+
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            abs_path = self.resolve_attachment_path(item["rel_path"])
+            item["abs_path"] = abs_path
+            item["exists"] = os.path.isfile(abs_path)
+            result.append(item)
+        return result
+
+    def add_attachment(self, task_id: int, source_file_path: str) -> dict[str, Any]:
+        """
+        Копирует файл в attachments/task_<task_id>/ (с добавлением суффикса времени
+        при совпадении имени) и сохраняет в БД строго относительный путь.
+        """
+        if not os.path.isfile(source_file_path):
+            raise FileNotFoundError(f"Файл не найден: {source_file_path}")
+
+        dest_dir = self.get_task_attachments_dir(task_id, ensure_exists=True)
+        original_name = os.path.basename(source_file_path)
+        stem, ext = os.path.splitext(original_name)
+
+        candidate_name = original_name
+        dest_path = os.path.join(dest_dir, candidate_name)
+
+        if os.path.exists(dest_path):
+            ts_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+            candidate_name = f"{stem}_{ts_suffix}{ext}"
+            dest_path = os.path.join(dest_dir, candidate_name)
+            counter = 1
+            while os.path.exists(dest_path):
+                candidate_name = f"{stem}_{ts_suffix}_{counter}{ext}"
+                dest_path = os.path.join(dest_dir, candidate_name)
+                counter += 1
+
+        shutil.copy2(source_file_path, dest_path)
+
+        rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
+        added_at = now_ru_str()
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO attachments (task_id, filename, rel_path, added_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (task_id, candidate_name, rel_path, added_at),
+            )
+            att_id = int(cursor.lastrowid)
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (task_id, f"Прикреплен документ: «{candidate_name}».", added_at),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (added_at, task_id),
+            )
+
+        return {
+            "id": att_id,
+            "task_id": task_id,
+            "filename": candidate_name,
+            "rel_path": rel_path,
+            "abs_path": dest_path,
+            "added_at": added_at,
+            "exists": True,
+        }
+
+    def delete_attachment(self, attachment_id: int) -> bool:
+        """Удаляет запись вложения из БД и удаляет физический файл с диска."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id, filename, rel_path FROM attachments WHERE id = ?",
+                (attachment_id,),
+            ).fetchone()
+            if row is None:
+                return False
+
+            task_id = int(row["task_id"])
+            filename = row["filename"]
+            abs_path = self.resolve_attachment_path(row["rel_path"])
+
+            conn.execute("DELETE FROM attachments WHERE id = ?", (attachment_id,))
+            now_str = now_ru_str()
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (task_id, f"Удален документ: «{filename}».", now_str),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_str, task_id),
+            )
+
+        if os.path.isfile(abs_path):
+            try:
+                os.remove(abs_path)
+            except OSError:
+                pass
+        return True
+
+    # -------------------------------------------------------------------------
+    # Журнал хода работы (logs)
+    # -------------------------------------------------------------------------
+
+    def get_logs(self, task_id: int) -> list[dict[str, Any]]:
+        """Возвращает хронологическую ленту записей по задаче (новые сверху)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, task_id, note, created_at
+                FROM logs
+                WHERE task_id = ?
+                ORDER BY id DESC
+                """,
+                (task_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def add_log(self, task_id: int, note: str) -> dict[str, Any]:
+        """Добавляет новую запись в журнал хода работы с меткой ДД.ММ.ГГГГ ЧЧ:ММ."""
+        clean_note = note.strip()
+        if not clean_note:
+            raise ValueError("Текст записи в журнал не может быть пустым.")
+
+        created_at = now_ru_str()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (task_id, clean_note, created_at),
+            )
+            log_id = int(cursor.lastrowid)
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (created_at, task_id),
+            )
+
+        return {
+            "id": log_id,
+            "task_id": task_id,
+            "note": clean_note,
+            "created_at": created_at,
+        }
+
+    def delete_log(self, log_id: int) -> bool:
+        """Удаляет запись из журнала хода работы."""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM logs WHERE id = ?", (log_id,))
+            return cursor.rowcount > 0
+
+    # -------------------------------------------------------------------------
+    # Экспорт отчетов (CSV для Excel и HTML для печати)
+    # -------------------------------------------------------------------------
+
+    def export_to_csv(
+        self,
+        output_path: str,
+        tasks: Optional[list[dict[str, Any]]] = None,
+    ) -> str:
+        """
+        Выгружает задачи в CSV с кодировкой utf-8-sig и разделителем ';',
+        чтобы кириллица и столбцы сразу корректно открывались в российском Excel.
+        """
+        records = tasks if tasks is not None else self.get_tasks()
+        headers = [
+            "ID",
+            "Приоритет",
+            "Дедлайн",
+            "Осталось дней",
+            "Категория",
+            "Задача",
+            "Контрагент / Дело / Объект",
+            "Статус",
+            "Этапы",
+            "Вложений",
+            "Описание / Правовая позиция",
+            "Создано",
+            "Обновлено",
+        ]
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, mode="w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=";", quoting=csv.QUOTE_MINIMAL)
+            writer.writerow(headers)
+            for item in records:
+                days_val = ""
+                if item.get("days_left") is not None:
+                    if item.get("is_completed"):
+                        days_val = "Выполнено"
+                    elif item["days_left"] < 0:
+                        days_val = f"Просрочено на {abs(item['days_left'])} дн."
+                    elif item["days_left"] == 0:
+                        days_val = "Сегодня"
+                    else:
+                        days_val = str(item["days_left"])
+
+                writer.writerow(
+                    [
+                        item["id"],
+                        item["priority"],
+                        item.get("deadline_ru", ""),
+                        days_val,
+                        item["category"],
+                        item["title"],
+                        item.get("entity_ref", ""),
+                        item["status"],
+                        item.get("subtasks_label", "—"),
+                        item.get("attachments_count", 0),
+                        (item.get("description") or "").replace("\r\n", "\n"),
+                        item.get("created_at", ""),
+                        item.get("updated_at", ""),
+                    ]
+                )
+
+        return os.path.abspath(output_path)
+
+    def export_to_html(
+        self,
+        output_path: str,
+        tasks: Optional[list[dict[str, Any]]] = None,
+        report_title: str = "Реестр задач юрисконсульта",
+        filter_summary: str = "Все задачи",
+    ) -> str:
+        """
+        Формирует наглядный HTML-отчет, оптимизированный для печати из браузера (A4).
+        Включает сводку по срокам, этапы и последнюю запись из журнала по каждой задаче.
+        """
+        records = tasks if tasks is not None else self.get_tasks()
+        stats = self.get_dashboard_stats()
+        generated_at = now_ru_str()
+
+        task_ids = [t["id"] for t in records]
+        subtasks_map: dict[int, list[dict[str, Any]]] = {tid: [] for tid in task_ids}
+        latest_log_map: dict[int, dict[str, Any]] = {}
+
+        if task_ids:
+            placeholders = ",".join("?" for _ in task_ids)
+            with self._connect() as conn:
+                sub_rows = conn.execute(
+                    f"""
+                    SELECT task_id, title, is_done
+                    FROM subtasks
+                    WHERE task_id IN ({placeholders})
+                    ORDER BY position ASC, id ASC
+                    """,
+                    task_ids,
+                ).fetchall()
+                for srow in sub_rows:
+                    subtasks_map[int(srow["task_id"])].append(dict(srow))
+
+                log_rows = conn.execute(
+                    f"""
+                    SELECT l.task_id, l.note, l.created_at
+                    FROM logs l
+                    INNER JOIN (
+                        SELECT task_id, MAX(id) AS max_id
+                        FROM logs
+                        WHERE task_id IN ({placeholders})
+                        GROUP BY task_id
+                    ) latest ON latest.max_id = l.id
+                    """,
+                    task_ids,
+                ).fetchall()
+                for lrow in log_rows:
+                    latest_log_map[int(lrow["task_id"])] = dict(lrow)
+
+        rows_html: list[str] = []
+        for t in records:
+            row_class = ""
+            badge_deadline = ""
+            if t.get("is_completed"):
+                row_class = "row-done"
+            elif t.get("is_overdue"):
+                row_class = "row-overdue"
+                badge_deadline = f'<div class="tag tag-danger">Просрочено: {abs(t["days_left"])} дн.</div>'
+            elif t.get("is_burning"):
+                row_class = "row-burning"
+                if t["days_left"] == 0:
+                    badge_deadline = '<div class="tag tag-warn">Сегодня</div>'
+                else:
+                    badge_deadline = f'<div class="tag tag-warn">Осталось: {t["days_left"]} дн.</div>'
+
+            prio_cls = "tag-crit" if t["priority"] == PRIORITY_PROCEDURAL else "tag-neutral"
+
+            details_parts: list[str] = []
+            if t.get("description"):
+                desc_safe = html.escape(t["description"]).replace("\n", "<br>")
+                details_parts.append(f'<div class="desc-text">{desc_safe}</div>')
+
+            task_subs = subtasks_map.get(t["id"], [])
+            if task_subs:
+                sub_items = "".join(
+                    f'<li class="{"sub-done" if s["is_done"] else ""}">'
+                    f'{"&#9745;" if s["is_done"] else "&#9744;"} {html.escape(s["title"])}</li>'
+                    for s in task_subs
+                )
+                details_parts.append(f'<ul class="sub-list">{sub_items}</ul>')
+
+            last_log = latest_log_map.get(t["id"])
+            if last_log:
+                log_safe = html.escape(last_log["note"]).replace("\n", "<br>")
+                details_parts.append(
+                    f'<div class="last-log"><strong>Последняя запись ({html.escape(last_log["created_at"])}):</strong> '
+                    f'{log_safe}</div>'
+                )
+
+            details_html = "".join(details_parts) if details_parts else '<span class="muted">—</span>'
+
+            rows_html.append(
+                f"""
+                <tr class="{row_class}">
+                    <td class="col-id">{t['id']}</td>
+                    <td class="col-deadline">
+                        <strong>{html.escape(t.get('deadline_ru') or '—')}</strong>
+                        {badge_deadline}
+                    </td>
+                    <td class="col-prio">
+                        <span class="tag {prio_cls}">{html.escape(t['priority'])}</span>
+                        <div class="cat-label">{html.escape(t['category'])}</div>
+                    </td>
+                    <td class="col-main">
+                        <div class="task-title">{html.escape(t['title'])}</div>
+                        {f'<div class="entity-ref">Объект / Дело: {html.escape(t["entity_ref"])}</div>' if t.get("entity_ref") else ''}
+                        {details_html}
+                    </td>
+                    <td class="col-status">
+                        <div><strong>{html.escape(t['status'])}</strong></div>
+                        <div class="muted">Этапы: {html.escape(t.get('subtasks_label', '—'))}</div>
+                        <div class="muted">Файлы: {int(t.get('attachments_count', 0))}</div>
+                    </td>
+                </tr>
+                """
+            )
+
+        table_body = (
+            "\n".join(rows_html)
+            if rows_html
+            else '<tr><td colspan="5" style="text-align:center; padding:24px; color:#64748b;">Нет задач по выбранным условиям.</td></tr>'
+        )
+
+        document_html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>{html.escape(report_title)} — {html.escape(generated_at)}</title>
+    <style>
+        @page {{
+            size: A4 landscape;
+            margin: 12mm;
+        }}
+        * {{
+            box-sizing: border-box;
+        }}
+        body {{
+            font-family: "Segoe UI", Arial, sans-serif;
+            font-size: 12px;
+            color: #1e293b;
+            background: #ffffff;
+            margin: 0;
+            padding: 18px;
+        }}
+        .header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            border-bottom: 2px solid #1e3a5f;
+            padding-bottom: 10px;
+            margin-bottom: 14px;
+        }}
+        .header h1 {{
+            margin: 0 0 4px 0;
+            font-size: 20px;
+            color: #0f172a;
+        }}
+        .meta {{
+            color: #475569;
+            font-size: 11px;
+        }}
+        .kpi-grid {{
+            display: flex;
+            gap: 10px;
+            margin-bottom: 14px;
+            flex-wrap: wrap;
+        }}
+        .kpi-card {{
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 8px 12px;
+            min-width: 145px;
+            background: #f8fafc;
+        }}
+        .kpi-card .kpi-label {{
+            font-size: 10px;
+            color: #64748b;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }}
+        .kpi-card .kpi-val {{
+            font-size: 18px;
+            font-weight: 700;
+            margin-top: 2px;
+            color: #0f172a;
+        }}
+        .kpi-danger .kpi-val {{ color: #b91c1c; }}
+        .kpi-warn .kpi-val {{ color: #b45309; }}
+        .kpi-crit .kpi-val {{ color: #7c2d12; }}
+        .print-btn {{
+            background: #1d4ed8;
+            color: #ffffff;
+            border: none;
+            border-radius: 5px;
+            padding: 7px 14px;
+            font-size: 12px;
+            cursor: pointer;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+        }}
+        th {{
+            background: #1e3a5f;
+            color: #ffffff;
+            text-align: left;
+            padding: 8px 8px;
+            font-size: 11px;
+            border: 1px solid #1e3a5f;
+        }}
+        td {{
+            padding: 8px;
+            border: 1px solid #cbd5e1;
+            vertical-align: top;
+        }}
+        tr {{
+            page-break-inside: avoid;
+        }}
+        .row-overdue {{
+            background-color: #fef2f2;
+        }}
+        .row-burning {{
+            background-color: #fffbeb;
+        }}
+        .row-done {{
+            background-color: #f8fafc;
+            color: #64748b;
+        }}
+        .col-id {{ width: 42px; text-align: center; font-weight: 600; }}
+        .col-deadline {{ width: 115px; }}
+        .col-prio {{ width: 155px; }}
+        .col-status {{ width: 125px; }}
+        .task-title {{
+            font-weight: 700;
+            font-size: 13px;
+            margin-bottom: 4px;
+            color: #0f172a;
+        }}
+        .row-done .task-title {{ color: #64748b; text-decoration: line-through; }}
+        .entity-ref {{
+            font-size: 11px;
+            color: #1e40af;
+            margin-bottom: 5px;
+            font-weight: 600;
+        }}
+        .desc-text {{
+            margin-bottom: 6px;
+            line-height: 1.38;
+        }}
+        .sub-list {{
+            margin: 4px 0 6px 0;
+            padding-left: 16px;
+            list-style: none;
+        }}
+        .sub-list li {{
+            margin-bottom: 2px;
+        }}
+        .sub-done {{
+            color: #64748b;
+            text-decoration: line-through;
+        }}
+        .last-log {{
+            font-size: 11px;
+            background: #f1f5f9;
+            border-left: 3px solid #64748b;
+            padding: 4px 7px;
+            margin-top: 4px;
+        }}
+        .cat-label {{
+            font-size: 11px;
+            color: #475569;
+            margin-top: 5px;
+        }}
+        .tag {{
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 600;
+            margin-top: 3px;
+        }}
+        .tag-danger {{ background: #fee2e2; color: #991b1b; }}
+        .tag-warn {{ background: #fef3c7; color: #92400e; }}
+        .tag-crit {{ background: #ede9fe; color: #5b21b6; }}
+        .tag-neutral {{ background: #e2e8f0; color: #334155; }}
+        .muted {{ color: #64748b; font-size: 11px; }}
+        @media print {{
+            body {{ padding: 0; }}
+            .print-btn {{ display: none; }}
+        }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>{html.escape(report_title)}</h1>
+            <div class="meta">Юридический планер v{html.escape(APP_VERSION)} &nbsp;|&nbsp; Сформировано: {html.escape(generated_at)} &nbsp;|&nbsp; Выборка: {html.escape(filter_summary)} &nbsp;|&nbsp; В отчете задач: {len(records)}</div>
+        </div>
+        <button class="print-btn" onclick="window.print()">Печать / Сохранить в PDF</button>
+    </div>
+
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div class="kpi-label">Всего в работе</div>
+            <div class="kpi-val">{stats['active']}</div>
+        </div>
+        <div class="kpi-card kpi-warn">
+            <div class="kpi-label">Горит (&le; 3 дн.)</div>
+            <div class="kpi-val">{stats['burning']}</div>
+        </div>
+        <div class="kpi-card kpi-danger">
+            <div class="kpi-label">Просрочено</div>
+            <div class="kpi-val">{stats['overdue']}</div>
+        </div>
+        <div class="kpi-card kpi-crit">
+            <div class="kpi-label">Процессуальный срок</div>
+            <div class="kpi-val">{stats['procedural']}</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">На согласовании</div>
+            <div class="kpi-val">{stats['approval']}</div>
+        </div>
+    </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Дедлайн</th>
+                <th>Приоритет / Категория</th>
+                <th>Задача, правовая позиция, этапы и ход работы</th>
+                <th>Статус</th>
+            </tr>
+        </thead>
+        <tbody>
+            {table_body}
+        </tbody>
+    </table>
+    <div style="margin-top: 14px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; color: #64748b;">
+        <span>Юридический планер v{html.escape(APP_VERSION)}</span>
+        <span>&copy; Разработчик: {html.escape(DEVELOPER_COPYRIGHT)}</span>
+    </div>
+</body>
+</html>
+"""
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, mode="w", encoding="utf-8") as f:
+            f.write(document_html)
+
+        return os.path.abspath(output_path)
+
+    # -------------------------------------------------------------------------
+    # Полное резервное копирование (.zip)
+    # -------------------------------------------------------------------------
+
+    def create_backup(self, custom_zip_path: Optional[str] = None) -> str:
+        """
+        Создает полный .zip бэкап (консистентный снимок legal_planner.db + вся папка attachments/)
+        в директорию backups/ (или по указанному пути).
+        Возвращает абсолютный путь к созданному архиву.
+        """
+        os.makedirs(self.backups_dir, exist_ok=True)
+
+        if custom_zip_path:
+            zip_path = os.path.abspath(custom_zip_path)
+            os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+        else:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            zip_path = os.path.join(self.backups_dir, f"legal_planner_backup_{stamp}.zip")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            snapshot_db_path = os.path.join(tmp_dir, self.db_filename)
+
+            src_conn = sqlite3.connect(self.db_path, timeout=15.0)
+            dst_conn = sqlite3.connect(snapshot_db_path)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+
+            with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(snapshot_db_path, arcname=self.db_filename)
+
+                if os.path.isdir(self.attachments_dir):
+                    for root, _dirs, files in os.walk(self.attachments_dir):
+                        for filename in files:
+                            full_file_path = os.path.join(root, filename)
+                            arc_path = os.path.relpath(full_file_path, self.base_dir).replace("\\", "/")
+                            zf.write(full_file_path, arcname=arc_path)
+
+        return zip_path
+
+    def migrate_database_to(
+        self,
+        target_db_path: str,
+        copy_attachments: bool = True,
+    ) -> str:
+        """
+        Создает консистентную копию текущей базы данных (и опционально папки attachments/)
+        по новому пути target_db_path. Возвращает абсолютный путь к новому файлу БД.
+        """
+        cleaned = (target_db_path or "").strip()
+        if not cleaned:
+            raise ValueError("Не указан целевой путь к файлу базы данных.")
+
+        if not os.path.splitext(cleaned)[1]:
+            cleaned += ".db"
+
+        target_abs = os.path.abspath(cleaned)
+        if _same_path(target_abs, self.db_path):
+            raise ValueError("Выбран тот же файл базы данных, который уже используется сейчас.")
+
+        target_dir = os.path.dirname(target_abs)
+        os.makedirs(target_dir, exist_ok=True)
+
+        self.checkpoint()
+
+        # Удаляем возможные старые WAL/SHM-хвосты по целевому пути перед записью копии
+        for suffix in ("-wal", "-shm"):
+            stale = target_abs + suffix
+            if os.path.isfile(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+
+        src_conn = sqlite3.connect(self.db_path, timeout=15.0)
+        dst_conn = sqlite3.connect(target_abs, timeout=15.0)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+        if copy_attachments and os.path.isdir(self.attachments_dir):
+            target_att_dir = os.path.join(target_dir, self.ATTACHMENTS_DIRNAME)
+            if not _same_path(self.attachments_dir, target_att_dir):
+                shutil.copytree(self.attachments_dir, target_att_dir, dirs_exist_ok=True)
+
+        return target_abs
+
+    @staticmethod
+    def _is_safe_zip_member(member_name: str) -> bool:
+        """Проверяет имя элемента ZIP-архива на отсутствие path traversal (Zip Slip)."""
+        normalized = member_name.replace("\\", "/")
+        if not normalized or normalized.startswith("/"):
+            return False
+        if ":" in normalized.split("/")[0]:
+            return False
+        parts = [p for p in normalized.split("/") if p]
+        if any(part == ".." for part in parts):
+            return False
+        return True
+
+    def inspect_backup(self, zip_path: str) -> dict[str, Any]:
+        """
+        Проверяет .zip архив резервной копии и возвращает сводку его содержимого:
+        имя файла БД в архиве, число задач, этапов и прикрепленных файлов.
+        При некорректном архиве выбрасывает ValueError.
+        """
+        if not zip_path or not os.path.isfile(zip_path):
+            raise ValueError(f"Файл резервной копии не найден:\n{zip_path}")
+        if not zipfile.is_zipfile(zip_path):
+            raise ValueError("Выбранный файл не является корректным ZIP-архивом.")
+
+        with zipfile.ZipFile(zip_path, mode="r") as zf:
+            infos = zf.infolist()
+            if not infos:
+                raise ValueError("Выбранный ZIP-архив пуст.")
+
+            db_candidates: list[str] = []
+            attachment_members: list[str] = []
+
+            for info in infos:
+                name = info.filename
+                if not self._is_safe_zip_member(name):
+                    raise ValueError(
+                        f"Обнаружен небезопасный путь внутри архива: {name}"
+                    )
+                if info.is_dir():
+                    continue
+                norm_name = name.replace("\\", "/").lstrip("./")
+                if "/" not in norm_name and norm_name.lower().endswith(
+                    (".db", ".sqlite", ".sqlite3")
+                ):
+                    db_candidates.append(name)
+                elif norm_name.startswith(f"{self.ATTACHMENTS_DIRNAME}/"):
+                    attachment_members.append(name)
+
+            if not db_candidates:
+                raise ValueError(
+                    "В корне архива не найден файл базы данных (.db).\n"
+                    "Выберите архив, созданный кнопкой «Бэкап (.zip)»."
+                )
+
+            # Предпочитаем стандартное имя legal_planner.db или имя текущей БД
+            db_member = db_candidates[0]
+            for preferred in (self.db_filename, self.DB_FILENAME):
+                for cand in db_candidates:
+                    if cand.replace("\\", "/").lower() == preferred.lower():
+                        db_member = cand
+                        break
+
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                extracted_db = os.path.join(tmp_dir, "check_backup.db")
+                with zf.open(db_member, "r") as src_f, open(extracted_db, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+
+                validate_sqlite_file(extracted_db)
+
+                conn = sqlite3.connect(extracted_db, timeout=10.0)
+                try:
+                    tables = {
+                        row[0]
+                        for row in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        ).fetchall()
+                    }
+                    if "tasks" not in tables:
+                        raise ValueError(
+                            "Файл базы данных в архиве не принадлежит приложению «Юридический планер» (отсутствует таблица tasks)."
+                        )
+                    tasks_count = int(
+                        conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+                    )
+                    subtasks_count = (
+                        int(conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
+                        if "subtasks" in tables
+                        else 0
+                    )
+                finally:
+                    conn.close()
+
+        return {
+            "zip_path": os.path.abspath(zip_path),
+            "db_member": db_member,
+            "tasks_count": tasks_count,
+            "subtasks_count": subtasks_count,
+            "attachments_files_count": len(attachment_members),
+        }
+
+    def restore_from_backup(
+        self,
+        zip_path: str,
+        create_safety_backup: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Восстанавливает текущую базу данных и папку attachments/ из .zip бэкапа.
+        Перед заменой данных автоматически создает страховочный бэкап текущего состояния
+        в backups/pre_restore_safety_<timestamp>.zip.
+        """
+        info = self.inspect_backup(zip_path)
+        db_member = info["db_member"]
+
+        safety_backup_path: Optional[str] = None
+        if create_safety_backup and os.path.isfile(self.db_path):
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safety_zip = os.path.join(
+                self.backups_dir, f"pre_restore_safety_{stamp}.zip"
+            )
+            safety_backup_path = self.create_backup(custom_zip_path=safety_zip)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            staged_db = os.path.join(tmp_dir, "restored.db")
+            staged_attachments = os.path.join(tmp_dir, self.ATTACHMENTS_DIRNAME)
+            os.makedirs(staged_attachments, exist_ok=True)
+
+            with zipfile.ZipFile(zip_path, mode="r") as zf:
+                with zf.open(db_member, "r") as src_f, open(staged_db, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+
+                att_prefix = f"{self.ATTACHMENTS_DIRNAME}/"
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    norm_name = member.filename.replace("\\", "/").lstrip("./")
+                    if not norm_name.startswith(att_prefix):
+                        continue
+                    rel_sub = norm_name[len(att_prefix):]
+                    if not rel_sub:
+                        continue
+                    parts = [p for p in rel_sub.split("/") if p]
+                    target_file = os.path.normpath(
+                        os.path.join(staged_attachments, *parts)
+                    )
+                    if (
+                        os.path.commonpath(
+                            [os.path.abspath(staged_attachments), os.path.abspath(target_file)]
+                        )
+                        != os.path.abspath(staged_attachments)
+                    ):
+                        raise ValueError(
+                            f"Обнаружен небезопасный путь вложения в архиве: {member.filename}"
+                        )
+                    os.makedirs(os.path.dirname(target_file), exist_ok=True)
+                    with zf.open(member, "r") as src_f, open(target_file, "wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+
+            # 1. Безопасная замена папки attachments/ с возможностью отката при блокировке файла в Windows
+            rollback_att_dir = os.path.join(
+                self.base_dir,
+                f"_attachments_rollback_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+            )
+            moved_old_attachments = False
+            try:
+                if os.path.isdir(self.attachments_dir):
+                    os.rename(self.attachments_dir, rollback_att_dir)
+                    moved_old_attachments = True
+                shutil.copytree(staged_attachments, self.attachments_dir)
+            except OSError as exc:
+                if os.path.isdir(self.attachments_dir):
+                    shutil.rmtree(self.attachments_dir, ignore_errors=True)
+                if moved_old_attachments and os.path.isdir(rollback_att_dir):
+                    try:
+                        os.rename(rollback_att_dir, self.attachments_dir)
+                    except OSError:
+                        pass
+                raise RuntimeError(
+                    "Не удалось заменить папку вложений attachments/.\n"
+                    "Убедитесь, что ни один прикрепленный файл (Word, Excel, PDF) из этой папки сейчас не открыт, и повторите попытку.\n\n"
+                    f"Системная ошибка: {exc}"
+                ) from exc
+
+            # 2. Атомарная замена файла базы данных через SQLite Online Backup API
+            try:
+                self.checkpoint()
+                for suffix in ("-wal", "-shm"):
+                    stale = self.db_path + suffix
+                    if os.path.isfile(stale):
+                        try:
+                            os.remove(stale)
+                        except OSError:
+                            pass
+
+                src_conn = sqlite3.connect(staged_db, timeout=15.0)
+                dst_conn = sqlite3.connect(self.db_path, timeout=15.0)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
+
+                # Обеспечиваем актуальность схемы (например, таблицу settings для старых бэкапов)
+                self._init_database()
+                self.checkpoint()
+            except Exception:
+                # Откатываем папку attachments/, если запись БД не удалась
+                if os.path.isdir(self.attachments_dir):
+                    shutil.rmtree(self.attachments_dir, ignore_errors=True)
+                if moved_old_attachments and os.path.isdir(rollback_att_dir):
+                    try:
+                        os.rename(rollback_att_dir, self.attachments_dir)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                if moved_old_attachments and os.path.isdir(rollback_att_dir):
+                    shutil.rmtree(rollback_att_dir, ignore_errors=True)
+
+        return {
+            "restored_tasks": info["tasks_count"],
+            "restored_subtasks": info["subtasks_count"],
+            "restored_files": info["attachments_files_count"],
+            "safety_backup_path": safety_backup_path,
+            "db_path": self.db_path,
+        }
+
+    # -------------------------------------------------------------------------
+    # Двусторонний перенос программы и актуальных данных (ПК <-> Внешний носитель)
+    # -------------------------------------------------------------------------
+
+    def _create_safety_backup_for_folder(self, folder_path: str) -> Optional[str]:
+        """
+        Создает страховочный .zip бэкап существующей БД и папки attachments/
+        внутри указанной целевой папки перед её перезаписью.
+        """
+        existing_db = find_db_file_in_folder(folder_path)
+        if not existing_db or not os.path.isfile(existing_db):
+            return None
+
+        target_backups = os.path.join(folder_path, self.BACKUPS_DIRNAME)
+        os.makedirs(target_backups, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safety_zip = os.path.join(target_backups, f"pre_sync_safety_{stamp}.zip")
+
+        target_att_dir = os.path.join(folder_path, self.ATTACHMENTS_DIRNAME)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            snap_name = os.path.basename(existing_db)
+            snap_db = os.path.join(tmp_dir, snap_name)
+            try:
+                src_conn = sqlite3.connect(existing_db, timeout=15.0)
+                dst_conn = sqlite3.connect(snap_db)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
+            except sqlite3.Error:
+                shutil.copy2(existing_db, snap_db)
+
+            with zipfile.ZipFile(safety_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(snap_db, arcname=snap_name)
+                if os.path.isdir(target_att_dir):
+                    for root, _dirs, files in os.walk(target_att_dir):
+                        for fname in files:
+                            full = os.path.join(root, fname)
+                            arc = os.path.relpath(full, folder_path).replace("\\", "/")
+                            zf.write(full, arcname=arc)
+
+        return safety_zip
+
+    @staticmethod
+    def _mirror_directory_safely(src_dir: str, dst_dir: str, rollback_parent: str) -> int:
+        """
+        Безопасно синхронизирует (зеркалирует) папку вложений src_dir -> dst_dir
+        с возможностью отката, если один из файлов заблокирован другой программой.
+        Возвращает количество скопированных файлов.
+        """
+        os.makedirs(rollback_parent, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        rollback_dir = os.path.join(rollback_parent, f"_att_sync_rollback_{stamp}")
+        moved_old = False
+
+        try:
+            if os.path.isdir(dst_dir):
+                os.rename(dst_dir, rollback_dir)
+                moved_old = True
+
+            if os.path.isdir(src_dir):
+                shutil.copytree(src_dir, dst_dir)
+            else:
+                os.makedirs(dst_dir, exist_ok=True)
+        except OSError as exc:
+            if os.path.isdir(dst_dir):
+                shutil.rmtree(dst_dir, ignore_errors=True)
+            if moved_old and os.path.isdir(rollback_dir):
+                try:
+                    os.rename(rollback_dir, dst_dir)
+                except OSError:
+                    pass
+            raise RuntimeError(
+                f"Не удалось обновить папку вложений:\n{dst_dir}\n\n"
+                "Убедитесь, что ни один прикрепленный файл (Word, Excel, PDF) в этой папке сейчас не открыт, и повторите попытку.\n\n"
+                f"Системная ошибка: {exc}"
+            ) from exc
+        finally:
+            if moved_old and os.path.isdir(rollback_dir):
+                shutil.rmtree(rollback_dir, ignore_errors=True)
+
+        copied_files = 0
+        for _root, _dirs, files in os.walk(dst_dir):
+            copied_files += len(files)
+        return copied_files
+
+    def export_portable_to_folder(
+        self,
+        target_dir: str,
+        include_program: bool = True,
+        include_backups: bool = False,
+        create_safety_backup: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Полностью переносит программу (LegalPlanner.exe + руководство) и актуальные данные
+        (legal_planner.db через SQLite Backup API + attachments/) в целевую папку на внешнем
+        носителе (флешке, внешнем HDD/SSD) или на другом компьютере.
+        """
+        cleaned = (target_dir or "").strip()
+        if not cleaned:
+            raise ValueError("Укажите папку назначения на внешнем носителе или компьютере.")
+
+        target_abs = os.path.abspath(cleaned)
+        app_base = os.path.abspath(get_base_dir())
+
+        if _is_nested_or_same_path(target_abs, self.base_dir) or _is_nested_or_same_path(
+            target_abs, app_base
+        ):
+            raise ValueError(
+                "Папка назначения совпадает с текущей рабочей папкой программы или вложена в неё.\n"
+                "Выберите другую папку (например, на флешке, внешнем диске или в другом каталоге)."
+            )
+
+        os.makedirs(target_abs, exist_ok=True)
+        self.checkpoint()
+
+        # 1. Страховочный бэкап, если в папке назначения уже лежит база данных
+        safety_backup_path: Optional[str] = None
+        if create_safety_backup:
+            safety_backup_path = self._create_safety_backup_for_folder(target_abs)
+
+        # 2. Копирование файлов программы (чтобы сразу продолжить работу с носителя / нового ПК)
+        copied_program_files: list[str] = []
+        if include_program:
+            if getattr(sys, "frozen", False):
+                exe_src = os.path.abspath(sys.executable)
+                exe_dst = os.path.join(target_abs, os.path.basename(exe_src))
+                try:
+                    shutil.copy2(exe_src, exe_dst)
+                    copied_program_files.append(os.path.basename(exe_src))
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Не удалось скопировать исполняемый файл программы в:\n{exe_dst}\n\n"
+                        "Вероятно, программа уже запущена из папки назначения. Закройте её и повторите попытку.\n\n"
+                        f"Системная ошибка: {exc}"
+                    ) from exc
+            else:
+                for fname in ("main.py", "database.py", APP_ICON_FILENAME, "build_exe.bat"):
+                    src_f = os.path.join(app_base, fname)
+                    if os.path.isfile(src_f):
+                        shutil.copy2(src_f, os.path.join(target_abs, fname))
+                        copied_program_files.append(fname)
+
+            for guide_dir in (app_base, self.base_dir):
+                guide_src = os.path.join(guide_dir, GUIDE_FILENAME)
+                if os.path.isfile(guide_src):
+                    shutil.copy2(guide_src, os.path.join(target_abs, GUIDE_FILENAME))
+                    copied_program_files.append(GUIDE_FILENAME)
+                    break
+
+        # 3. Копирование актуальной БД через SQLite Online Backup API (портативное имя legal_planner.db)
+        target_db_path = os.path.join(target_abs, self.DB_FILENAME)
+        for suffix in ("-wal", "-shm"):
+            stale = target_db_path + suffix
+            if os.path.isfile(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+
+        src_conn = sqlite3.connect(self.db_path, timeout=15.0)
+        dst_conn = sqlite3.connect(target_db_path, timeout=15.0)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+        # 4. Синхронизация папки attachments/
+        target_att_dir = os.path.join(target_abs, self.ATTACHMENTS_DIRNAME)
+        attachments_count = self._mirror_directory_safely(
+            self.attachments_dir, target_att_dir, target_abs
+        )
+
+        # 5. Создаём папку backups/ (и при желании копируем существующие архивы)
+        target_backups_dir = os.path.join(target_abs, self.BACKUPS_DIRNAME)
+        os.makedirs(target_backups_dir, exist_ok=True)
+        if include_backups and os.path.isdir(self.backups_dir):
+            for fname in os.listdir(self.backups_dir):
+                if fname.lower().endswith(".zip"):
+                    src_zip = os.path.join(self.backups_dir, fname)
+                    dst_zip = os.path.join(target_backups_dir, fname)
+                    if os.path.isfile(src_zip) and not os.path.exists(dst_zip):
+                        shutil.copy2(src_zip, dst_zip)
+
+        # Гарантируем портативность копии на внешнем носителе:
+        # если в папке назначения остался старый planner_config.json с жестким db_path — очищаем db_path.
+        target_cfg = os.path.join(target_abs, CONFIG_FILENAME)
+        if os.path.isfile(target_cfg):
+            try:
+                with open(target_cfg, "r", encoding="utf-8") as cf:
+                    cfg_data = json.load(cf)
+                if isinstance(cfg_data, dict) and cfg_data.get("db_path"):
+                    cfg_data["db_path"] = ""
+                    with open(target_cfg, "w", encoding="utf-8") as cf:
+                        json.dump(cfg_data, cf, ensure_ascii=False, indent=2)
+            except (OSError, ValueError, TypeError):
+                pass
+
+        stats = self.get_dashboard_stats()
+        return {
+            "target_dir": target_abs,
+            "db_path": target_db_path,
+            "tasks_count": stats["total"],
+            "attachments_count": attachments_count,
+            "copied_program_files": copied_program_files,
+            "safety_backup_path": safety_backup_path,
+        }
+
+    def import_data_from_folder(
+        self,
+        source_dir: str,
+        create_safety_backup: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Переносит актуальные данные (БД и папку attachments/) из указанной папки
+        (например, с внешнего носителя) в текущую рабочую базу данных на этом компьютере.
+        Перед заменой автоматически создает страховочный .zip бэкап текущего состояния.
+        """
+        cleaned = (source_dir or "").strip()
+        if not cleaned or not os.path.isdir(cleaned):
+            raise ValueError(f"Папка-источник не найдена:\n{cleaned}")
+
+        source_abs = os.path.abspath(cleaned)
+        if _is_nested_or_same_path(source_abs, self.base_dir):
+            raise ValueError(
+                "Выбрана текущая рабочая папка программы.\n"
+                "Укажите папку на внешнем носителе или другую папку-источник."
+            )
+
+        src_info = inspect_planner_folder(source_abs)
+        if not src_info["has_db"]:
+            err = src_info.get("error") or "В выбранной папке не найдена корректная база данных Юридического планера."
+            raise ValueError(err)
+
+        source_db_path = src_info["db_path"]
+        source_att_dir = os.path.join(source_abs, self.ATTACHMENTS_DIRNAME)
+
+        # 1. Страховочный бэкап текущего состояния на этом ПК
+        safety_backup_path: Optional[str] = None
+        if create_safety_backup and os.path.isfile(self.db_path):
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safety_zip = os.path.join(
+                self.backups_dir, f"pre_sync_safety_{stamp}.zip"
+            )
+            safety_backup_path = self.create_backup(custom_zip_path=safety_zip)
+
+        # 2. Снимаем консистентный снимок БД источника во временную папку
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            staged_db = os.path.join(tmp_dir, "incoming.db")
+            src_conn = sqlite3.connect(source_db_path, timeout=15.0)
+            tmp_conn = sqlite3.connect(staged_db, timeout=15.0)
+            try:
+                src_conn.backup(tmp_conn)
+            finally:
+                tmp_conn.close()
+                src_conn.close()
+
+            # 3. Заменяем папку attachments/ с защитой от блокировки
+            attachments_count = self._mirror_directory_safely(
+                source_att_dir, self.attachments_dir, self.base_dir
+            )
+
+            # 4. Заменяем текущую БД через SQLite Backup API
+            self.checkpoint()
+            for suffix in ("-wal", "-shm"):
+                stale = self.db_path + suffix
+                if os.path.isfile(stale):
+                    try:
+                        os.remove(stale)
+                    except OSError:
+                        pass
+
+            in_conn = sqlite3.connect(staged_db, timeout=15.0)
+            dst_conn = sqlite3.connect(self.db_path, timeout=15.0)
+            try:
+                in_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                in_conn.close()
+
+            self._init_database()
+            self.checkpoint()
+
+        return {
+            "source_dir": source_abs,
+            "source_db_path": source_db_path,
+            "restored_tasks": src_info["tasks_count"],
+            "restored_subtasks": src_info["subtasks_count"],
+            "restored_files": attachments_count,
+            "safety_backup_path": safety_backup_path,
+            "db_path": self.db_path,
+        }

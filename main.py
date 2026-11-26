@@ -1,0 +1,3839 @@
+# -*- coding: utf-8 -*-
+"""
+Графический интерфейс приложения «Юридический планер / Задачник юрисконсульта».
+Стек: CustomTkinter + стилизованный ttk.Treeview + стандартная библиотека Python.
+"""
+
+from __future__ import annotations
+
+import calendar
+import os
+import subprocess
+import sys
+import tkinter as tk
+from datetime import date, datetime, timedelta
+from tkinter import filedialog, messagebox, ttk
+from typing import Any, Callable, Optional
+
+import customtkinter as ctk
+
+from database import (
+    APP_ICON_FILENAME,
+    APP_VERSION,
+    CATEGORIES,
+    DATE_FORMAT_RU,
+    DEVELOPER_COPYRIGHT,
+    GUIDE_FILENAME,
+    PRIORITIES,
+    PRIORITY_WEIGHTS,
+    STATUSES,
+    DatabaseManager,
+    get_base_dir,
+    get_default_db_path,
+    get_resource_path,
+    inspect_planner_folder,
+    list_available_drives,
+    load_configured_db_path,
+    load_sync_target_dir,
+    save_configured_db_path,
+    save_sync_target_dir,
+    validate_sqlite_file,
+)
+
+
+# =============================================================================
+# Константы локализации и палитры оформления (Темная / Светлая темы)
+# =============================================================================
+
+RUSSIAN_MONTHS: tuple[str, ...] = (
+    "",
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
+)
+
+RUSSIAN_WEEKDAYS: tuple[str, ...] = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+
+# Явный кортеж фонов (Светлая, Темная) для вкладок и прокручиваемых областей,
+# устраняющий баг CustomTkinter с зависанием темного фона у CTkLabel при смене темы.
+SCROLL_BG: tuple[str, str] = ("#f1f5f9", "#242830")
+LABEL_TEXT_COLOR: tuple[str, str] = ("#0f172a", "#f1f5f9")
+
+THEME_PALETTES: dict[str, dict[str, str]] = {
+    "Dark": {
+        "tree_bg": "#1e222a",
+        "tree_fg": "#e5e7eb",
+        "tree_field_bg": "#1e222a",
+        "tree_sel_bg": "#1f6aa5",
+        "tree_sel_fg": "#ffffff",
+        "tree_head_bg": "#2b303b",
+        "tree_head_fg": "#f3f4f6",
+        "tree_head_active": "#374151",
+        "row_overdue_bg": "#4a1f24",
+        "row_overdue_fg": "#fecaca",
+        "row_burning_bg": "#4a3819",
+        "row_burning_fg": "#fde68a",
+        "row_done_bg": "#1a1d24",
+        "row_done_fg": "#6b7280",
+        "row_alt_bg": "#232832",
+        "card_bg": "#252932",
+        "card_border": "#363c48",
+        "card_active_border": "#3b82f6",
+        "card_active_bg": "#1f2b3d",
+        "muted_text": "#9ca3af",
+        "scroll_bg": "#242830",
+        "label_fg": "#f1f5f9",
+        "log_bg": "#2b303b",
+        "item_bg": "#2b303b",
+        "item_border": "#3a414e",
+        "tab_seg_bg": "#1e222a",
+        "tab_sel_bg": "#1f6aa5",
+        "tab_sel_hover": "#144870",
+        "tab_unsel_bg": "#374151",
+        "tab_unsel_hover": "#4b5563",
+        "tab_text": "#ffffff",
+        "menu_bg": "#2b2f38",
+        "menu_fg": "#f3f4f6",
+        "menu_active_bg": "#1f6aa5",
+        "menu_active_fg": "#ffffff",
+    },
+    "Light": {
+        "tree_bg": "#ffffff",
+        "tree_fg": "#111827",
+        "tree_field_bg": "#ffffff",
+        "tree_sel_bg": "#2563eb",
+        "tree_sel_fg": "#ffffff",
+        "tree_head_bg": "#e2e8f0",
+        "tree_head_fg": "#0f172a",
+        "tree_head_active": "#cbd5e1",
+        "row_overdue_bg": "#fee2e2",
+        "row_overdue_fg": "#991b1b",
+        "row_burning_bg": "#fef3c7",
+        "row_burning_fg": "#92400e",
+        "row_done_bg": "#f8fafc",
+        "row_done_fg": "#94a3b8",
+        "row_alt_bg": "#f8fafc",
+        "card_bg": "#ffffff",
+        "card_border": "#cbd5e1",
+        "card_active_border": "#2563eb",
+        "card_active_bg": "#eff6ff",
+        "muted_text": "#64748b",
+        "scroll_bg": "#f1f5f9",
+        "label_fg": "#0f172a",
+        "log_bg": "#ffffff",
+        "item_bg": "#ffffff",
+        "item_border": "#cbd5e1",
+        "tab_seg_bg": "#cbd5e1",
+        "tab_sel_bg": "#2563eb",
+        "tab_sel_hover": "#1d4ed8",
+        "tab_unsel_bg": "#64748b",
+        "tab_unsel_hover": "#475569",
+        "tab_text": "#ffffff",
+        "menu_bg": "#ffffff",
+        "menu_fg": "#111827",
+        "menu_active_bg": "#2563eb",
+        "menu_active_fg": "#ffffff",
+    },
+}
+
+
+# =============================================================================
+# Вспомогательные функции ОС (открытие файлов и папок в Windows)
+# =============================================================================
+
+def configure_windows_app_id() -> None:
+    """Назначает уникальный AppUserModelID в Windows, чтобы панель задач отображала иконку программы."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "FallenNoise.LegalPlanner.Desktop.1"
+        )
+    except Exception:
+        pass
+
+
+def apply_window_icon(window: tk.Misc, is_root: bool = False) -> None:
+    """
+    Применяет единую иконку приложения (.ico) к окну и панели задач.
+    Повторно применяет иконку после 250 мс, чтобы перекрыть отложенную подмену иконки CustomTkinter.
+    """
+    icon_path = get_resource_path(APP_ICON_FILENAME)
+    if not os.path.isfile(icon_path):
+        return
+
+    def _set_icon() -> None:
+        if not window.winfo_exists():
+            return
+        try:
+            if is_root:
+                window.wm_iconbitmap(default=icon_path)  # type: ignore[attr-defined]
+            window.iconbitmap(icon_path)  # type: ignore[attr-defined]
+        except tk.TclError:
+            pass
+
+    _set_icon()
+    window.after(250, _set_icon)
+    window.after(550, _set_icon)
+
+
+def open_path_in_os(path: str) -> None:
+    """Открывает файл или папку средствами ОС с перехватом системных ошибок."""
+    if not os.path.exists(path):
+        messagebox.showerror(
+            "Объект не найден",
+            f"Не удалось найти файл или папку по пути:\n{path}",
+        )
+        return
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except OSError as exc:
+        messagebox.showerror(
+            "Ошибка открытия",
+            f"Не удалось открыть объект:\n{path}\n\nСистемная ошибка: {exc}",
+        )
+
+
+# =============================================================================
+# Компактный календарь выбора даты (CTkToplevel на базе stdlib calendar)
+# =============================================================================
+
+class DatePickerDialog(ctk.CTkToplevel):
+    """Всплывающее окно выбора даты на базе стандартного модуля calendar."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        initial_date_str: str,
+        on_select: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent)
+        self.on_select = on_select
+        self.title("Выбор срока")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.selected_date = self._parse_initial_date(initial_date_str)
+        self.view_year = self.selected_date.year
+        self.view_month = self.selected_date.month
+
+        self._build_ui()
+        self._render_calendar()
+        self._center_near_parent(parent)
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.after(20, self.focus_force)
+
+    @staticmethod
+    def _parse_initial_date(date_str: str) -> date:
+        cleaned = (date_str or "").strip()
+        if cleaned:
+            try:
+                return datetime.strptime(cleaned, DATE_FORMAT_RU).date()
+            except ValueError:
+                pass
+        return date.today()
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        width = self.winfo_reqwidth()
+        height = self.winfo_reqheight()
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        x = max(20, px + (pw - width) // 2)
+        y = max(20, py + (ph - height) // 2)
+        self.geometry(f"+{x}+{y}")
+
+    def _build_ui(self) -> None:
+        container = ctk.CTkFrame(self, corner_radius=10)
+        container.pack(fill="both", expand=True, padx=12, pady=12)
+
+        nav_frame = ctk.CTkFrame(container, fg_color="transparent")
+        nav_frame.pack(fill="x", pady=(0, 8))
+
+        ctk.CTkButton(
+            nav_frame, text="«", width=30, height=28, command=lambda: self._shift_year(-1)
+        ).pack(side="left", padx=2)
+        ctk.CTkButton(
+            nav_frame, text="‹", width=30, height=28, command=lambda: self._shift_month(-1)
+        ).pack(side="left", padx=2)
+
+        self.lbl_month_year = ctk.CTkLabel(
+            nav_frame,
+            text="",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            width=160,
+        )
+        self.lbl_month_year.pack(side="left", expand=True, padx=4)
+
+        ctk.CTkButton(
+            nav_frame, text="›", width=30, height=28, command=lambda: self._shift_month(1)
+        ).pack(side="left", padx=2)
+        ctk.CTkButton(
+            nav_frame, text="»", width=30, height=28, command=lambda: self._shift_year(1)
+        ).pack(side="left", padx=2)
+
+        weekdays_frame = ctk.CTkFrame(container, fg_color="transparent")
+        weekdays_frame.pack(fill="x", pady=(0, 4))
+        for idx, day_name in enumerate(RUSSIAN_WEEKDAYS):
+            text_color = ("#dc2626", "#f87171") if idx >= 5 else ("#475569", "#94a3b8")
+            lbl = ctk.CTkLabel(
+                weekdays_frame,
+                text=day_name,
+                width=38,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=text_color,
+            )
+            lbl.grid(row=0, column=idx, padx=2)
+
+        self.days_frame = ctk.CTkFrame(container, fg_color="transparent")
+        self.days_frame.pack(fill="both", expand=True, pady=(0, 8))
+
+        quick_frame = ctk.CTkFrame(container, fg_color="transparent")
+        quick_frame.pack(fill="x", pady=(2, 4))
+
+        quick_options = [
+            ("Сегодня", 0),
+            ("+3 дн.", 3),
+            ("+7 дн.", 7),
+            ("+10 дн.", 10),
+            ("+30 дн.", 30),
+        ]
+        for label, delta in quick_options:
+            ctk.CTkButton(
+                quick_frame,
+                text=label,
+                width=52,
+                height=26,
+                font=ctk.CTkFont(size=11),
+                fg_color=("#e2e8f0", "#334155"),
+                hover_color=("#cbd5e1", "#475569"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=lambda d=delta: self._pick_date(date.today() + timedelta(days=d)),
+            ).pack(side="left", padx=2, expand=True, fill="x")
+
+        bottom_frame = ctk.CTkFrame(container, fg_color="transparent")
+        bottom_frame.pack(fill="x", pady=(4, 0))
+
+        ctk.CTkButton(
+            bottom_frame,
+            text="Очистить срок",
+            height=28,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("#475569", "#cbd5e1"),
+            command=self._clear_date,
+        ).pack(side="left", expand=True, fill="x", padx=(0, 4))
+
+        ctk.CTkButton(
+            bottom_frame,
+            text="Закрыть",
+            height=28,
+            fg_color=("#94a3b8", "#475569"),
+            hover_color=("#64748b", "#64748b"),
+            command=self.destroy,
+        ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+
+    def _shift_month(self, delta: int) -> None:
+        month = self.view_month + delta
+        year = self.view_year
+        if month < 1:
+            month = 12
+            year -= 1
+        elif month > 12:
+            month = 1
+            year += 1
+        self.view_year = year
+        self.view_month = month
+        self._render_calendar()
+
+    def _shift_year(self, delta: int) -> None:
+        self.view_year = max(1970, min(2100, self.view_year + delta))
+        self._render_calendar()
+
+    def _render_calendar(self) -> None:
+        for child in self.days_frame.winfo_children():
+            child.destroy()
+
+        self.lbl_month_year.configure(
+            text=f"{RUSSIAN_MONTHS[self.view_month]} {self.view_year}"
+        )
+
+        cal = calendar.Calendar(firstweekday=0)
+        month_weeks = cal.monthdayscalendar(self.view_year, self.view_month)
+        today = date.today()
+
+        for row_idx, week in enumerate(month_weeks):
+            for col_idx, day_num in enumerate(week):
+                if day_num == 0:
+                    spacer = ctk.CTkLabel(self.days_frame, text="", width=38, height=30)
+                    spacer.grid(row=row_idx, column=col_idx, padx=2, pady=2)
+                    continue
+
+                current_day = date(self.view_year, self.view_month, day_num)
+                is_selected = current_day == self.selected_date
+                is_today = current_day == today
+                is_weekend = col_idx >= 5
+
+                if is_selected:
+                    fg_color = ("#2563eb", "#1f6aa5")
+                    hover_color = ("#1d4ed8", "#144870")
+                    text_color = ("#ffffff", "#ffffff")
+                    border_width = 0
+                elif is_today:
+                    fg_color = ("#dbeafe", "#1e3a5f")
+                    hover_color = ("#bfdbfe", "#254b7c")
+                    text_color = ("#1d4ed8", "#93c5fd")
+                    border_width = 1
+                else:
+                    fg_color = ("#f1f5f9", "#2b303b")
+                    hover_color = ("#cbd5e1", "#3b4252")
+                    text_color = (
+                        ("#dc2626", "#fca5a5")
+                        if is_weekend
+                        else ("#111827", "#e5e7eb")
+                    )
+                    border_width = 0
+
+                btn = ctk.CTkButton(
+                    self.days_frame,
+                    text=str(day_num),
+                    width=38,
+                    height=30,
+                    corner_radius=6,
+                    fg_color=fg_color,
+                    hover_color=hover_color,
+                    text_color=text_color,
+                    border_width=border_width,
+                    border_color=("#2563eb", "#60a5fa"),
+                    command=lambda d=current_day: self._pick_date(d),
+                )
+                btn.grid(row=row_idx, column=col_idx, padx=2, pady=2)
+
+    def _pick_date(self, chosen: date) -> None:
+        self.on_select(chosen.strftime(DATE_FORMAT_RU))
+        self.destroy()
+
+    def _clear_date(self) -> None:
+        self.on_select("")
+        self.destroy()
+
+
+# =============================================================================
+# Окно просмотра и редактирования полного текста этапа (CTkToplevel)
+# =============================================================================
+
+class SubtaskDetailDialog(ctk.CTkToplevel):
+    """Модальное окно для удобного чтения, копирования и редактирования текста этапа."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        subtask: dict[str, Any],
+        on_save: Callable[[int, str], None],
+    ) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.subtask_id = int(subtask["id"])
+        self.on_save = on_save
+
+        self.title("Просмотр и редактирование этапа")
+        self.geometry("600x380")
+        self.minsize(440, 280)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+
+        # Поддержка Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A на русской раскладке внутри модального окна
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui(subtask)
+        self._center_near_parent(parent)
+        self.after(25, self._focus_textbox)
+
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        width = 600
+        height = 380
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        x = max(20, px + (pw - width) // 2)
+        y = max(20, py + (ph - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _build_ui(self, subtask: dict[str, Any]) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        container = ctk.CTkFrame(self, corner_radius=10)
+        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        container.grid_columnconfigure(0, weight=1)
+        container.grid_rowconfigure(1, weight=1)
+
+        header = ctk.CTkFrame(container, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        header.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            header,
+            text="Полный текст этапа выполнения задачи",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        is_done = bool(subtask.get("is_done"))
+        status_text = "Статус: Выполнен" if is_done else "Статус: В работе"
+        status_color = ("#15803d", "#4ade80") if is_done else ("#2563eb", "#60a5fa")
+        ctk.CTkLabel(
+            header,
+            text=status_text,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=status_color,
+            anchor="e",
+        ).grid(row=0, column=1, sticky="e")
+
+        self.txt_body = ctk.CTkTextbox(container, wrap="word", font=ctk.CTkFont(size=13))
+        self.txt_body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.txt_body.insert("1.0", subtask.get("title", ""))
+        self.parent_app._bind_context_menu(self.txt_body)
+        self.txt_body.bind("<Control-Return>", lambda _e: self._save_and_close())
+
+        btn_row = ctk.CTkFrame(container, fg_color="transparent")
+        btn_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
+        btn_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btn_row,
+            text="Сохранить (Ctrl+Enter)",
+            height=34,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._save_and_close,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Копировать текст",
+            width=140,
+            height=34,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=self._copy_text,
+        ).grid(row=0, column=1, padx=(0, 6))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Закрыть",
+            width=100,
+            height=34,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).grid(row=0, column=2)
+
+    def _focus_textbox(self) -> None:
+        self.focus_force()
+        self.txt_body.focus_set()
+
+    def _copy_text(self) -> None:
+        text = self.txt_body.get("1.0", "end-1c").strip()
+        if not text:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.parent_app._set_status("Текст этапа скопирован в буфер обмена.")
+
+    def _save_and_close(self) -> str:
+        new_text = self.txt_body.get("1.0", "end-1c").strip()
+        if not new_text:
+            messagebox.showwarning(
+                "Проверка данных",
+                "Текст этапа не может быть пустым.",
+                parent=self,
+            )
+            return "break"
+        self.on_save(self.subtask_id, new_text)
+        self.destroy()
+        return "break"
+
+
+# =============================================================================
+# Окно управления путем к рабочей базе данных (CTkToplevel)
+# =============================================================================
+
+class DatabaseSettingsDialog(ctk.CTkToplevel):
+    """Модальное окно выбора, переноса, создания и сброса пути к рабочей базе данных."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+
+        self.title("Управление базой данных")
+        self.geometry("640x495")
+        self.minsize(560, 470)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._refresh_path_display()
+        self._center_near_parent(parent)
+        self.after(25, self.focus_force)
+
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        return None
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        width = 640
+        height = 495
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        x = max(20, px + (pw - width) // 2)
+        y = max(20, py + (ph - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _build_ui(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        container = ctk.CTkFrame(self, corner_radius=10)
+        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        container.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            container,
+            text="Расположение рабочей базы данных",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        ctk.CTkLabel(
+            container,
+            text="Вы можете подключить существующий файл .db, перенести текущую базу вместе со вложениями, создать новую или восстановить данные и документы из ранее созданного .zip бэкапа.",
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#94a3b8"),
+            anchor="w",
+            justify="left",
+            wraplength=585,
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        ctk.CTkLabel(
+            container,
+            text="Текущий файл базы данных:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        path_row = ctk.CTkFrame(container, fg_color="transparent")
+        path_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 6))
+        path_row.grid_columnconfigure(0, weight=1)
+
+        self.entry_db_path = ctk.CTkEntry(path_row, height=32)
+        self.entry_db_path.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_db_path)
+
+        ctk.CTkButton(
+            path_row,
+            text="Открыть папку",
+            width=120,
+            height=32,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=lambda: open_path_in_os(self.parent_app.db.base_dir),
+        ).grid(row=0, column=1)
+
+        self.lbl_dirs_info = ctk.CTkLabel(
+            container,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+            justify="left",
+            wraplength=585,
+        )
+        self.lbl_dirs_info.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        self.var_copy_attachments = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            container,
+            text="Копировать папку вложений (attachments) при переносе текущей базы",
+            variable=self.var_copy_attachments,
+            font=ctk.CTkFont(size=12),
+        ).grid(row=5, column=0, sticky="w", padx=14, pady=(0, 12))
+
+        actions_grid = ctk.CTkFrame(container, fg_color="transparent")
+        actions_grid.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 10))
+        actions_grid.grid_columnconfigure(0, weight=1, uniform="db_acts")
+        actions_grid.grid_columnconfigure(1, weight=1, uniform="db_acts")
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Подключить существующую БД...",
+            height=38,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._choose_existing_db,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=(0, 8))
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Перенести текущую базу в...",
+            height=38,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#0f766e", "#0f766e"),
+            hover_color=("#115e59", "#115e59"),
+            command=self._migrate_current_db,
+        ).grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=(0, 8))
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Создать новую пустую БД...",
+            height=36,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=self._create_new_db,
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 5))
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Сбросить на путь по умолчанию",
+            height=36,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._reset_to_default,
+        ).grid(row=1, column=1, sticky="ew", padx=(5, 0))
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Восстановить базу и вложения из бэкапа (.zip)...",
+            height=38,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#d97706", "#b45309"),
+            hover_color=("#b45309", "#92400e"),
+            text_color=("#ffffff", "#ffffff"),
+            command=self._restore_from_backup,
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+
+        ctk.CTkButton(
+            container,
+            text="Закрыть",
+            width=120,
+            height=32,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("#334155", "#cbd5e1"),
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            command=self.destroy,
+        ).grid(row=7, column=0, sticky="e", padx=14, pady=(6, 12))
+
+    def _refresh_path_display(self) -> None:
+        db = self.parent_app.db
+        self.entry_db_path.configure(state="normal")
+        self.entry_db_path.delete(0, "end")
+        self.entry_db_path.insert(0, db.db_path)
+        self.entry_db_path.configure(state="readonly")
+
+        default_path = get_default_db_path()
+        is_default = (
+            os.path.normcase(os.path.abspath(db.db_path))
+            == os.path.normcase(os.path.abspath(default_path))
+        )
+        mode_note = (
+            "Путь по умолчанию (портативно рядом с программой)"
+            if is_default
+            else "Пользовательский путь (сохранен в planner_config.json)"
+        )
+        self.lbl_dirs_info.configure(
+            text=(
+                f"Режим: {mode_note}\n"
+                f"Папка вложений и бэкапов: {db.base_dir}"
+            )
+        )
+
+    def _choose_existing_db(self) -> None:
+        selected = filedialog.askopenfilename(
+            parent=self,
+            title="Выберите существующий файл базы данных",
+            initialdir=self.parent_app.db.base_dir,
+            filetypes=[
+                ("База данных SQLite (*.db;*.sqlite;*.sqlite3)", "*.db *.sqlite *.sqlite3"),
+                ("Все файлы (*.*)", "*.*"),
+            ],
+        )
+        if not selected:
+            return
+        try:
+            validate_sqlite_file(selected)
+            self.parent_app._switch_database(selected, persist=True)
+            self._refresh_path_display()
+            messagebox.showinfo(
+                "База данных подключена",
+                f"Активная рабочая база данных изменена:\n{self.parent_app.db.db_path}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка подключения базы",
+                f"Не удалось подключить выбранный файл:\n{exc}",
+                parent=self,
+            )
+
+    def _migrate_current_db(self) -> None:
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Выберите новое место и имя файла для переноса текущей базы",
+            initialdir=self.parent_app.db.base_dir,
+            initialfile=self.parent_app.db.db_filename,
+            defaultextension=".db",
+            filetypes=[("База данных SQLite (*.db)", "*.db")],
+        )
+        if not target:
+            return
+
+        if os.path.exists(target):
+            overwrite = messagebox.askyesno(
+                "Перезапись файла",
+                f"Файл уже существует:\n{target}\n\nПерезаписать его копией текущей базы данных?",
+                icon="warning",
+                parent=self,
+            )
+            if not overwrite:
+                return
+
+        try:
+            copy_att = bool(self.var_copy_attachments.get())
+            new_path = self.parent_app.db.migrate_database_to(
+                target, copy_attachments=copy_att
+            )
+            self.parent_app._switch_database(new_path, persist=True)
+            self._refresh_path_display()
+            att_note = " и папка attachments" if copy_att else ""
+            messagebox.showinfo(
+                "База данных перенесена",
+                f"Копия текущей базы{att_note} сохранена и подключена:\n{new_path}\n\n"
+                "Исходные файлы по старому пути не удалялись (остались как резервная копия).",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка переноса базы",
+                f"Не удалось перенести базу данных:\n{exc}",
+                parent=self,
+            )
+
+    def _create_new_db(self) -> None:
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Создать новую пустую базу данных",
+            initialdir=self.parent_app.db.base_dir,
+            initialfile="legal_planner_new.db",
+            defaultextension=".db",
+            filetypes=[("База данных SQLite (*.db)", "*.db")],
+        )
+        if not target:
+            return
+
+        if os.path.exists(target):
+            confirmed = messagebox.askyesno(
+                "Файл уже существует",
+                f"Файл уже существует:\n{target}\n\n"
+                "Подключить существующий файл? (Нажмите «Нет», чтобы выбрать другое имя.)",
+                parent=self,
+            )
+            if not confirmed:
+                return
+
+        try:
+            self.parent_app._switch_database(target, persist=True)
+            self._refresh_path_display()
+            messagebox.showinfo(
+                "Новая база готова",
+                f"Создана и подключена база данных:\n{self.parent_app.db.db_path}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка создания базы",
+                f"Не удалось создать новую базу данных:\n{exc}",
+                parent=self,
+            )
+
+    def _reset_to_default(self) -> None:
+        default_path = get_default_db_path()
+        if (
+            os.path.normcase(os.path.abspath(self.parent_app.db.db_path))
+            == os.path.normcase(os.path.abspath(default_path))
+        ):
+            save_configured_db_path("")
+            messagebox.showinfo(
+                "Путь по умолчанию",
+                f"Уже используется путь по умолчанию:\n{default_path}",
+                parent=self,
+            )
+            return
+
+        confirmed = messagebox.askyesno(
+            "Сброс пути к БД",
+            f"Переключиться на базу данных по умолчанию рядом с программой?\n\n{default_path}",
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        try:
+            self.parent_app._switch_database(default_path, persist=True)
+            self._refresh_path_display()
+            messagebox.showinfo(
+                "Путь сброшен",
+                f"Подключена база данных по умолчанию:\n{default_path}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка переключения",
+                f"Не удалось открыть базу данных по умолчанию:\n{exc}",
+                parent=self,
+            )
+
+    def _restore_from_backup(self) -> None:
+        db = self.parent_app.db
+        start_dir = db.backups_dir if os.path.isdir(db.backups_dir) else db.base_dir
+        selected_zip = filedialog.askopenfilename(
+            parent=self,
+            title="Выберите файл резервной копии (.zip) для восстановления",
+            initialdir=start_dir,
+            filetypes=[("Архив бэкапа (*.zip)", "*.zip")],
+        )
+        if not selected_zip:
+            return
+
+        try:
+            info = db.inspect_backup(selected_zip)
+        except Exception as exc:
+            messagebox.showerror(
+                "Некорректный файл бэкапа",
+                f"Не удалось прочитать выбранный архив:\n{exc}",
+                parent=self,
+            )
+            return
+
+        confirmed = messagebox.askyesno(
+            "Подтверждение восстановления из бэкапа",
+            f"Восстановить рабочую базу данных и папку вложений (attachments) из архива?\n\n"
+            f"Архив: {os.path.basename(selected_zip)}\n"
+            f"Содержимое архива: задач — {info['tasks_count']}, этапов — {info['subtasks_count']}, файлов вложений — {info['attachments_files_count']}.\n\n"
+            f"Целевая база: {db.db_path}\n\n"
+            "ВНИМАНИЕ: текущие задачи и файлы вложений в рабочей папке будут заменены данными из архива.\n"
+            "Перед заменой программа автоматически сохранит страховочный бэкап текущего состояния в папку backups/.",
+            icon="warning",
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        try:
+            result = self.parent_app._restore_database_from_backup(selected_zip)
+            self._refresh_path_display()
+            safety_note = (
+                f"\n\nСтраховочная копия прежнего состояния сохранена:\n{result['safety_backup_path']}"
+                if result.get("safety_backup_path")
+                else ""
+            )
+            messagebox.showinfo(
+                "Восстановление завершено",
+                f"База данных и вложения успешно восстановлены из бэкапа.\n"
+                f"Загружено задач: {result['restored_tasks']}, файлов вложений: {result['restored_files']}."
+                f"{safety_note}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка восстановления",
+                f"Не удалось восстановить данные из архива:\n{exc}",
+                parent=self,
+            )
+
+
+# =============================================================================
+# Окно быстрого двустороннего переноса программы и данных (ПК <-> Внешний носитель)
+# =============================================================================
+
+class PortableSyncDialog(ctk.CTkToplevel):
+    """
+    Окно переноса всей программы и актуальных данных в 1 клик:
+      - С компьютера на внешний носитель (флешка / внешний HDD/SSD) или другой ПК;
+      - Обратно с внешнего носителя на рабочий или иной стационарный компьютер.
+    """
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self._drives_map: dict[str, str] = {}
+
+        self.title("Перенос на внешний носитель / Синхронизация")
+        self.geometry("700x615")
+        self.minsize(640, 580)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._load_drives_and_initial_target()
+        self._refresh_comparison()
+        self._center_near_parent(parent)
+        self.after(25, self.focus_force)
+
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        width = 700
+        height = 615
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        x = max(20, px + (pw - width) // 2)
+        y = max(20, py + (ph - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _build_ui(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        container = ctk.CTkFrame(self, corner_radius=10)
+        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        container.grid_columnconfigure(0, weight=1)
+
+        # Заголовок и пояснение
+        ctk.CTkLabel(
+            container,
+            text="Перенос программы и актуальных данных (ПК ⇄ Внешний носитель)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        ctk.CTkLabel(
+            container,
+            text=(
+                "В конце рабочего дня отправьте программу и свежую базу на флешку/внешний диск — можно сразу продолжать "
+                "работу прямо с носителя. По возвращении на рабочий или любой другой ПК перенесите актуальные данные обратно "
+                "(кнопкой «Отправить» с носителя на ПК или «Забрать» из программы на ПК)."
+            ),
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#94a3b8"),
+            anchor="w",
+            justify="left",
+            wraplength=645,
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        # Выбор подключенного диска (быстрый выбор внешнего носителя)
+        ctk.CTkLabel(
+            container,
+            text="Быстрый выбор диска (флешка / внешний HDD / локальный диск):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        drive_row = ctk.CTkFrame(container, fg_color="transparent")
+        drive_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+        drive_row.grid_columnconfigure(0, weight=1)
+
+        self.var_drive = tk.StringVar(value="— Выберите диск или укажите папку ниже —")
+        self.opt_drive = ctk.CTkOptionMenu(
+            drive_row,
+            values=["— Выберите диск или укажите папку ниже —"],
+            variable=self.var_drive,
+            height=32,
+            command=self._on_drive_selected,
+        )
+        self.opt_drive.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            drive_row,
+            text="Обновить диски",
+            width=126,
+            height=32,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=self._refresh_drives_only,
+        ).grid(row=0, column=1)
+
+        # Поле целевой / партнерской папки
+        ctk.CTkLabel(
+            container,
+            text="Папка на внешнем носителе или другом компьютере (запоминается автоматически):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        ).grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        target_row = ctk.CTkFrame(container, fg_color="transparent")
+        target_row.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 10))
+        target_row.grid_columnconfigure(0, weight=1)
+
+        self.entry_target = ctk.CTkEntry(
+            target_row,
+            height=32,
+            placeholder_text="Например: E:\\Юридический планер  или  C:\\Юридический планер",
+        )
+        self.entry_target.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_target)
+        self.entry_target.bind("<FocusOut>", lambda _e: self._refresh_comparison())
+        self.entry_target.bind("<Return>", lambda _e: self._refresh_comparison())
+
+        ctk.CTkButton(
+            target_row,
+            text="Выбрать папку...",
+            width=126,
+            height=32,
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._browse_target_dir,
+        ).grid(row=0, column=1, padx=(0, 5))
+
+        ctk.CTkButton(
+            target_row,
+            text="Сверить",
+            width=82,
+            height=32,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._refresh_comparison,
+        ).grid(row=0, column=2)
+
+        # Панель сравнения двух сторон (Текущая программа vs Выбранная папка)
+        compare_frame = ctk.CTkFrame(container, corner_radius=8, border_width=1)
+        compare_frame.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 10))
+        compare_frame.grid_columnconfigure(0, weight=1, uniform="cmp_cols")
+        compare_frame.grid_columnconfigure(1, weight=1, uniform="cmp_cols")
+
+        left_box = ctk.CTkFrame(compare_frame, fg_color="transparent")
+        left_box.grid(row=0, column=0, sticky="nsew", padx=(10, 6), pady=10)
+        ctk.CTkLabel(
+            left_box,
+            text="ЗДЕСЬ (текущая запущенная программа)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#2563eb", "#60a5fa"),
+            anchor="w",
+        ).pack(fill="x")
+        self.lbl_local_info = ctk.CTkLabel(
+            left_box,
+            text="",
+            font=ctk.CTkFont(size=12),
+            anchor="w",
+            justify="left",
+            wraplength=295,
+        )
+        self.lbl_local_info.pack(fill="x", pady=(4, 0))
+
+        right_box = ctk.CTkFrame(compare_frame, fg_color="transparent")
+        right_box.grid(row=0, column=1, sticky="nsew", padx=(6, 10), pady=10)
+        ctk.CTkLabel(
+            right_box,
+            text="В ВЫБРАННОЙ ПАПКЕ (носитель / другой ПК)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#0f766e", "#2dd4bf"),
+            anchor="w",
+        ).pack(fill="x")
+        self.lbl_remote_info = ctk.CTkLabel(
+            right_box,
+            text="",
+            font=ctk.CTkFont(size=12),
+            anchor="w",
+            justify="left",
+            wraplength=295,
+        )
+        self.lbl_remote_info.pack(fill="x", pady=(4, 0))
+
+        self.lbl_verdict = ctk.CTkLabel(
+            compare_frame,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        )
+        self.lbl_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
+
+        # Параметры переноса
+        opts_frame = ctk.CTkFrame(container, fg_color="transparent")
+        opts_frame.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        self.var_include_program = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            opts_frame,
+            text="Переносить всю программу (LegalPlanner.exe и руководство) вместе с данными",
+            variable=self.var_include_program,
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", pady=(0, 5))
+
+        self.var_include_backups = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            opts_frame,
+            text="Также скопировать старые архивы из папки backups/ (занимает больше времени)",
+            variable=self.var_include_backups,
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w")
+
+        # Главные кнопки действий в один клик (ТУДА и ОТТУДА)
+        actions_frame = ctk.CTkFrame(container, fg_color="transparent")
+        actions_frame.grid(row=8, column=0, sticky="ew", padx=14, pady=(2, 8))
+        actions_frame.grid_columnconfigure(0, weight=1, uniform="sync_btns")
+        actions_frame.grid_columnconfigure(1, weight=1, uniform="sync_btns")
+
+        self.btn_push = ctk.CTkButton(
+            actions_frame,
+            text="Отправить программу и данные ТУДА  →",
+            height=44,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#16a34a", "#15803d"),
+            hover_color=("#15803d", "#166534"),
+            command=self._push_to_target,
+        )
+        self.btn_push.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_pull = ctk.CTkButton(
+            actions_frame,
+            text="←  Забрать актуальные данные ОТТУДА сюда",
+            height=44,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._pull_from_target,
+        )
+        self.btn_pull.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        # Нижняя строка: гарантия безопасности + кнопка Закрыть
+        footer_row = ctk.CTkFrame(container, fg_color="transparent")
+        footer_row.grid(row=9, column=0, sticky="ew", padx=14, pady=(4, 12))
+        footer_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            footer_row,
+            text="Перед любой перезаписью автоматически создается страховочный бэкап в папке backups/.",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            footer_row,
+            text="Закрыть",
+            width=110,
+            height=30,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("#334155", "#cbd5e1"),
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            command=self.destroy,
+        ).grid(row=0, column=1, sticky="e")
+
+    def _refresh_drives_only(self) -> None:
+        drives = list_available_drives()
+        self._drives_map.clear()
+        values = ["— Выберите диск или укажите папку ниже —"]
+        for drv in drives:
+            self._drives_map[drv["display"]] = drv["suggested_folder"]
+            values.append(drv["display"])
+        self.opt_drive.configure(values=values)
+        if self.var_drive.get() not in values:
+            self.var_drive.set(values[0])
+        self._refresh_comparison()
+
+    def _load_drives_and_initial_target(self) -> None:
+        self._refresh_drives_only()
+        saved_target = load_sync_target_dir()
+        if saved_target:
+            self.entry_target.delete(0, "end")
+            self.entry_target.insert(0, saved_target)
+            return
+
+        # Если папка еще не задавалась — подставляем первый найденный съемный носитель
+        for drv in list_available_drives():
+            if drv["is_removable"] and not drv["is_current"]:
+                self.var_drive.set(drv["display"])
+                self.entry_target.delete(0, "end")
+                self.entry_target.insert(0, drv["suggested_folder"])
+                break
+
+    def _on_drive_selected(self, choice: str) -> None:
+        suggested = self._drives_map.get(choice)
+        if not suggested:
+            return
+        self.entry_target.delete(0, "end")
+        self.entry_target.insert(0, suggested)
+        self._refresh_comparison()
+
+    def _browse_target_dir(self) -> None:
+        current = self.entry_target.get().strip()
+        initial = current if (current and os.path.isdir(current)) else os.path.dirname(self.parent_app.db.base_dir)
+        selected = filedialog.askdirectory(
+            parent=self,
+            title="Выберите папку на внешнем носителе или компьютере",
+            initialdir=initial if os.path.isdir(initial) else get_base_dir(),
+        )
+        if not selected:
+            return
+        self.entry_target.delete(0, "end")
+        self.entry_target.insert(0, os.path.normpath(selected))
+        self._refresh_comparison()
+
+    def _refresh_comparison(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        try:
+            self.parent_app.db.checkpoint()
+        except Exception:
+            pass
+
+        local_info = inspect_planner_folder(self.parent_app.db.base_dir)
+        self.lbl_local_info.configure(
+            text=(
+                f"Папка: {local_info['folder']}\n"
+                f"Задач: {local_info['tasks_count']}  |  Этапов: {local_info['subtasks_count']}  |  Файлов: {local_info['attachments_count']}\n"
+                f"Обновлено: {local_info['last_updated_str']}"
+            )
+        )
+
+        target_raw = self.entry_target.get().strip()
+        remote_info = inspect_planner_folder(target_raw)
+
+        if not target_raw:
+            self.lbl_remote_info.configure(
+                text="Укажите папку на флешке, внешнем диске или компьютере."
+            )
+            self.lbl_verdict.configure(
+                text="Выберите папку назначения, чтобы сравнить актуальность данных.",
+                text_color=("#64748b", "#94a3b8"),
+            )
+            self.btn_pull.configure(state="disabled")
+            return local_info, remote_info
+
+        if remote_info["error"]:
+            self.lbl_remote_info.configure(
+                text=f"Папка: {remote_info['folder']}\nОшибка чтения БД: {remote_info['error']}"
+            )
+            self.lbl_verdict.configure(
+                text="Не удалось прочитать базу в выбранной папке.",
+                text_color=("#dc2626", "#f87171"),
+            )
+            self.btn_pull.configure(state="disabled")
+            return local_info, remote_info
+
+        if not remote_info["has_db"]:
+            state_note = (
+                "Папка существует, но база данных в ней еще не создана."
+                if remote_info["exists"]
+                else "Папка еще не создана — будет создана автоматически при переносе."
+            )
+            self.lbl_remote_info.configure(
+                text=f"Папка: {remote_info['folder']}\n{state_note}"
+            )
+            self.lbl_verdict.configure(
+                text="Рекомендация: нажмите «Отправить программу и данные ТУДА →», чтобы развернуть рабочую копию.",
+                text_color=("#15803d", "#4ade80"),
+            )
+            self.btn_pull.configure(state="disabled")
+            return local_info, remote_info
+
+        exe_note = "Да" if remote_info["has_exe"] else "Нет"
+        self.lbl_remote_info.configure(
+            text=(
+                f"Папка: {remote_info['folder']}\n"
+                f"Задач: {remote_info['tasks_count']}  |  Этапов: {remote_info['subtasks_count']}  |  Файлов: {remote_info['attachments_count']}  |  EXE: {exe_note}\n"
+                f"Обновлено: {remote_info['last_updated_str']}"
+            )
+        )
+        self.btn_pull.configure(state="normal")
+
+        diff_sec = local_info["last_updated_ts"] - remote_info["last_updated_ts"]
+        if diff_sec > 2.0:
+            self.lbl_verdict.configure(
+                text="Актуальнее: ЗДЕСЬ (текущая программа) — рекомендуется отправить программу и данные ТУДА →",
+                text_color=("#15803d", "#4ade80"),
+            )
+        elif diff_sec < -2.0:
+            self.lbl_verdict.configure(
+                text="Актуальнее: В ВЫБРАННОЙ ПАПКЕ (на носителе) — рекомендуется ← забрать данные ОТТУДА сюда",
+                text_color=("#2563eb", "#60a5fa"),
+            )
+        else:
+            self.lbl_verdict.configure(
+                text="Время последнего обновления совпадает (данные синхронизированы).",
+                text_color=("#64748b", "#94a3b8"),
+            )
+
+        return local_info, remote_info
+
+    def _push_to_target(self) -> None:
+        target_dir = self.entry_target.get().strip()
+        if not target_dir:
+            messagebox.showwarning(
+                "Не указана папка",
+                "Выберите диск или укажите папку назначения для переноса.",
+                parent=self,
+            )
+            return
+
+        local_info, remote_info = self._refresh_comparison()
+
+        # Защита от случайной перезаписи более свежих данных на носителе
+        if remote_info["has_db"] and remote_info["last_updated_ts"] > local_info["last_updated_ts"] + 2.0:
+            proceed_newer = messagebox.askyesno(
+                "Внимание: в папке назначения более новые данные!",
+                f"База данных в папке назначения выглядит БОЛЕЕ СВЕЖЕЙ, чем текущая!\n\n"
+                f"Здесь (откуда отправляете): задач — {local_info['tasks_count']}, обновлено {local_info['last_updated_str']}\n"
+                f"Там (куда отправляете): задач — {remote_info['tasks_count']}, обновлено {remote_info['last_updated_str']}\n\n"
+                "Возможно, вы хотели нажать «← Забрать актуальные данные ОТТУДА сюда»?\n"
+                "Всё равно перезаписать данные в папке назначения текущими?",
+                icon="warning",
+                parent=self,
+            )
+            if not proceed_newer:
+                return
+        elif remote_info["has_db"]:
+            confirmed = messagebox.askyesno(
+                "Подтверждение переноса",
+                f"Перенести программу и актуальные данные в папку:\n{remote_info['folder']}\n\n"
+                f"Будет перенесено задач: {local_info['tasks_count']}, файлов вложений: {local_info['attachments_count']}.\n"
+                "Существующая база в папке назначения будет предварительно сохранена в её backups/.",
+                parent=self,
+            )
+            if not confirmed:
+                return
+
+        try:
+            res = self.parent_app.db.export_portable_to_folder(
+                target_dir=target_dir,
+                include_program=bool(self.var_include_program.get()),
+                include_backups=bool(self.var_include_backups.get()),
+                create_safety_backup=True,
+            )
+            save_sync_target_dir(res["target_dir"])
+            self._refresh_comparison()
+            self.parent_app._set_status(
+                f"Программа и данные перенесены в: {res['target_dir']}"
+            )
+
+            prog_note = (
+                ", ".join(res["copied_program_files"])
+                if res["copied_program_files"]
+                else "только данные"
+            )
+            safety_note = (
+                f"\nСтраховочный бэкап прежней версии создан в:\n{res['safety_backup_path']}"
+                if res.get("safety_backup_path")
+                else ""
+            )
+            open_now = messagebox.askyesno(
+                "Перенос завершен",
+                f"Перенос успешно выполнен!\n\n"
+                f"Папка: {res['target_dir']}\n"
+                f"Перенесено: задач — {res['tasks_count']}, файлов вложений — {res['attachments_count']}\n"
+                f"Файлы программы: {prog_note}"
+                f"{safety_note}\n\n"
+                "Если переносили на USB-флешку, перед извлечением воспользуйтесь «Безопасным извлечением устройства».\n\n"
+                "Открыть папку назначения в Проводнике?",
+                parent=self,
+            )
+            if open_now:
+                open_path_in_os(res["target_dir"])
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка переноса",
+                f"Не удалось выполнить перенос:\n{exc}",
+                parent=self,
+            )
+
+    def _pull_from_target(self) -> None:
+        source_dir = self.entry_target.get().strip()
+        if not source_dir or not os.path.isdir(source_dir):
+            messagebox.showwarning(
+                "Папка не найдена",
+                "Укажите существующую папку на внешнем носителе или другом диске, из которой нужно забрать данные.",
+                parent=self,
+            )
+            return
+
+        local_info, remote_info = self._refresh_comparison()
+        if not remote_info["has_db"]:
+            messagebox.showerror(
+                "База не найдена",
+                f"В выбранной папке нет рабочей базы данных:\n{source_dir}",
+                parent=self,
+            )
+            return
+
+        warn_older = ""
+        icon_name = "question"
+        if local_info["has_db"] and local_info["last_updated_ts"] > remote_info["last_updated_ts"] + 2.0:
+            warn_older = (
+                "ВНИМАНИЕ: текущие данные НА ЭТОМ ПК выглядят БОЛЕЕ СВЕЖИМИ, чем данные на носителе!\n\n"
+            )
+            icon_name = "warning"
+
+        confirmed = messagebox.askyesno(
+            "Подтверждение загрузки данных",
+            f"{warn_older}"
+            f"Заменить текущую рабочую базу данных и вложения на этом компьютере данными из папки:\n"
+            f"{remote_info['folder']}\n\n"
+            f"Будет загружено: задач — {remote_info['tasks_count']}, этапов — {remote_info['subtasks_count']}, файлов вложений — {remote_info['attachments_count']}\n"
+            f"(обновлено: {remote_info['last_updated_str']}).\n\n"
+            "Перед заменой программа автоматически сохранит страховочный бэкап текущего состояния этого ПК в папку backups/.",
+            icon=icon_name,
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        try:
+            res = self.parent_app._import_database_from_folder(remote_info["folder"])
+            save_sync_target_dir(remote_info["folder"])
+            self._refresh_comparison()
+            safety_note = (
+                f"\n\nСтраховочный бэкап прежнего состояния сохранен:\n{res['safety_backup_path']}"
+                if res.get("safety_backup_path")
+                else ""
+            )
+            messagebox.showinfo(
+                "Данные обновлены",
+                f"Актуальные данные успешно перенесены на этот компьютер!\n\n"
+                f"Загружено: задач — {res['restored_tasks']}, файлов вложений — {res['restored_files']}."
+                f"{safety_note}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка загрузки данных",
+                f"Не удалось перенести данные из выбранной папки:\n{exc}",
+                parent=self,
+            )
+
+
+# =============================================================================
+# Кликабельная карточка-фильтр верхнего дашборда
+# =============================================================================
+
+class DashboardCard(ctk.CTkFrame):
+    """Карточка KPI на верхней панели, работающая как интерактивный фильтр."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        filter_key: str,
+        accent_color: tuple[str, str],
+        on_click: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent, corner_radius=10, border_width=2, cursor="hand2")
+        self.filter_key = filter_key
+        self.accent_color = accent_color
+        self.on_click = on_click
+        self.is_active = False
+
+        self.grid_columnconfigure(0, weight=1)
+
+        self.lbl_title = ctk.CTkLabel(
+            self,
+            text=title,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_title.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+
+        self.lbl_count = ctk.CTkLabel(
+            self,
+            text="0",
+            font=ctk.CTkFont(size=24, weight="bold"),
+            text_color=accent_color,
+            anchor="w",
+        )
+        self.lbl_count.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        for widget in (self, self.lbl_title, self.lbl_count):
+            widget.bind("<Button-1>", self._handle_click)
+
+    def _handle_click(self, _event: tk.Event) -> None:
+        self.on_click(self.filter_key)
+
+    def set_count(self, value: int) -> None:
+        self.lbl_count.configure(text=str(value))
+
+    def set_active(self, active: bool, palette: dict[str, str]) -> None:
+        self.is_active = active
+        bg = palette["card_active_bg"] if active else palette["card_bg"]
+        border = palette["card_active_border"] if active else palette["card_border"]
+        self.configure(fg_color=bg, border_color=border)
+        self.lbl_title.configure(fg_color=bg, bg_color=bg, text_color=palette["muted_text"])
+        self.lbl_count.configure(fg_color=bg, bg_color=bg)
+
+
+# =============================================================================
+# Главное окно приложения «Юридический планер / Задачник юрисконсульта»
+# =============================================================================
+
+class LegalPlannerApp(ctk.CTk):
+    """Главное окно Master-Detail задачника юрисконсульта."""
+
+    TREE_COLUMNS: tuple[tuple[str, str, int, str], ...] = (
+        ("id", "ID", 48, "center"),
+        ("priority", "Приоритет", 125, "w"),
+        ("deadline", "Дедлайн", 92, "center"),
+        ("category", "Категория", 145, "w"),
+        ("title", "Задача", 230, "w"),
+        ("entity_ref", "Контрагент / Дело / Объект", 165, "w"),
+        ("status", "Статус", 115, "w"),
+        ("subtasks", "Этапы", 64, "center"),
+    )
+
+    def __init__(self) -> None:
+        # Инициализируем БД (с защитным откатом на путь по умолчанию, если внешняя папка/флешка недоступна)
+        # и применяем сохраненную тему ДО создания окна CTk.
+        self._startup_db_warning: Optional[str] = None
+        configured_path = load_configured_db_path()
+        try:
+            self.db = DatabaseManager(db_path=configured_path)
+        except Exception as exc:
+            fallback_path = get_default_db_path()
+            self._startup_db_warning = (
+                f"Не удалось открыть сохраненную базу данных:\n{configured_path}\n"
+                f"Причина: {exc}\n\n"
+                f"Временно открыта база по умолчанию:\n{fallback_path}\n\n"
+                "Вы можете выбрать другой путь через кнопку «База данных» на верхней панели."
+            )
+            self.db = DatabaseManager(db_path=fallback_path)
+
+        saved_theme = self.db.get_setting("appearance_mode", "Dark").strip().lower()
+        self.appearance_mode = "Light" if saved_theme == "light" else "Dark"
+
+        configure_windows_app_id()
+        ctk.set_appearance_mode(self.appearance_mode)
+        ctk.set_default_color_theme("blue")
+
+        super().__init__()
+        apply_window_icon(self, is_root=True)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.current_task_id: Optional[int] = None
+        self.is_creating_new: bool = False
+        self.active_dashboard_filter: str = "all"
+        self.sort_column: str = "id"
+        self.sort_reverse: bool = False
+        self.displayed_tasks: list[dict[str, Any]] = []
+        self._search_after_id: Optional[str] = None
+        self._suppress_tree_select: bool = False
+
+        # Реестры виджетов внутри прокручиваемой карточки для гарантированной перекраски при смене темы
+        self._card_labels: list[ctk.CTkLabel] = []
+        self._card_bg_widgets: list[Any] = []
+        self._card_row_frames: list[ctk.CTkFrame] = []
+        self._subtask_labels: list[ctk.CTkLabel] = []
+        self._subtask_wrap_after_id: Optional[str] = None
+
+        self.title(f"Юридический планер v{APP_VERSION} — Задачник юрисконсульта")
+        self.geometry("1360x820")
+        self.minsize(1100, 680)
+
+        self.bind("<Control-KeyPress>", self._on_global_ctrl_keypress)
+
+        self._context_target: Optional[tk.Widget] = None
+        self.context_menu = tk.Menu(self, tearoff=0)
+        self.context_menu.add_command(label="Вырезать", command=lambda: self._context_action("cut"))
+        self.context_menu.add_command(label="Копировать", command=lambda: self._context_action("copy"))
+        self.context_menu.add_command(label="Вставить", command=lambda: self._context_action("paste"))
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Выделить всё", command=lambda: self._context_action("select_all"))
+
+        self.style = ttk.Style(self)
+        self.dashboard_cards: dict[str, DashboardCard] = {}
+
+        self._build_layout()
+        # Повторно синхронизируем тему CustomTkinter после построения всех виджетов
+        ctk.set_appearance_mode(self.appearance_mode)
+        self._apply_theme_styles()
+        self.after(80, self._ensure_theme_synced)
+        if self._startup_db_warning:
+            self.after(
+                220,
+                lambda msg=self._startup_db_warning: messagebox.showwarning(
+                    "База данных недоступна", msg
+                ),
+            )
+        self._refresh_all()
+
+        if not self.displayed_tasks:
+            self._start_new_task()
+        else:
+            first_id = self.displayed_tasks[0]["id"]
+            self._select_tree_row_by_id(first_id)
+            self._load_task_into_detail(first_id)
+
+    # -------------------------------------------------------------------------
+    # Работа с горячими клавишами Windows (RU/EN) и контекстным меню ПКМ
+    # -------------------------------------------------------------------------
+
+    def _on_global_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        """
+        Глобальный обработчик Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A по физическому keycode Windows.
+        Устраняет проблему неработающих горячих клавиш на русской раскладке в Tkinter.
+        """
+        if event.state & 0x20000:
+            return None
+
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+
+        if keycode == 65:
+            self._select_all_in_widget(widget)
+            return "break"
+
+        if keysym_lower in ("c", "v", "x"):
+            return None
+
+        if keycode == 67:  # C -> Copy
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:  # V -> Paste
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:  # X -> Cut
+            widget.event_generate("<<Cut>>")
+            return "break"
+
+        return None
+
+    @staticmethod
+    def _select_all_in_widget(widget: tk.Widget) -> None:
+        if isinstance(widget, tk.Entry):
+            widget.select_range(0, "end")
+            widget.icursor("end")
+        elif isinstance(widget, tk.Text):
+            widget.tag_add("sel", "1.0", "end-1c")
+            widget.mark_set("insert", "end-1c")
+            widget.see("insert")
+
+    def _bind_context_menu(self, ctk_widget: Any) -> None:
+        """Привязывает контекстное меню ПКМ к внутреннему tk.Entry или tk.Text виджета CTk."""
+        inner = getattr(ctk_widget, "_entry", None) or getattr(ctk_widget, "_textbox", None) or ctk_widget
+        inner.bind("<Button-3>", lambda e, w=inner: self._show_context_menu(e, w), add="+")
+
+    def _show_context_menu(self, event: tk.Event, target_widget: tk.Widget) -> None:
+        self._context_target = target_widget
+        target_widget.focus_set()
+        try:
+            self.context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.context_menu.grab_release()
+
+    def _context_action(self, action: str) -> None:
+        widget = self._context_target
+        if widget is None or not widget.winfo_exists():
+            return
+        widget.focus_set()
+        if action == "cut":
+            widget.event_generate("<<Cut>>")
+        elif action == "copy":
+            widget.event_generate("<<Copy>>")
+        elif action == "paste":
+            widget.event_generate("<<Paste>>")
+        elif action == "select_all":
+            self._select_all_in_widget(widget)
+
+    # -------------------------------------------------------------------------
+    # Построение основного интерфейса (Top Bar + Left 60% / Right 40%)
+    # -------------------------------------------------------------------------
+
+    def _build_layout(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=0)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
+
+        self._build_top_panel()
+        self._build_main_workspace()
+        self._build_status_bar()
+
+    def _build_top_panel(self) -> None:
+        top_container = ctk.CTkFrame(self, fg_color="transparent")
+        top_container.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top_container.grid_columnconfigure(0, weight=1)
+
+        action_bar = ctk.CTkFrame(top_container, fg_color="transparent")
+        action_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        action_bar.grid_columnconfigure(0, weight=1)
+
+        title_box = ctk.CTkFrame(action_bar, fg_color="transparent")
+        title_box.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkLabel(
+            title_box,
+            text="Юридический планер",
+            font=ctk.CTkFont(size=20, weight="bold"),
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            title_box,
+            text=f"  |  Задачник  •  v{APP_VERSION}",
+            font=ctk.CTkFont(size=13),
+            text_color=("#64748b", "#94a3b8"),
+        ).pack(side="left", pady=(3, 0))
+
+        buttons_box = ctk.CTkFrame(action_bar, fg_color="transparent")
+        buttons_box.grid(row=0, column=1, sticky="e")
+
+        ctk.CTkButton(
+            buttons_box,
+            text="+ Новая задача",
+            width=124,
+            height=34,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#16a34a", "#15803d"),
+            hover_color=("#15803d", "#166534"),
+            command=self._start_new_task,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            buttons_box,
+            text="Excel (CSV)",
+            width=98,
+            height=34,
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._export_csv,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            buttons_box,
+            text="Печать (HTML)",
+            width=112,
+            height=34,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=self._export_html,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            buttons_box,
+            text="Бэкап (.zip)",
+            width=94,
+            height=34,
+            fg_color=("#0f766e", "#0f766e"),
+            hover_color=("#115e59", "#115e59"),
+            command=self._create_backup,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            buttons_box,
+            text="Перенос / Носитель",
+            width=142,
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#d97706", "#b45309"),
+            hover_color=("#b45309", "#92400e"),
+            command=self._open_portable_sync,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            buttons_box,
+            text="База данных",
+            width=102,
+            height=34,
+            fg_color=("#6366f1", "#4f46e5"),
+            hover_color=("#4f46e5", "#4338ca"),
+            command=self._open_database_settings,
+        ).pack(side="left", padx=(0, 5))
+
+        initial_theme_btn_text = (
+            "Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+        )
+        self.btn_theme = ctk.CTkButton(
+            buttons_box,
+            text=initial_theme_btn_text,
+            width=106,
+            height=34,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("#1e293b", "#e2e8f0"),
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            command=self._toggle_theme,
+        )
+        self.btn_theme.pack(side="left")
+
+        cards_row = ctk.CTkFrame(top_container, fg_color="transparent")
+        cards_row.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+        card_specs = [
+            ("active", "Все в работе", ("#2563eb", "#60a5fa")),
+            ("burning", "Горит (<= 3 дн.)", ("#d97706", "#fbbf24")),
+            ("overdue", "Просрочено", ("#dc2626", "#f87171")),
+            ("procedural", "Процессуальный срок", ("#7c3aed", "#c084fc")),
+            ("approval", "На согласовании", ("#0891b2", "#22d3ee")),
+        ]
+        for idx, (key, title, accent) in enumerate(card_specs):
+            cards_row.grid_columnconfigure(idx, weight=1, uniform="kpi_cards")
+            card = DashboardCard(
+                cards_row,
+                title=title,
+                filter_key=key,
+                accent_color=accent,
+                on_click=self._on_dashboard_card_click,
+            )
+            pad_right = 0 if idx == len(card_specs) - 1 else 8
+            card.grid(row=0, column=idx, sticky="ew", padx=(0, pad_right))
+            self.dashboard_cards[key] = card
+
+        filter_bar = ctk.CTkFrame(top_container, corner_radius=8)
+        filter_bar.grid(row=2, column=0, sticky="ew")
+        filter_bar.grid_columnconfigure(0, weight=1)
+
+        self.var_search = tk.StringVar()
+        self.entry_search = ctk.CTkEntry(
+            filter_bar,
+            textvariable=self.var_search,
+            placeholder_text="Поиск по задаче, контрагенту, № дела, договору, описанию или ID...",
+            height=32,
+        )
+        self.entry_search.grid(row=0, column=0, sticky="ew", padx=(8, 6), pady=8)
+        self._bind_context_menu(self.entry_search)
+        self.var_search.trace_add("write", self._on_search_changed)
+
+        self.var_filter_cat = tk.StringVar(value="Все")
+        self.opt_filter_cat = ctk.CTkOptionMenu(
+            filter_bar,
+            values=["Все", *CATEGORIES],
+            variable=self.var_filter_cat,
+            width=175,
+            height=32,
+            command=lambda _v: self._refresh_task_list(),
+        )
+        self.opt_filter_cat.grid(row=0, column=1, padx=(0, 6), pady=8)
+
+        self.var_filter_status = tk.StringVar(value="Все")
+        self.opt_filter_status = ctk.CTkOptionMenu(
+            filter_bar,
+            values=["Все", *STATUSES],
+            variable=self.var_filter_status,
+            width=148,
+            height=32,
+            command=lambda _v: self._refresh_task_list(),
+        )
+        self.opt_filter_status.grid(row=0, column=2, padx=(0, 6), pady=8)
+
+        self.var_filter_prio = tk.StringVar(value="Все")
+        self.opt_filter_prio = ctk.CTkOptionMenu(
+            filter_bar,
+            values=["Все", *PRIORITIES],
+            variable=self.var_filter_prio,
+            width=175,
+            height=32,
+            command=lambda _v: self._refresh_task_list(),
+        )
+        self.opt_filter_prio.grid(row=0, column=3, padx=(0, 10), pady=8)
+
+        self.var_hide_done = tk.BooleanVar(value=False)
+        self.sw_hide_done = ctk.CTkSwitch(
+            filter_bar,
+            text="Скрыть выполненные",
+            variable=self.var_hide_done,
+            command=self._refresh_task_list,
+        )
+        self.sw_hide_done.grid(row=0, column=4, padx=(0, 10), pady=8)
+
+        ctk.CTkButton(
+            filter_bar,
+            text="Сбросить фильтры",
+            width=130,
+            height=32,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._reset_filters,
+        ).grid(row=0, column=5, padx=(0, 8), pady=8)
+
+    def _build_main_workspace(self) -> None:
+        workspace = ctk.CTkFrame(self, fg_color="transparent")
+        workspace.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 6))
+        workspace.grid_rowconfigure(0, weight=1)
+        workspace.grid_columnconfigure(0, weight=6, uniform="workspace_split")
+        workspace.grid_columnconfigure(1, weight=4, uniform="workspace_split")
+
+        self._build_left_table_panel(workspace)
+        self._build_right_detail_panel(workspace)
+
+    def _build_left_table_panel(self, parent: tk.Misc) -> None:
+        left_frame = ctk.CTkFrame(parent, corner_radius=10)
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left_frame.grid_rowconfigure(1, weight=1)
+        left_frame.grid_columnconfigure(0, weight=1)
+
+        header_row = ctk.CTkFrame(left_frame, fg_color="transparent")
+        header_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        header_row.grid_columnconfigure(0, weight=1)
+
+        self.lbl_table_header = ctk.CTkLabel(
+            header_row,
+            text="Реестр задач (0)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_table_header.grid(row=0, column=0, sticky="w")
+
+        self.lbl_active_slice = ctk.CTkLabel(
+            header_row,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=("#2563eb", "#60a5fa"),
+            anchor="e",
+        )
+        self.lbl_active_slice.grid(row=0, column=1, sticky="e", padx=(0, 8))
+
+        self.btn_renumber_ids = ctk.CTkButton(
+            header_row,
+            text="Нумерация 1..N",
+            width=116,
+            height=26,
+            font=ctk.CTkFont(size=11),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._renumber_all_tasks,
+        )
+        self.btn_renumber_ids.grid(row=0, column=2, sticky="e")
+
+        tree_box = ctk.CTkFrame(left_frame, fg_color="transparent")
+        tree_box.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        tree_box.grid_rowconfigure(0, weight=1)
+        tree_box.grid_columnconfigure(0, weight=1)
+
+        col_ids = [col[0] for col in self.TREE_COLUMNS]
+        self.tree = ttk.Treeview(
+            tree_box,
+            columns=col_ids,
+            show="headings",
+            selectmode="browse",
+            style="Legal.Treeview",
+        )
+        self.tree.grid(row=0, column=0, sticky="nsew")
+
+        for col_id, col_label, col_width, anchor in self.TREE_COLUMNS:
+            stretch = col_id in ("title", "entity_ref", "category")
+            self.tree.heading(
+                col_id,
+                text=col_label,
+                anchor=anchor,
+                command=lambda cid=col_id: self._on_column_sort(cid),
+            )
+            self.tree.column(
+                col_id,
+                width=col_width,
+                minwidth=42,
+                anchor=anchor,
+                stretch=stretch,
+            )
+
+        y_scroll = ctk.CTkScrollbar(tree_box, orientation="vertical", command=self.tree.yview)
+        y_scroll.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+
+        x_scroll = ctk.CTkScrollbar(tree_box, orientation="horizontal", command=self.tree.xview)
+        x_scroll.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+
+        self.tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+
+    def _build_right_detail_panel(self, parent: tk.Misc) -> None:
+        right_frame = ctk.CTkFrame(parent, corner_radius=10)
+        right_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right_frame.grid_rowconfigure(1, weight=1)
+        right_frame.grid_columnconfigure(0, weight=1)
+
+        detail_top = ctk.CTkFrame(right_frame, fg_color="transparent")
+        detail_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        detail_top.grid_columnconfigure(0, weight=1)
+
+        self.lbl_detail_title = ctk.CTkLabel(
+            detail_top,
+            text="Карточка задачи",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_detail_title.grid(row=0, column=0, sticky="w")
+
+        self.lbl_detail_meta = ctk.CTkLabel(
+            detail_top,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="e",
+        )
+        self.lbl_detail_meta.grid(row=0, column=1, sticky="e")
+
+        self.tabview = ctk.CTkTabview(right_frame, corner_radius=8, fg_color=SCROLL_BG)
+        self.tabview.grid(row=1, column=0, sticky="nsew", padx=8, pady=(2, 8))
+
+        self.tab_card = self.tabview.add("Карточка")
+        self.tab_subtasks = self.tabview.add("Этапы")
+        self.tab_docs = self.tabview.add("Документы")
+        self.tab_logs = self.tabview.add("Ход работы")
+
+        self._build_tab_card()
+        self._build_tab_subtasks()
+        self._build_tab_docs()
+        self._build_tab_logs()
+
+    def _make_card_label(self, parent: tk.Misc, text: str) -> ctk.CTkLabel:
+        """Создает подпись поля в карточке с явной поддержкой переключения тем."""
+        lbl = ctk.CTkLabel(
+            parent,
+            text=text,
+            anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=SCROLL_BG,
+            bg_color=SCROLL_BG,
+            text_color=LABEL_TEXT_COLOR,
+        )
+        self._card_labels.append(lbl)
+        return lbl
+
+    def _build_tab_card(self) -> None:
+        tab = self.tab_card
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        self.form_scroll = ctk.CTkScrollableFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.form_scroll.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 6))
+        self.form_scroll.grid_columnconfigure(0, weight=1)
+        self.form_scroll.grid_columnconfigure(1, weight=1)
+
+        id_title_row = ctk.CTkFrame(self.form_scroll, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        id_title_row.grid(row=0, column=0, columnspan=2, rowspan=2, sticky="ew", padx=4, pady=(2, 8))
+        id_title_row.grid_columnconfigure(0, weight=0)
+        id_title_row.grid_columnconfigure(1, weight=1)
+        self._card_row_frames.append(id_title_row)
+
+        self._make_card_label(id_title_row, "№ (ID) *").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 2)
+        )
+        self._make_card_label(id_title_row, "Наименование задачи *").grid(
+            row=0, column=1, sticky="ew", pady=(0, 2)
+        )
+
+        self.entry_task_id = ctk.CTkEntry(
+            id_title_row,
+            width=82,
+            bg_color=SCROLL_BG,
+            placeholder_text="Авто",
+        )
+        self.entry_task_id.grid(row=1, column=0, sticky="w", padx=(0, 8))
+        self._bind_context_menu(self.entry_task_id)
+        self._card_bg_widgets.append(self.entry_task_id)
+
+        self.entry_title = ctk.CTkEntry(
+            id_title_row,
+            bg_color=SCROLL_BG,
+            placeholder_text="Например: Подготовить отзыв на исковое заявление...",
+        )
+        self.entry_title.grid(row=1, column=1, sticky="ew")
+        self._bind_context_menu(self.entry_title)
+        self._card_bg_widgets.append(self.entry_title)
+
+        self._make_card_label(
+            self.form_scroll, "Контрагент / № договора / № дела / Кадастровый №"
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2))
+        self.entry_entity = ctk.CTkEntry(
+            self.form_scroll,
+            bg_color=SCROLL_BG,
+            placeholder_text="ООО «Ромашка» / Дело № А32-12345/2026 / КН 23:43:...",
+        )
+        self.entry_entity.grid(row=3, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
+        self._bind_context_menu(self.entry_entity)
+        self._card_bg_widgets.append(self.entry_entity)
+
+        self._make_card_label(self.form_scroll, "Категория").grid(
+            row=4, column=0, sticky="ew", padx=4, pady=(0, 2)
+        )
+        self._make_card_label(self.form_scroll, "Статус").grid(
+            row=4, column=1, sticky="ew", padx=4, pady=(0, 2)
+        )
+
+        self.var_category = tk.StringVar(value=CATEGORIES[0])
+        self.opt_category = ctk.CTkOptionMenu(
+            self.form_scroll,
+            values=list(CATEGORIES),
+            variable=self.var_category,
+            bg_color=SCROLL_BG,
+        )
+        self.opt_category.grid(row=5, column=0, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(self.opt_category)
+
+        self.var_status = tk.StringVar(value=STATUSES[0])
+        self.opt_status = ctk.CTkOptionMenu(
+            self.form_scroll,
+            values=list(STATUSES),
+            variable=self.var_status,
+            bg_color=SCROLL_BG,
+        )
+        self.opt_status.grid(row=5, column=1, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(self.opt_status)
+
+        self._make_card_label(self.form_scroll, "Приоритет").grid(
+            row=6, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
+        )
+        self.var_priority = tk.StringVar(value=PRIORITIES[1])
+        self.opt_priority = ctk.CTkOptionMenu(
+            self.form_scroll,
+            values=list(PRIORITIES),
+            variable=self.var_priority,
+            bg_color=SCROLL_BG,
+        )
+        self.opt_priority.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(self.opt_priority)
+
+        self._make_card_label(self.form_scroll, "Дедлайн (ДД.ММ.ГГГГ)").grid(
+            row=8, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
+        )
+
+        deadline_row = ctk.CTkFrame(self.form_scroll, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        deadline_row.grid(row=9, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 4))
+        deadline_row.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(deadline_row)
+
+        self.entry_deadline = ctk.CTkEntry(
+            deadline_row, bg_color=SCROLL_BG, placeholder_text="ДД.ММ.ГГГГ"
+        )
+        self.entry_deadline.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._bind_context_menu(self.entry_deadline)
+        self._card_bg_widgets.append(self.entry_deadline)
+
+        btn_cal = ctk.CTkButton(
+            deadline_row,
+            text="Календарь",
+            width=96,
+            bg_color=SCROLL_BG,
+            command=self._open_date_picker,
+        )
+        btn_cal.grid(row=0, column=1, padx=(0, 4))
+        self._card_bg_widgets.append(btn_cal)
+
+        btn_clear_dl = ctk.CTkButton(
+            deadline_row,
+            text="✕",
+            width=32,
+            bg_color=SCROLL_BG,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=lambda: self._set_deadline_text(""),
+        )
+        btn_clear_dl.grid(row=0, column=2)
+        self._card_bg_widgets.append(btn_clear_dl)
+
+        quick_dates = ctk.CTkFrame(self.form_scroll, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        quick_dates.grid(row=10, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
+        self._card_row_frames.append(quick_dates)
+
+        for idx, (label, delta) in enumerate(
+            [("Сегодня", 0), ("+3 дн.", 3), ("+7 дн.", 7), ("+10 дн.", 10), ("+30 дн.", 30)]
+        ):
+            quick_dates.grid_columnconfigure(idx, weight=1)
+            qbtn = ctk.CTkButton(
+                quick_dates,
+                text=label,
+                height=26,
+                bg_color=SCROLL_BG,
+                font=ctk.CTkFont(size=11),
+                fg_color=("#e2e8f0", "#334155"),
+                hover_color=("#cbd5e1", "#475569"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=lambda d=delta: self._apply_quick_deadline(d),
+            )
+            qbtn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 4, 0))
+            self._card_bg_widgets.append(qbtn)
+
+        self._make_card_label(self.form_scroll, "Описание / Правовая позиция").grid(
+            row=11, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
+        )
+
+        self.txt_description = ctk.CTkTextbox(
+            self.form_scroll, height=170, wrap="word", bg_color=SCROLL_BG
+        )
+        self.txt_description.grid(row=12, column=0, columnspan=2, sticky="nsew", padx=4, pady=(0, 6))
+        self._bind_context_menu(self.txt_description)
+        self._card_bg_widgets.append(self.txt_description)
+
+        card_actions = ctk.CTkFrame(tab, fg_color="transparent")
+        card_actions.grid(row=1, column=0, sticky="ew", padx=4, pady=(2, 4))
+        card_actions.grid_columnconfigure(0, weight=1)
+        card_actions.grid_columnconfigure(1, weight=0)
+
+        self.btn_save_task = ctk.CTkButton(
+            card_actions,
+            text="Сохранить задачу",
+            height=36,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._save_current_task,
+        )
+        self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_delete_task = ctk.CTkButton(
+            card_actions,
+            text="Удалить задачу",
+            width=135,
+            height=36,
+            fg_color=("#dc2626", "#b91c1c"),
+            hover_color=("#b91c1c", "#991b1b"),
+            command=self._delete_current_task,
+        )
+        self.btn_delete_task.grid(row=0, column=1)
+
+    def _build_tab_subtasks(self) -> None:
+        tab = self.tab_subtasks
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(3, weight=1)
+
+        prog_box = ctk.CTkFrame(tab, fg_color="transparent")
+        prog_box.grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 6))
+        prog_box.grid_columnconfigure(0, weight=1)
+
+        self.lbl_subtask_progress = ctk.CTkLabel(
+            prog_box,
+            text="Прогресс этапов: 0 из 0 (0%)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=LABEL_TEXT_COLOR,
+            anchor="w",
+        )
+        self.lbl_subtask_progress.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+
+        self.progress_subtasks = ctk.CTkProgressBar(prog_box, height=12)
+        self.progress_subtasks.grid(row=1, column=0, sticky="ew")
+        self.progress_subtasks.set(0.0)
+
+        add_row = ctk.CTkFrame(tab, fg_color="transparent")
+        add_row.grid(row=1, column=0, sticky="ew", padx=4, pady=(2, 8))
+        add_row.grid_columnconfigure(0, weight=1)
+
+        self.entry_new_subtask = ctk.CTkEntry(
+            add_row, placeholder_text="Введите промежуточный этап и нажмите Enter..."
+        )
+        self.entry_new_subtask.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._bind_context_menu(self.entry_new_subtask)
+        self.entry_new_subtask.bind("<Return>", lambda _e: self._add_subtask())
+
+        self.btn_add_subtask = ctk.CTkButton(
+            add_row,
+            text="+",
+            width=38,
+            font=ctk.CTkFont(size=16, weight="bold"),
+            command=self._add_subtask,
+        )
+        self.btn_add_subtask.grid(row=0, column=1)
+
+        self.lbl_subtask_hint = ctk.CTkLabel(
+            tab,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=("#d97706", "#fbbf24"),
+            wraplength=420,
+            justify="left",
+        )
+        self.lbl_subtask_hint.grid(row=2, column=0, sticky="ew", padx=4)
+
+        self.scroll_subtasks = ctk.CTkScrollableFrame(
+            tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
+        )
+        self.scroll_subtasks.grid(row=3, column=0, sticky="nsew", padx=4, pady=(4, 4))
+        self.scroll_subtasks.grid_columnconfigure(0, weight=1)
+        if hasattr(self.scroll_subtasks, "_parent_canvas"):
+            self.scroll_subtasks._parent_canvas.bind(
+                "<Configure>", self._schedule_subtask_wrap_update, add="+"
+            )
+
+    def _build_tab_docs(self) -> None:
+        tab = self.tab_docs
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(2, weight=1)
+
+        btn_row = ctk.CTkFrame(tab, fg_color="transparent")
+        btn_row.grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 6))
+        btn_row.grid_columnconfigure(0, weight=1)
+        btn_row.grid_columnconfigure(1, weight=1)
+
+        self.btn_attach_files = ctk.CTkButton(
+            btn_row,
+            text="Прикрепить файлы",
+            height=34,
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._attach_files,
+        )
+        self.btn_attach_files.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        self.btn_open_folder = ctk.CTkButton(
+            btn_row,
+            text="Открыть папку задачи",
+            height=34,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            command=self._open_task_folder,
+        )
+        self.btn_open_folder.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        self.lbl_docs_hint = ctk.CTkLabel(
+            tab,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=("#d97706", "#fbbf24"),
+            wraplength=420,
+            justify="left",
+        )
+        self.lbl_docs_hint.grid(row=1, column=0, sticky="ew", padx=4)
+
+        self.scroll_docs = ctk.CTkScrollableFrame(
+            tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
+        )
+        self.scroll_docs.grid(row=2, column=0, sticky="nsew", padx=4, pady=(4, 4))
+        self.scroll_docs.grid_columnconfigure(0, weight=1)
+
+    def _build_tab_logs(self) -> None:
+        tab = self.tab_logs
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            tab,
+            text="Новая запись (звонок, письмо, подача документа, согласование):",
+            anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=LABEL_TEXT_COLOR,
+        ).grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 2))
+
+        input_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        input_frame.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
+        input_frame.grid_columnconfigure(0, weight=1)
+
+        self.txt_new_log = ctk.CTkTextbox(input_frame, height=74, wrap="word")
+        self.txt_new_log.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self._bind_context_menu(self.txt_new_log)
+        self.txt_new_log.bind("<Control-Return>", lambda _e: self._add_log_entry())
+
+        self.btn_add_log = ctk.CTkButton(
+            input_frame,
+            text="Записать в журнал (Ctrl+Enter)",
+            height=32,
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._add_log_entry,
+        )
+        self.btn_add_log.grid(row=1, column=0, sticky="ew")
+
+        self.lbl_logs_hint = ctk.CTkLabel(
+            tab,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=("#d97706", "#fbbf24"),
+            wraplength=420,
+            justify="left",
+        )
+        self.lbl_logs_hint.grid(row=2, column=0, sticky="ew", padx=4)
+
+        self.scroll_logs = ctk.CTkScrollableFrame(
+            tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
+        )
+        self.scroll_logs.grid(row=3, column=0, sticky="nsew", padx=4, pady=(4, 4))
+        self.scroll_logs.grid_columnconfigure(0, weight=1)
+
+    def _build_status_bar(self) -> None:
+        bar = ctk.CTkFrame(self, height=28, corner_radius=0)
+        bar.grid(row=2, column=0, sticky="ew")
+        bar.grid_columnconfigure(0, weight=1)
+        bar.grid_columnconfigure(1, weight=0)
+
+        self.lbl_status_bar = ctk.CTkLabel(
+            bar,
+            text=f"База данных: {self.db.db_path}",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        )
+        self.lbl_status_bar.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=3)
+
+        self.lbl_copyright = ctk.CTkLabel(
+            bar,
+            text=f"Версия {APP_VERSION} (Справка)   |   © Разработчик: {DEVELOPER_COPYRIGHT}",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="e",
+            cursor="hand2",
+        )
+        self.lbl_copyright.grid(row=0, column=1, sticky="e", padx=(8, 12), pady=3)
+        self.lbl_copyright.bind("<Button-1>", lambda _e: self._open_user_guide())
+
+    # -------------------------------------------------------------------------
+    # Тема и стилизация ttk.Treeview и CTkScrollableFrame под CustomTkinter
+    # -------------------------------------------------------------------------
+
+    def _ensure_theme_synced(self) -> None:
+        """Гарантирует, что CustomTkinter применил сохраненную тему после старта окна Windows."""
+        try:
+            current_ctk = (ctk.get_appearance_mode() or "").strip().lower()
+        except Exception:
+            current_ctk = ""
+        if current_ctk != self.appearance_mode.lower():
+            ctk.set_appearance_mode(self.appearance_mode)
+        self._apply_theme_styles()
+        if self.current_task_id is not None:
+            self._render_subtasks(self.current_task_id)
+            self._render_attachments(self.current_task_id)
+            self._render_logs(self.current_task_id)
+
+    def _on_close(self) -> None:
+        """Сохраняет текущую тему оформления и сбрасывает WAL-журнал перед закрытием окна."""
+        try:
+            self.db.set_setting("appearance_mode", self.appearance_mode)
+        except Exception:
+            pass
+        self.destroy()
+
+    def _toggle_theme(self) -> None:
+        self.appearance_mode = "Light" if self.appearance_mode == "Dark" else "Dark"
+        ctk.set_appearance_mode(self.appearance_mode)
+        try:
+            self.db.set_setting("appearance_mode", self.appearance_mode)
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка сохранения темы",
+                f"Не удалось сохранить выбранную тему в базе данных:\n{exc}",
+            )
+        self.btn_theme.configure(
+            text="Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+        )
+        self._apply_theme_styles()
+        if self.current_task_id is not None:
+            self._render_subtasks(self.current_task_id)
+            self._render_attachments(self.current_task_id)
+            self._render_logs(self.current_task_id)
+        theme_ru = "Светлая" if self.appearance_mode == "Light" else "Тёмная"
+        self._set_status(f"Тема оформления сохранена: {theme_ru}")
+
+    def _apply_theme_styles(self) -> None:
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
+        try:
+            self.style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        self.style.configure(
+            "Legal.Treeview",
+            background=palette["tree_bg"],
+            foreground=palette["tree_fg"],
+            fieldbackground=palette["tree_field_bg"],
+            borderwidth=0,
+            rowheight=30,
+            font=("Segoe UI", 10),
+        )
+        self.style.map(
+            "Legal.Treeview",
+            background=[("selected", palette["tree_sel_bg"])],
+            foreground=[("selected", palette["tree_sel_fg"])],
+        )
+        self.style.configure(
+            "Legal.Treeview.Heading",
+            background=palette["tree_head_bg"],
+            foreground=palette["tree_head_fg"],
+            relief="flat",
+            borderwidth=0,
+            padding=(6, 7),
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.style.map(
+            "Legal.Treeview.Heading",
+            background=[("active", palette["tree_head_active"])],
+        )
+
+        self.tree.tag_configure("overdue", background=palette["row_overdue_bg"], foreground=palette["row_overdue_fg"])
+        self.tree.tag_configure("burning", background=palette["row_burning_bg"], foreground=palette["row_burning_fg"])
+        self.tree.tag_configure("completed", background=palette["row_done_bg"], foreground=palette["row_done_fg"])
+        self.tree.tag_configure("normal_even", background=palette["tree_bg"], foreground=palette["tree_fg"])
+        self.tree.tag_configure("normal_odd", background=palette["row_alt_bg"], foreground=palette["tree_fg"])
+
+        for key, card in self.dashboard_cards.items():
+            card.set_active(key == self.active_dashboard_filter, palette)
+
+        # Явное обновление стилей вкладок и прокручиваемых областей (исправление бага темного фона в светлой теме)
+        self.tabview.configure(
+            fg_color=scroll_bg,
+            segmented_button_fg_color=palette["tab_seg_bg"],
+            segmented_button_selected_color=palette["tab_sel_bg"],
+            segmented_button_selected_hover_color=palette["tab_sel_hover"],
+            segmented_button_unselected_color=palette["tab_unsel_bg"],
+            segmented_button_unselected_hover_color=palette["tab_unsel_hover"],
+            text_color=palette["tab_text"],
+        )
+
+        for sf in (self.form_scroll, self.scroll_subtasks, self.scroll_docs, self.scroll_logs):
+            sf.configure(fg_color=scroll_bg, bg_color=scroll_bg)
+            if hasattr(sf, "_parent_canvas"):
+                sf._parent_canvas.configure(bg=scroll_bg)
+
+        for lbl in self._card_labels:
+            lbl.configure(fg_color=scroll_bg, bg_color=scroll_bg, text_color=palette["label_fg"])
+
+        for frame in self._card_row_frames:
+            frame.configure(fg_color=scroll_bg, bg_color=scroll_bg)
+
+        for widget in self._card_bg_widgets:
+            widget.configure(bg_color=scroll_bg)
+
+        self.context_menu.configure(
+            bg=palette["menu_bg"],
+            fg=palette["menu_fg"],
+            activebackground=palette["menu_active_bg"],
+            activeforeground=palette["menu_active_fg"],
+        )
+
+    # -------------------------------------------------------------------------
+    # Обновление дашборда, фильтрация и сортировка таблицы
+    # -------------------------------------------------------------------------
+
+    def _refresh_all(self, keep_selection_id: Optional[int] = None) -> None:
+        self._refresh_dashboard_stats()
+        self._refresh_task_list(keep_selection_id=keep_selection_id)
+
+    def _refresh_dashboard_stats(self) -> None:
+        stats = self.db.get_dashboard_stats()
+        for key in ("active", "burning", "overdue", "procedural", "approval"):
+            if key in self.dashboard_cards:
+                self.dashboard_cards[key].set_count(stats.get(key, 0))
+
+    def _on_dashboard_card_click(self, filter_key: str) -> None:
+        if self.active_dashboard_filter == filter_key:
+            self.active_dashboard_filter = "all"
+        else:
+            self.active_dashboard_filter = filter_key
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        for key, card in self.dashboard_cards.items():
+            card.set_active(key == self.active_dashboard_filter, palette)
+
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+
+    def _on_search_changed(self, *_args: Any) -> None:
+        if self._search_after_id is not None:
+            self.after_cancel(self._search_after_id)
+        self._search_after_id = self.after(160, lambda: self._refresh_task_list(keep_selection_id=self.current_task_id))
+
+    def _reset_filters(self) -> None:
+        self.var_search.set("")
+        self.var_filter_cat.set("Все")
+        self.var_filter_status.set("Все")
+        self.var_filter_prio.set("Все")
+        self.var_hide_done.set(False)
+        self.active_dashboard_filter = "all"
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        for card in self.dashboard_cards.values():
+            card.set_active(False, palette)
+
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+
+    def _on_column_sort(self, col_id: str) -> None:
+        if self.sort_column == col_id:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_column = col_id
+            self.sort_reverse = False
+        self._render_tree_rows(keep_selection_id=self.current_task_id)
+
+    def _sort_tasks_in_place(self, tasks: list[dict[str, Any]]) -> None:
+        col = self.sort_column
+        rev = self.sort_reverse
+
+        def sort_key(item: dict[str, Any]) -> Any:
+            if col == "id":
+                return int(item["id"])
+            if col == "priority":
+                return PRIORITY_WEIGHTS.get(item["priority"], 0)
+            if col == "deadline":
+                iso = item.get("deadline") or ""
+                if not iso:
+                    return (1, "9999-99-99") if not rev else (0, "")
+                return (0, iso) if not rev else (1, iso)
+            if col == "subtasks":
+                total = item.get("subtasks_total", 0)
+                done = item.get("subtasks_done", 0)
+                ratio = (done / total) if total > 0 else -1.0
+                return (ratio, total)
+            return str(item.get(col, "")).casefold()
+
+        tasks.sort(key=sort_key, reverse=rev)
+
+    def _update_column_headings(self) -> None:
+        for col_id, col_label, _w, anchor in self.TREE_COLUMNS:
+            suffix = ""
+            if col_id == self.sort_column:
+                suffix = " ▼" if self.sort_reverse else " ▲"
+            self.tree.heading(col_id, text=f"{col_label}{suffix}", anchor=anchor)
+
+    def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
+        self.displayed_tasks = self.db.get_tasks(
+            search_query=self.var_search.get(),
+            category=self.var_filter_cat.get(),
+            status=self.var_filter_status.get(),
+            priority=self.var_filter_prio.get(),
+            hide_completed=self.var_hide_done.get(),
+            dashboard_filter=self.active_dashboard_filter,
+        )
+        self._render_tree_rows(keep_selection_id=keep_selection_id)
+
+    def _render_tree_rows(self, keep_selection_id: Optional[int] = None) -> None:
+        self._sort_tasks_in_place(self.displayed_tasks)
+        self._update_column_headings()
+
+        self._suppress_tree_select = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+
+            for idx, task in enumerate(self.displayed_tasks):
+                if task["is_completed"]:
+                    row_tag = "completed"
+                elif task["is_overdue"]:
+                    row_tag = "overdue"
+                elif task["is_burning"]:
+                    row_tag = "burning"
+                else:
+                    row_tag = "normal_even" if idx % 2 == 0 else "normal_odd"
+
+                deadline_display = task.get("deadline_ru") or "—"
+                if task["is_overdue"] and task["days_left"] is not None:
+                    deadline_display = f"{deadline_display} ({task['days_left']}д)"
+                elif task["is_burning"] and task["days_left"] is not None:
+                    if task["days_left"] == 0:
+                        deadline_display = f"{deadline_display} (сег.)"
+                    else:
+                        deadline_display = f"{deadline_display} (+{task['days_left']}д)"
+
+                prio_short = (
+                    "Критический (Проц.)"
+                    if task["priority"] == PRIORITIES[3]
+                    else task["priority"]
+                )
+
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=str(task["id"]),
+                    values=(
+                        task["id"],
+                        prio_short,
+                        deadline_display,
+                        task["category"],
+                        task["title"],
+                        task.get("entity_ref") or "—",
+                        task["status"],
+                        task.get("subtasks_label", "—"),
+                    ),
+                    tags=(row_tag,),
+                )
+
+            self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
+
+            slice_names = {
+                "all": "",
+                "active": "Срез: Все в работе",
+                "burning": "Срез: Горит (<= 3 дн.)",
+                "overdue": "Срез: Просрочено",
+                "procedural": "Срез: Процессуальный срок",
+                "approval": "Срез: На согласовании",
+            }
+            self.lbl_active_slice.configure(text=slice_names.get(self.active_dashboard_filter, ""))
+
+            if keep_selection_id is not None and self.tree.exists(str(keep_selection_id)):
+                self.tree.selection_set(str(keep_selection_id))
+                self.tree.focus(str(keep_selection_id))
+        finally:
+            self._suppress_tree_select = False
+
+    def _select_tree_row_by_id(self, task_id: int) -> None:
+        iid = str(task_id)
+        if self.tree.exists(iid):
+            self._suppress_tree_select = True
+            try:
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+                self.tree.see(iid)
+            finally:
+                self._suppress_tree_select = False
+
+    def _on_tree_select(self, _event: tk.Event) -> None:
+        if self._suppress_tree_select:
+            return
+        selected = self.tree.selection()
+        if not selected:
+            return
+        try:
+            task_id = int(selected[0])
+        except ValueError:
+            return
+        self._load_task_into_detail(task_id)
+
+    # -------------------------------------------------------------------------
+    # Управление правой карточкой задачи (вкладка «Карточка»)
+    # -------------------------------------------------------------------------
+
+    def _start_new_task(self) -> None:
+        self.current_task_id = None
+        self.is_creating_new = True
+
+        self._suppress_tree_select = True
+        try:
+            for item in self.tree.selection():
+                self.tree.selection_remove(item)
+        finally:
+            self._suppress_tree_select = False
+
+        next_free_id = self.db.get_next_free_task_id()
+        self.lbl_detail_title.configure(text=f"Новая задача (#{next_free_id})")
+        self.lbl_detail_meta.configure(text="Не сохранена")
+
+        self.entry_task_id.delete(0, "end")
+        self.entry_task_id.insert(0, str(next_free_id))
+
+        self.entry_title.delete(0, "end")
+        self.entry_entity.delete(0, "end")
+        self.var_category.set(CATEGORIES[0])
+        self.var_priority.set(PRIORITIES[1])
+        self.var_status.set(STATUSES[0])
+        self._set_deadline_text("")
+        self.txt_description.delete("1.0", "end")
+
+        self.btn_save_task.configure(text="Создать задачу")
+        self.btn_delete_task.configure(state="disabled")
+
+        self._set_secondary_tabs_enabled(False)
+        self.tabview.set("Карточка")
+        self.entry_title.focus_set()
+
+    def _load_task_into_detail(self, task_id: int) -> None:
+        task = self.db.get_task_by_id(task_id)
+        if task is None:
+            self._start_new_task()
+            return
+
+        self.current_task_id = task_id
+        self.is_creating_new = False
+
+        self.lbl_detail_title.configure(text=f"Задача #{task['id']}")
+        self.lbl_detail_meta.configure(
+            text=f"Создана: {task['created_at']}  |  Обновлена: {task['updated_at']}"
+        )
+
+        self.entry_task_id.delete(0, "end")
+        self.entry_task_id.insert(0, str(task["id"]))
+
+        self.entry_title.delete(0, "end")
+        self.entry_title.insert(0, task["title"])
+
+        self.entry_entity.delete(0, "end")
+        self.entry_entity.insert(0, task.get("entity_ref", ""))
+
+        self.var_category.set(
+            task["category"] if task["category"] in CATEGORIES else CATEGORIES[0]
+        )
+        self.var_priority.set(
+            task["priority"] if task["priority"] in PRIORITIES else PRIORITIES[1]
+        )
+        self.var_status.set(
+            task["status"] if task["status"] in STATUSES else STATUSES[0]
+        )
+        self._set_deadline_text(task.get("deadline_ru", ""))
+
+        self.txt_description.delete("1.0", "end")
+        self.txt_description.insert("1.0", task.get("description", ""))
+
+        self.btn_save_task.configure(text="Сохранить изменения")
+        self.btn_delete_task.configure(state="normal")
+
+        self._set_secondary_tabs_enabled(True)
+        self._render_subtasks(task_id)
+        self._render_attachments(task_id)
+        self._render_logs(task_id)
+
+    def _set_secondary_tabs_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        hint = (
+            ""
+            if enabled
+            else "Сначала сохраните новую задачу на вкладке «Карточка», чтобы работать с этапами, документами и журналом."
+        )
+
+        self.entry_new_subtask.configure(state=state)
+        self.btn_add_subtask.configure(state=state)
+        self.lbl_subtask_hint.configure(text=hint)
+
+        self.btn_attach_files.configure(state=state)
+        self.btn_open_folder.configure(state=state)
+        self.lbl_docs_hint.configure(text=hint)
+
+        self.txt_new_log.configure(state=state)
+        self.btn_add_log.configure(state=state)
+        self.lbl_logs_hint.configure(text=hint)
+
+        if not enabled:
+            self.progress_subtasks.set(0.0)
+            self.lbl_subtask_progress.configure(text="Прогресс этапов: 0 из 0 (0%)")
+            for container in (self.scroll_subtasks, self.scroll_docs, self.scroll_logs):
+                for child in container.winfo_children():
+                    child.destroy()
+
+    def _set_deadline_text(self, value: str) -> None:
+        self.entry_deadline.delete(0, "end")
+        if value:
+            self.entry_deadline.insert(0, value)
+
+    def _open_date_picker(self) -> None:
+        DatePickerDialog(
+            parent=self,
+            initial_date_str=self.entry_deadline.get(),
+            on_select=self._set_deadline_text,
+        )
+
+    def _apply_quick_deadline(self, delta_days: int) -> None:
+        if delta_days == 0:
+            target = date.today()
+        else:
+            base_dt = date.today()
+            raw = self.entry_deadline.get().strip()
+            if raw:
+                try:
+                    base_dt = datetime.strptime(raw, DATE_FORMAT_RU).date()
+                except ValueError:
+                    base_dt = date.today()
+            target = base_dt + timedelta(days=delta_days)
+        self._set_deadline_text(target.strftime(DATE_FORMAT_RU))
+
+    def _parse_task_id_field(self, allow_empty: bool) -> Optional[int]:
+        raw = self.entry_task_id.get().strip()
+        if not raw:
+            if allow_empty:
+                return None
+            raise ValueError("Укажите порядковый номер (ID) задачи (целое число больше 0).")
+        if not raw.isdigit() or int(raw) <= 0:
+            raise ValueError(
+                f"Некорректный номер (ID) задачи: «{raw}». Введите целое положительное число (1, 2, 3...)."
+            )
+        return int(raw)
+
+    def _save_current_task(self) -> None:
+        title = self.entry_title.get().strip()
+        entity_ref = self.entry_entity.get().strip()
+        category = self.var_category.get()
+        priority = self.var_priority.get()
+        status = self.var_status.get()
+        deadline_raw = self.entry_deadline.get().strip()
+        description = self.txt_description.get("1.0", "end-1c").strip()
+
+        if not title:
+            messagebox.showwarning("Проверка данных", "Укажите наименование задачи.")
+            self.entry_title.focus_set()
+            return
+
+        try:
+            if self.is_creating_new or self.current_task_id is None:
+                requested_id = self._parse_task_id_field(allow_empty=True)
+                new_id = self.db.create_task(
+                    title=title,
+                    description=description,
+                    category=category,
+                    priority=priority,
+                    status=status,
+                    entity_ref=entity_ref,
+                    deadline=deadline_raw,
+                    task_id=requested_id,
+                )
+                self._refresh_all(keep_selection_id=new_id)
+                self._load_task_into_detail(new_id)
+                self._set_status(f"Создана новая задача #{new_id}.")
+            else:
+                requested_id = self._parse_task_id_field(allow_empty=False)
+                assert requested_id is not None
+
+                # Предварительно проверяем формат даты до возможного изменения ID задачи
+                from database import parse_date_to_iso
+                parse_date_to_iso(deadline_raw)
+
+                old_id = self.current_task_id
+                target_id = old_id
+                id_changed = False
+
+                if requested_id != old_id:
+                    existing_target = self.db.get_task_by_id(requested_id)
+                    swap_allowed = False
+                    if existing_target is not None:
+                        swap_allowed = messagebox.askyesno(
+                            "Номер задачи уже занят",
+                            f"Задача с порядковым номером (ID) #{requested_id} уже существует:\n"
+                            f"«{existing_target['title']}».\n\n"
+                            f"Поменять номера задач #{old_id} и #{requested_id} местами?",
+                        )
+                        if not swap_allowed:
+                            self.entry_task_id.focus_set()
+                            return
+
+                    target_id = self.db.change_task_id(
+                        old_id=old_id,
+                        new_id=requested_id,
+                        swap_if_exists=swap_allowed,
+                    )
+                    self.current_task_id = target_id
+                    id_changed = True
+
+                self.db.update_task(
+                    task_id=target_id,
+                    title=title,
+                    description=description,
+                    category=category,
+                    priority=priority,
+                    status=status,
+                    entity_ref=entity_ref,
+                    deadline=deadline_raw,
+                )
+                self._refresh_all(keep_selection_id=target_id)
+                self._load_task_into_detail(target_id)
+                if id_changed:
+                    self._set_status(f"Сохранено. Номер задачи изменен: #{old_id} -> #{target_id}.")
+                else:
+                    self._set_status(f"Изменения по задаче #{target_id} сохранены.")
+        except ValueError as exc:
+            messagebox.showerror("Ошибка формата данных", str(exc))
+        except Exception as exc:
+            messagebox.showerror("Ошибка сохранения", f"Не удалось сохранить задачу:\n{exc}")
+
+    def _renumber_all_tasks(self) -> None:
+        """Перенумеровывает все задачи в базе по порядку 1..N без пробелов."""
+        if not self.db.has_id_gaps():
+            messagebox.showinfo(
+                "Нумерация в порядке",
+                "Пробелов в нумерации нет — все задачи уже идут подряд (1..N).",
+            )
+            return
+
+        confirmed = messagebox.askyesno(
+            "Упорядочить номера задач (1..N)",
+            "Перенумеровать все задачи в базе по порядку (1, 2, 3...) без пробелов?\n\n"
+            "Все этапы, записи журнала и прикрепленные документы будут автоматически сохранены и перепривязаны к новым номерам.",
+        )
+        if not confirmed:
+            return
+
+        try:
+            old_selected = self.current_task_id
+            mapping = self.db.renumber_tasks_sequentially()
+            new_selected = mapping.get(old_selected) if old_selected is not None else None
+
+            self._refresh_all(keep_selection_id=new_selected)
+            if new_selected is not None:
+                self._select_tree_row_by_id(new_selected)
+                self._load_task_into_detail(new_selected)
+            elif self.displayed_tasks:
+                first_id = self.displayed_tasks[0]["id"]
+                self._select_tree_row_by_id(first_id)
+                self._load_task_into_detail(first_id)
+            else:
+                self._start_new_task()
+
+            self._set_status(f"Нумерация задач упорядочена без пробелов (всего задач: {len(mapping)}).")
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка перенумерации",
+                f"Не удалось упорядочить номера задач:\n{exc}",
+            )
+
+    def _delete_current_task(self) -> None:
+        if self.current_task_id is None:
+            return
+        task = self.db.get_task_by_id(self.current_task_id)
+        if task is None:
+            return
+
+        confirmed = messagebox.askyesno(
+            "Подтверждение удаления",
+            f"Удалить задачу #{task['id']} «{task['title']}»?\n\n"
+            "Вместе с ней будут безвозвратно удалены все этапы, записи журнала и прикрепленные файлы.",
+            icon="warning",
+        )
+        if not confirmed:
+            return
+
+        deleted_id = self.current_task_id
+        self.db.delete_task(deleted_id)
+        self.current_task_id = None
+        self._refresh_all()
+
+        if self.displayed_tasks:
+            next_id = self.displayed_tasks[0]["id"]
+            self._select_tree_row_by_id(next_id)
+            self._load_task_into_detail(next_id)
+        else:
+            self._start_new_task()
+
+        self._set_status(f"Задача #{deleted_id} и связанные материалы удалены.")
+
+    # -------------------------------------------------------------------------
+    # Вкладка 2: Промежуточные этапы (subtasks)
+    # -------------------------------------------------------------------------
+
+    def _calc_subtask_wraplength(self) -> int:
+        """Вычисляет доступную ширину для переноса текста этапа без обрезания."""
+        width = 0
+        if hasattr(self.scroll_subtasks, "_parent_canvas"):
+            width = self.scroll_subtasks._parent_canvas.winfo_width()
+        if width <= 1:
+            width = self.scroll_subtasks.winfo_width()
+        if width <= 1:
+            return 340
+        # Вычитаем ширину чекбокса, кнопок «Ред.» и «✕» и внутренних отступов
+        return max(180, width - 145)
+
+    def _schedule_subtask_wrap_update(self, _event: Optional[tk.Event] = None) -> None:
+        if self._subtask_wrap_after_id is not None:
+            self.after_cancel(self._subtask_wrap_after_id)
+        self._subtask_wrap_after_id = self.after(40, self._update_subtask_wraplengths)
+
+    def _update_subtask_wraplengths(self) -> None:
+        self._subtask_wrap_after_id = None
+        wrap_px = self._calc_subtask_wraplength()
+        alive_labels: list[ctk.CTkLabel] = []
+        for lbl in self._subtask_labels:
+            if lbl.winfo_exists():
+                lbl.configure(wraplength=wrap_px)
+                alive_labels.append(lbl)
+        self._subtask_labels = alive_labels
+
+    def _open_subtask_detail(self, subtask: dict[str, Any]) -> None:
+        SubtaskDetailDialog(
+            parent=self,
+            subtask=subtask,
+            on_save=self._save_subtask_edit,
+        )
+
+    def _save_subtask_edit(self, subtask_id: int, new_title: str) -> None:
+        try:
+            task_id = self.db.update_subtask(subtask_id, new_title)
+            if task_id is None:
+                return
+            self._render_subtasks(task_id)
+            self._set_status(f"Текст этапа в задаче #{task_id} обновлен.")
+        except ValueError as exc:
+            messagebox.showwarning("Этап", str(exc))
+
+    def _render_subtasks(self, task_id: int) -> None:
+        self._subtask_labels.clear()
+        for child in self.scroll_subtasks.winfo_children():
+            child.destroy()
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
+        subtasks = self.db.get_subtasks(task_id)
+        done_cnt = sum(1 for s in subtasks if s["is_done"])
+        total_cnt = len(subtasks)
+
+        self._update_subtasks_progress_widgets(done_cnt, total_cnt)
+
+        if not subtasks:
+            ctk.CTkLabel(
+                self.scroll_subtasks,
+                text="Промежуточных этапов пока нет.\nДобавьте первый шаг выше (например: «Запросить выписку ЕГРН»).",
+                fg_color=scroll_bg,
+                bg_color=scroll_bg,
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=24, padx=10)
+            return
+
+        wrap_px = self._calc_subtask_wraplength()
+
+        for idx, sub in enumerate(subtasks):
+            row_frame = ctk.CTkFrame(
+                self.scroll_subtasks,
+                fg_color=palette["item_bg"],
+                bg_color=scroll_bg,
+                border_width=1,
+                border_color=palette["item_border"],
+                corner_radius=6,
+            )
+            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
+            row_frame.grid_columnconfigure(0, weight=0)
+            row_frame.grid_columnconfigure(1, weight=1)
+            row_frame.grid_columnconfigure(2, weight=0)
+
+            var = tk.BooleanVar(value=bool(sub["is_done"]))
+            lbl_font = ctk.CTkFont(
+                size=12, overstrike=bool(sub["is_done"])
+            )
+            text_color = (
+                palette["muted_text"]
+                if sub["is_done"]
+                else palette["label_fg"]
+            )
+
+            cb = ctk.CTkCheckBox(
+                row_frame,
+                text="",
+                width=24,
+                checkbox_width=20,
+                checkbox_height=20,
+                variable=var,
+                bg_color=palette["item_bg"],
+                command=lambda sid=sub["id"], v=var: self._toggle_subtask(sid, v.get()),
+            )
+            cb.grid(row=0, column=0, sticky="nw", padx=(8, 4), pady=8)
+
+            lbl_text = ctk.CTkLabel(
+                row_frame,
+                text=sub["title"],
+                font=lbl_font,
+                fg_color=palette["item_bg"],
+                bg_color=palette["item_bg"],
+                text_color=text_color,
+                anchor="w",
+                justify="left",
+                wraplength=wrap_px,
+                cursor="hand2",
+            )
+            lbl_text.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=7)
+            lbl_text.bind("<Button-1>", lambda _e, s=dict(sub): self._open_subtask_detail(s))
+            self._subtask_labels.append(lbl_text)
+
+            actions_box = ctk.CTkFrame(
+                row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
+            )
+            actions_box.grid(row=0, column=2, sticky="ne", padx=(0, 6), pady=6)
+
+            btn_view = ctk.CTkButton(
+                actions_box,
+                text="Ред.",
+                width=42,
+                height=24,
+                font=ctk.CTkFont(size=11),
+                fg_color=("#e2e8f0", "#334155"),
+                hover_color=("#cbd5e1", "#475569"),
+                text_color=("#0f172a", "#f8fafc"),
+                bg_color=palette["item_bg"],
+                command=lambda s=dict(sub): self._open_subtask_detail(s),
+            )
+            btn_view.pack(side="left", padx=(0, 4))
+
+            btn_del = ctk.CTkButton(
+                actions_box,
+                text="✕",
+                width=26,
+                height=24,
+                fg_color="transparent",
+                bg_color=palette["item_bg"],
+                hover_color=("#fee2e2", "#7f1d1d"),
+                text_color=("#dc2626", "#f87171"),
+                command=lambda sid=sub["id"]: self._delete_subtask(sid),
+            )
+            btn_del.pack(side="left")
+
+        self.after(60, self._update_subtask_wraplengths)
+
+    def _update_subtasks_progress_widgets(self, done_cnt: int, total_cnt: int) -> None:
+        ratio = (done_cnt / total_cnt) if total_cnt > 0 else 0.0
+        pct = int(round(ratio * 100))
+        self.progress_subtasks.set(ratio)
+        self.lbl_subtask_progress.configure(
+            text=f"Прогресс этапов: {done_cnt} из {total_cnt} ({pct}%)"
+        )
+
+    def _sync_tree_subtasks_cell(self, task_id: int) -> None:
+        done_cnt, total_cnt = self.db.get_subtasks_progress(task_id)
+        label = f"{done_cnt}/{total_cnt}" if total_cnt > 0 else "—"
+
+        iid = str(task_id)
+        if self.tree.exists(iid):
+            values = list(self.tree.item(iid, "values"))
+            if len(values) >= 8:
+                values[7] = label
+                self.tree.item(iid, values=values)
+
+        for t in self.displayed_tasks:
+            if t["id"] == task_id:
+                t["subtasks_done"] = done_cnt
+                t["subtasks_total"] = total_cnt
+                t["subtasks_label"] = label
+                break
+
+    def _add_subtask(self) -> None:
+        if self.current_task_id is None:
+            return
+        text = self.entry_new_subtask.get().strip()
+        if not text:
+            return
+        try:
+            self.db.add_subtask(self.current_task_id, text)
+            self.entry_new_subtask.delete(0, "end")
+            self._render_subtasks(self.current_task_id)
+            self._sync_tree_subtasks_cell(self.current_task_id)
+            self._set_status(f"Добавлен этап к задаче #{self.current_task_id}.")
+        except ValueError as exc:
+            messagebox.showwarning("Этап", str(exc))
+
+    def _toggle_subtask(self, subtask_id: int, is_done: bool) -> None:
+        task_id = self.db.toggle_subtask(subtask_id, is_done)
+        if task_id is None:
+            return
+        self._render_subtasks(task_id)
+        self._sync_tree_subtasks_cell(task_id)
+
+    def _delete_subtask(self, subtask_id: int) -> None:
+        task_id = self.db.delete_subtask(subtask_id)
+        if task_id is None:
+            return
+        self._render_subtasks(task_id)
+        self._sync_tree_subtasks_cell(task_id)
+
+    # -------------------------------------------------------------------------
+    # Вкладка 3: Документы и вложения (attachments)
+    # -------------------------------------------------------------------------
+
+    def _render_attachments(self, task_id: int) -> None:
+        for child in self.scroll_docs.winfo_children():
+            child.destroy()
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
+        attachments = self.db.get_attachments(task_id)
+        if not attachments:
+            ctk.CTkLabel(
+                self.scroll_docs,
+                text="К задаче еще не прикреплены документы.\nФайлы автоматически копируются в портативную папку attachments/.",
+                fg_color=scroll_bg,
+                bg_color=scroll_bg,
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=24, padx=10)
+            return
+
+        for idx, att in enumerate(attachments):
+            row_frame = ctk.CTkFrame(
+                self.scroll_docs,
+                fg_color=palette["item_bg"],
+                bg_color=scroll_bg,
+                border_width=1,
+                border_color=palette["item_border"],
+                corner_radius=6,
+            )
+            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
+            row_frame.grid_columnconfigure(0, weight=1)
+
+            info_box = ctk.CTkFrame(row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"])
+            info_box.grid(row=0, column=0, sticky="ew", padx=8, pady=6)
+            info_box.grid_columnconfigure(0, weight=1)
+
+            name_text = att["filename"] if att["exists"] else f"{att['filename']} [файл отсутствует]"
+            name_color = palette["label_fg"] if att["exists"] else ("#dc2626", "#f87171")
+
+            ctk.CTkLabel(
+                info_box,
+                text=name_text,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"],
+                bg_color=palette["item_bg"],
+                text_color=name_color,
+                anchor="w",
+                wraplength=230,
+                justify="left",
+            ).grid(row=0, column=0, sticky="w")
+
+            ctk.CTkLabel(
+                info_box,
+                text=f"Добавлен: {att['added_at']}",
+                font=ctk.CTkFont(size=11),
+                fg_color=palette["item_bg"],
+                bg_color=palette["item_bg"],
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=1, column=0, sticky="w")
+
+            actions_box = ctk.CTkFrame(row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"])
+            actions_box.grid(row=0, column=1, sticky="e", padx=(4, 8), pady=6)
+
+            ctk.CTkButton(
+                actions_box,
+                text="Открыть",
+                width=74,
+                height=28,
+                bg_color=palette["item_bg"],
+                font=ctk.CTkFont(size=12),
+                command=lambda p=att["abs_path"]: open_path_in_os(p),
+            ).pack(side="left", padx=(0, 4))
+
+            ctk.CTkButton(
+                actions_box,
+                text="Удалить",
+                width=72,
+                height=28,
+                bg_color=palette["item_bg"],
+                font=ctk.CTkFont(size=12),
+                fg_color=("#dc2626", "#b91c1c"),
+                hover_color=("#b91c1c", "#991b1b"),
+                command=lambda aid=att["id"], fn=att["filename"]: self._delete_attachment(aid, fn),
+            ).pack(side="left")
+
+    def _attach_files(self) -> None:
+        if self.current_task_id is None:
+            return
+        file_paths = filedialog.askopenfilenames(
+            title="Выберите документы для прикрепления к задаче"
+        )
+        if not file_paths:
+            return
+
+        added_count = 0
+        errors: list[str] = []
+        for path in file_paths:
+            try:
+                self.db.add_attachment(self.current_task_id, path)
+                added_count += 1
+            except Exception as exc:
+                errors.append(f"{os.path.basename(path)}: {exc}")
+
+        self._render_attachments(self.current_task_id)
+        self._render_logs(self.current_task_id)
+        self._set_status(f"Прикреплено файлов: {added_count} (задача #{self.current_task_id}).")
+
+        if errors:
+            messagebox.showerror(
+                "Частичная ошибка копирования",
+                "Не удалось прикрепить следующие файлы:\n\n" + "\n".join(errors),
+            )
+
+    def _open_task_folder(self) -> None:
+        if self.current_task_id is None:
+            return
+        folder = self.db.get_task_attachments_dir(self.current_task_id, ensure_exists=True)
+        open_path_in_os(folder)
+
+    def _delete_attachment(self, attachment_id: int, filename: str) -> None:
+        if self.current_task_id is None:
+            return
+        confirmed = messagebox.askyesno(
+            "Удаление документа",
+            f"Удалить прикрепленный файл «{filename}» с диска и из карточки задачи?",
+        )
+        if not confirmed:
+            return
+        self.db.delete_attachment(attachment_id)
+        self._render_attachments(self.current_task_id)
+        self._render_logs(self.current_task_id)
+        self._set_status(f"Документ «{filename}» удален.")
+
+    # -------------------------------------------------------------------------
+    # Вкладка 4: Журнал хода работы (logs)
+    # -------------------------------------------------------------------------
+
+    def _render_logs(self, task_id: int) -> None:
+        for child in self.scroll_logs.winfo_children():
+            child.destroy()
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
+        logs = self.db.get_logs(task_id)
+        if not logs:
+            ctk.CTkLabel(
+                self.scroll_logs,
+                text="Записей в журнале хода работы пока нет.",
+                fg_color=scroll_bg,
+                bg_color=scroll_bg,
+                text_color=palette["muted_text"],
+            ).grid(row=0, column=0, pady=24, padx=10)
+            return
+
+        for idx, entry in enumerate(logs):
+            card = ctk.CTkFrame(
+                self.scroll_logs,
+                fg_color=palette["log_bg"],
+                bg_color=scroll_bg,
+                border_width=1,
+                border_color=palette["item_border"],
+                corner_radius=6,
+            )
+            card.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
+            card.grid_columnconfigure(0, weight=1)
+
+            top_row = ctk.CTkFrame(card, fg_color=palette["log_bg"], bg_color=palette["log_bg"])
+            top_row.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
+            top_row.grid_columnconfigure(0, weight=1)
+
+            ctk.CTkLabel(
+                top_row,
+                text=entry["created_at"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=palette["log_bg"],
+                bg_color=palette["log_bg"],
+                text_color=("#2563eb", "#60a5fa"),
+                anchor="w",
+            ).grid(row=0, column=0, sticky="w")
+
+            ctk.CTkButton(
+                top_row,
+                text="✕",
+                width=22,
+                height=20,
+                fg_color="transparent",
+                bg_color=palette["log_bg"],
+                hover_color=("#fee2e2", "#7f1d1d"),
+                text_color=("#94a3b8", "#64748b"),
+                command=lambda lid=entry["id"]: self._delete_log_entry(lid),
+            ).grid(row=0, column=1, sticky="e")
+
+            ctk.CTkLabel(
+                card,
+                text=entry["note"],
+                font=ctk.CTkFont(size=12),
+                fg_color=palette["log_bg"],
+                bg_color=palette["log_bg"],
+                text_color=palette["label_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=390,
+            ).grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+
+    def _add_log_entry(self) -> str:
+        if self.current_task_id is None:
+            return "break"
+        note = self.txt_new_log.get("1.0", "end-1c").strip()
+        if not note:
+            messagebox.showwarning("Журнал", "Введите текст записи для журнала хода работы.")
+            return "break"
+
+        self.db.add_log(self.current_task_id, note)
+        self.txt_new_log.delete("1.0", "end")
+        self._render_logs(self.current_task_id)
+        self._set_status(f"Добавлена запись в журнал задачи #{self.current_task_id}.")
+        return "break"
+
+    def _delete_log_entry(self, log_id: int) -> None:
+        if self.current_task_id is None:
+            return
+        if not messagebox.askyesno("Удаление записи", "Удалить выбранную запись из журнала?"):
+            return
+        self.db.delete_log(log_id)
+        self._render_logs(self.current_task_id)
+
+    # -------------------------------------------------------------------------
+    # Экспорт отчетов (CSV, HTML) и резервное копирование (.zip)
+    # -------------------------------------------------------------------------
+
+    def _build_filter_summary(self) -> str:
+        parts: list[str] = []
+        slice_labels = {
+            "active": "Все в работе",
+            "burning": "Горит (<= 3 дн.)",
+            "overdue": "Просрочено",
+            "procedural": "Процессуальный срок",
+            "approval": "На согласовании",
+        }
+        if self.active_dashboard_filter in slice_labels:
+            parts.append(slice_labels[self.active_dashboard_filter])
+        if self.var_filter_cat.get() != "Все":
+            parts.append(f"Категория: {self.var_filter_cat.get()}")
+        if self.var_filter_status.get() != "Все":
+            parts.append(f"Статус: {self.var_filter_status.get()}")
+        if self.var_filter_prio.get() != "Все":
+            parts.append(f"Приоритет: {self.var_filter_prio.get()}")
+        if self.var_hide_done.get():
+            parts.append("Без выполненных")
+        if self.var_search.get().strip():
+            parts.append(f"Поиск: «{self.var_search.get().strip()}»")
+        return ", ".join(parts) if parts else "Все задачи"
+
+    def _export_csv(self) -> None:
+        default_name = f"legal_tasks_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+        file_path = filedialog.asksaveasfilename(
+            title="Экспорт реестра задач в Excel (CSV)",
+            initialdir=self.db.base_dir,
+            initialfile=default_name,
+            defaultextension=".csv",
+            filetypes=[("CSV для Excel (*.csv)", "*.csv")],
+        )
+        if not file_path:
+            return
+        try:
+            saved_path = self.db.export_to_csv(file_path, tasks=self.displayed_tasks)
+            self._set_status(f"Экспорт CSV завершен: {saved_path}")
+            if messagebox.askyesno(
+                "Экспорт завершен",
+                f"Выгружено задач: {len(self.displayed_tasks)}\nФайл: {saved_path}\n\nОткрыть файл сейчас?",
+            ):
+                open_path_in_os(saved_path)
+        except Exception as exc:
+            messagebox.showerror("Ошибка экспорта CSV", str(exc))
+
+    def _export_html(self) -> None:
+        default_name = f"legal_report_{datetime.now().strftime('%Y%m%d_%H%M')}.html"
+        file_path = filedialog.asksaveasfilename(
+            title="Сохранить отчет на печать (HTML)",
+            initialdir=self.db.base_dir,
+            initialfile=default_name,
+            defaultextension=".html",
+            filetypes=[("HTML-отчет (*.html)", "*.html")],
+        )
+        if not file_path:
+            return
+        try:
+            saved_path = self.db.export_to_html(
+                file_path,
+                tasks=self.displayed_tasks,
+                filter_summary=self._build_filter_summary(),
+            )
+            self._set_status(f"Сформирован HTML-отчет: {saved_path}")
+            if messagebox.askyesno(
+                "Отчет готов",
+                f"Отчет сохранен:\n{saved_path}\n\nОткрыть в браузере для просмотра и печати?",
+            ):
+                open_path_in_os(saved_path)
+        except Exception as exc:
+            messagebox.showerror("Ошибка формирования отчета", str(exc))
+
+    def _create_backup(self) -> None:
+        try:
+            zip_path = self.db.create_backup()
+            self._set_status(f"Создана резервная копия: {zip_path}")
+            if messagebox.askyesno(
+                "Резервное копирование завершено",
+                f"Полный архив (база данных + все вложения) сохранен:\n{zip_path}\n\nОткрыть папку backups/?",
+            ):
+                open_path_in_os(self.db.backups_dir)
+        except Exception as exc:
+            messagebox.showerror("Ошибка резервного копирования", str(exc))
+
+    def _open_portable_sync(self) -> None:
+        PortableSyncDialog(self)
+
+    def _open_database_settings(self) -> None:
+        DatabaseSettingsDialog(self)
+
+    def _reload_ui_after_db_change(self, status_message: str) -> None:
+        """Перезагружает тему, фильтры, дашборд, реестр и карточку после смены или восстановления БД."""
+        stored_theme = self.db.get_setting("appearance_mode", "").strip().lower()
+        if stored_theme in ("dark", "light"):
+            target_theme = "Light" if stored_theme == "light" else "Dark"
+            if target_theme != self.appearance_mode:
+                self.appearance_mode = target_theme
+                ctk.set_appearance_mode(self.appearance_mode)
+                self.btn_theme.configure(
+                    text="Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+                )
+        else:
+            try:
+                self.db.set_setting("appearance_mode", self.appearance_mode)
+            except Exception:
+                pass
+
+        self.current_task_id = None
+        self.var_search.set("")
+        self.var_filter_cat.set("Все")
+        self.var_filter_status.set("Все")
+        self.var_filter_prio.set("Все")
+        self.var_hide_done.set(False)
+        self.active_dashboard_filter = "all"
+        self.sort_column = "id"
+        self.sort_reverse = False
+
+        self._apply_theme_styles()
+        self._refresh_all()
+
+        if self.displayed_tasks:
+            first_id = self.displayed_tasks[0]["id"]
+            self._select_tree_row_by_id(first_id)
+            self._load_task_into_detail(first_id)
+        else:
+            self._start_new_task()
+
+        self._set_status(status_message)
+
+    def _switch_database(self, new_db_path: str, persist: bool = True) -> None:
+        """Безопасно переключает активную рабочую базу данных без перезапуска приложения."""
+        try:
+            self.db.checkpoint()
+        except Exception:
+            pass
+
+        new_db = DatabaseManager(db_path=new_db_path)
+        self.db = new_db
+        if persist:
+            save_configured_db_path(new_db.db_path)
+
+        self._reload_ui_after_db_change("Рабочая база данных изменена")
+
+    def _restore_database_from_backup(self, zip_path: str) -> dict[str, Any]:
+        """Восстанавливает активную БД и папку attachments из .zip бэкапа и перезагружает UI."""
+        result = self.db.restore_from_backup(zip_path, create_safety_backup=True)
+        self._reload_ui_after_db_change(
+            f"Данные восстановлены из бэкапа ({os.path.basename(zip_path)})"
+        )
+        return result
+
+    def _import_database_from_folder(self, source_dir: str) -> dict[str, Any]:
+        """Загружает актуальные БД и вложения с внешнего носителя/другой папки и перезагружает UI."""
+        result = self.db.import_data_from_folder(source_dir, create_safety_backup=True)
+        self._reload_ui_after_db_change(
+            f"Актуальные данные перенесены из: {source_dir}"
+        )
+        return result
+
+    def _open_user_guide(self) -> None:
+        """Открывает приложенный к сборке файл документации и истории версий."""
+        candidates = [
+            os.path.join(get_base_dir(), GUIDE_FILENAME),
+            os.path.join(self.db.base_dir, GUIDE_FILENAME),
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                open_path_in_os(path)
+                return
+        messagebox.showinfo(
+            f"О программе — Юридический планер v{APP_VERSION}",
+            f"Юридический планер (Задачник юрисконсульта)\n"
+            f"Версия: {APP_VERSION}\n\n"
+            f"© Разработчик: {DEVELOPER_COPYRIGHT}\n\n"
+            f"Файл подробной документации «{GUIDE_FILENAME}» можно положить рядом с программой "
+            f"для быстрого открытия по клику на эту подпись.",
+        )
+
+    def _set_status(self, message: str) -> None:
+        self.lbl_status_bar.configure(
+            text=f"{message}   |   База: {self.db.db_path}"
+        )
+
+
+# =============================================================================
+# Точка входа
+# =============================================================================
+
+def main() -> None:
+    app = LegalPlannerApp()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
