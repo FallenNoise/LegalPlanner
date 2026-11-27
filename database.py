@@ -24,7 +24,7 @@ from typing import Any, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "1.10"
+APP_VERSION: str = "1.11"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -1221,6 +1221,7 @@ class DatabaseManager:
             - "overdue"    : «Просрочено» (не выполнена, дедлайн < сегодня)
             - "procedural" : «Процессуальный срок» (не выполнена, критический приоритет)
             - "approval"   : «На согласовании» (status == 'На согласовании')
+            - "completed"  : «Выполнено» (status == 'Выполнена')
         """
         where_clauses: list[str] = []
         params: list[Any] = []
@@ -1250,7 +1251,7 @@ class DatabaseManager:
             where_clauses.append("t.priority = ?")
             params.append(priority)
 
-        if hide_completed:
+        if hide_completed and dashboard_filter != "completed":
             where_clauses.append("t.status != ?")
             params.append(STATUS_COMPLETED)
 
@@ -1273,6 +1274,9 @@ class DatabaseManager:
         elif dashboard_filter == "approval":
             where_clauses.append("t.status = ?")
             params.append(STATUS_APPROVAL)
+        elif dashboard_filter == "completed":
+            where_clauses.append("t.status = ?")
+            params.append(STATUS_COMPLETED)
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
@@ -1910,6 +1914,7 @@ class DatabaseManager:
         .kpi-danger .kpi-val {{ color: #b91c1c; }}
         .kpi-warn .kpi-val {{ color: #b45309; }}
         .kpi-crit .kpi-val {{ color: #7c2d12; }}
+        .kpi-done .kpi-val {{ color: #15803d; }}
         .print-btn {{
             background: #1d4ed8;
             color: #ffffff;
@@ -2042,6 +2047,10 @@ class DatabaseManager:
         <div class="kpi-card">
             <div class="kpi-label">На согласовании</div>
             <div class="kpi-val">{stats['approval']}</div>
+        </div>
+        <div class="kpi-card kpi-done">
+            <div class="kpi-label">Выполнено</div>
+            <div class="kpi-val">{stats['completed']}</div>
         </div>
     </div>
 

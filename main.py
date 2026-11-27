@@ -1735,6 +1735,13 @@ class LegalPlannerApp(ctk.CTk):
         self._card_row_frames: list[ctk.CTkFrame] = []
         self._subtask_labels: list[ctk.CTkLabel] = []
         self._subtask_wrap_after_id: Optional[str] = None
+        self._subtask_input_resize_after_id: Optional[str] = None
+        self._subtask_placeholder_text: str = (
+            "Введите промежуточный этап (Enter — добавить, Shift+Enter — новая строка)..."
+        )
+        self._subtask_placeholder_active: bool = False
+        self._subtask_input_enabled: bool = True
+        self._last_subtask_input_height: int = 38
 
         self.title(f"Юридический планер v{APP_VERSION} — Задачник юрисконсульта")
         self.geometry("1360x820")
@@ -1845,7 +1852,12 @@ class LegalPlannerApp(ctk.CTk):
         elif action == "copy":
             widget.event_generate("<<Copy>>")
         elif action == "paste":
+            sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            if sub_inner is not None and widget is sub_inner:
+                self._hide_subtask_placeholder()
             widget.event_generate("<<Paste>>")
+            if sub_inner is not None and widget is sub_inner:
+                self.after(15, self._update_subtask_input_height)
         elif action == "select_all":
             self._select_all_in_widget(widget)
 
@@ -1979,6 +1991,7 @@ class LegalPlannerApp(ctk.CTk):
             ("overdue", "Просрочено", ("#dc2626", "#f87171")),
             ("procedural", "Процессуальный срок", ("#7c3aed", "#c084fc")),
             ("approval", "На согласовании", ("#0891b2", "#22d3ee")),
+            ("completed", "Выполнено", ("#16a34a", "#4ade80")),
         ]
         for idx, (key, title, accent) in enumerate(card_specs):
             cards_row.grid_columnconfigure(idx, weight=1, uniform="kpi_cards")
@@ -2424,21 +2437,37 @@ class LegalPlannerApp(ctk.CTk):
         add_row.grid(row=1, column=0, sticky="ew", padx=4, pady=(2, 8))
         add_row.grid_columnconfigure(0, weight=1)
 
-        self.entry_new_subtask = ctk.CTkEntry(
-            add_row, placeholder_text="Введите промежуточный этап и нажмите Enter..."
+        self.txt_new_subtask = ctk.CTkTextbox(
+            add_row,
+            height=38,
+            wrap="word",
+            corner_radius=6,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            font=ctk.CTkFont(size=12),
         )
-        self.entry_new_subtask.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self._bind_context_menu(self.entry_new_subtask)
-        self.entry_new_subtask.bind("<Return>", lambda _e: self._add_subtask())
+        self.txt_new_subtask.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._bind_context_menu(self.txt_new_subtask)
+        self._show_subtask_placeholder()
+
+        sub_inner = self.txt_new_subtask._textbox
+        sub_inner.bind("<FocusIn>", self._on_subtask_input_focus_in, add="+")
+        sub_inner.bind("<FocusOut>", self._on_subtask_input_focus_out, add="+")
+        sub_inner.bind("<KeyRelease>", self._schedule_subtask_input_resize, add="+")
+        sub_inner.bind("<Configure>", self._schedule_subtask_input_resize, add="+")
+        sub_inner.bind("<<Paste>>", self._on_subtask_input_paste, add="+")
+        sub_inner.bind("<Return>", self._on_subtask_input_return)
+        sub_inner.bind("<Control-Return>", self._on_subtask_ctrl_return)
 
         self.btn_add_subtask = ctk.CTkButton(
             add_row,
             text="+",
             width=38,
+            height=38,
             font=ctk.CTkFont(size=16, weight="bold"),
             command=self._add_subtask,
         )
-        self.btn_add_subtask.grid(row=0, column=1)
+        self.btn_add_subtask.grid(row=0, column=1, sticky="n")
 
         self.lbl_subtask_hint = ctk.CTkLabel(
             tab,
@@ -2698,6 +2727,8 @@ class LegalPlannerApp(ctk.CTk):
         for widget in self._card_bg_widgets:
             widget.configure(bg_color=scroll_bg)
 
+        self._refresh_subtask_input_colors()
+
         self.context_menu.configure(
             bg=palette["menu_bg"],
             fg=palette["menu_fg"],
@@ -2715,7 +2746,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _refresh_dashboard_stats(self) -> None:
         stats = self.db.get_dashboard_stats()
-        for key in ("active", "burning", "overdue", "procedural", "approval"):
+        for key in ("active", "burning", "overdue", "procedural", "approval", "completed"):
             if key in self.dashboard_cards:
                 self.dashboard_cards[key].set_count(stats.get(key, 0))
 
@@ -2724,6 +2755,8 @@ class LegalPlannerApp(ctk.CTk):
             self.active_dashboard_filter = "all"
         else:
             self.active_dashboard_filter = filter_key
+            if filter_key == "completed" and self.var_hide_done.get():
+                self.var_hide_done.set(False)
 
         palette = THEME_PALETTES[self.appearance_mode]
         for key, card in self.dashboard_cards.items():
@@ -2858,6 +2891,7 @@ class LegalPlannerApp(ctk.CTk):
                 "overdue": "Срез: Просрочено",
                 "procedural": "Срез: Процессуальный срок",
                 "approval": "Срез: На согласовании",
+                "completed": "Срез: Выполнено",
             }
             self.lbl_active_slice.configure(text=slice_names.get(self.active_dashboard_filter, ""))
 
@@ -2980,7 +3014,14 @@ class LegalPlannerApp(ctk.CTk):
             else "Сначала сохраните новую задачу на вкладке «Карточка», чтобы работать с этапами, документами и журналом."
         )
 
-        self.entry_new_subtask.configure(state=state)
+        self._subtask_input_enabled = enabled
+        if not enabled:
+            self._show_subtask_placeholder()
+            self.txt_new_subtask.configure(state="disabled")
+        else:
+            self.txt_new_subtask.configure(state="normal")
+            if not self._get_new_subtask_text():
+                self._show_subtask_placeholder()
         self.btn_add_subtask.configure(state=state)
         self.lbl_subtask_hint.configure(text=hint)
 
@@ -3379,15 +3420,117 @@ class LegalPlannerApp(ctk.CTk):
                 t["subtasks_label"] = label
                 break
 
+    def _refresh_subtask_input_colors(self) -> None:
+        if not hasattr(self, "txt_new_subtask"):
+            return
+        palette = THEME_PALETTES[self.appearance_mode]
+        color = palette["muted_text"] if self._subtask_placeholder_active else palette["label_fg"]
+        self.txt_new_subtask.configure(text_color=color)
+
+    def _show_subtask_placeholder(self) -> None:
+        if not hasattr(self, "txt_new_subtask"):
+            return
+        prev_state = self.txt_new_subtask.cget("state")
+        if prev_state == "disabled":
+            self.txt_new_subtask.configure(state="normal")
+        self.txt_new_subtask.delete("1.0", "end")
+        self.txt_new_subtask.insert("1.0", self._subtask_placeholder_text)
+        self._subtask_placeholder_active = True
+        self._refresh_subtask_input_colors()
+        self._last_subtask_input_height = 38
+        self.txt_new_subtask.configure(height=38)
+        if not self._subtask_input_enabled:
+            self.txt_new_subtask.configure(state="disabled")
+
+    def _hide_subtask_placeholder(self) -> None:
+        if not self._subtask_placeholder_active or not self._subtask_input_enabled:
+            return
+        self.txt_new_subtask.configure(state="normal")
+        self.txt_new_subtask.delete("1.0", "end")
+        self._subtask_placeholder_active = False
+        self._refresh_subtask_input_colors()
+
+    def _get_new_subtask_text(self) -> str:
+        if self._subtask_placeholder_active:
+            return ""
+        return self.txt_new_subtask.get("1.0", "end-1c").strip()
+
+    def _on_subtask_input_focus_in(self, _event: tk.Event) -> None:
+        self._hide_subtask_placeholder()
+
+    def _on_subtask_input_focus_out(self, _event: tk.Event) -> None:
+        if not self._get_new_subtask_text():
+            self._show_subtask_placeholder()
+
+    def _on_subtask_input_paste(self, _event: tk.Event) -> None:
+        self._hide_subtask_placeholder()
+        self.after(15, self._update_subtask_input_height)
+
+    def _on_subtask_input_return(self, event: tk.Event) -> Optional[str]:
+        # Shift+Enter — перенос строки внутри поля; обычный Enter — добавление этапа
+        if event.state & 0x0001:
+            self.after(10, self._update_subtask_input_height)
+            return None
+        self._add_subtask()
+        return "break"
+
+    def _on_subtask_ctrl_return(self, _event: tk.Event) -> str:
+        self._add_subtask()
+        return "break"
+
+    def _schedule_subtask_input_resize(self, _event: Optional[tk.Event] = None) -> None:
+        if self._subtask_input_resize_after_id is not None:
+            self.after_cancel(self._subtask_input_resize_after_id)
+        self._subtask_input_resize_after_id = self.after(20, self._update_subtask_input_height)
+
+    def _update_subtask_input_height(self) -> None:
+        self._subtask_input_resize_after_id = None
+        if not hasattr(self, "txt_new_subtask") or not self.txt_new_subtask.winfo_exists():
+            return
+
+        if self._subtask_placeholder_active:
+            target_height = 38
+        else:
+            inner = self.txt_new_subtask._textbox
+            raw_text = inner.get("1.0", "end-1c")
+            if not raw_text:
+                target_height = 38
+            else:
+                display_lines = 1
+                try:
+                    cnt = inner.count("1.0", "end-1c", "displaylines")
+                    if isinstance(cnt, tuple) and cnt and cnt[0]:
+                        display_lines = int(cnt[0])
+                    elif isinstance(cnt, int) and cnt > 0:
+                        display_lines = cnt
+                    if raw_text.endswith("\n"):
+                        display_lines += 1
+                except Exception:
+                    width_px = max(180, inner.winfo_width())
+                    cpl = max(20, width_px // 8)
+                    display_lines = sum(
+                        max(1, (len(line) + cpl - 1) // cpl) for line in raw_text.split("\n")
+                    )
+                display_lines = max(1, display_lines)
+                target_height = min(150, max(38, 18 + display_lines * 20))
+
+        if target_height != self._last_subtask_input_height:
+            self._last_subtask_input_height = target_height
+            self.txt_new_subtask.configure(height=target_height)
+
     def _add_subtask(self) -> None:
         if self.current_task_id is None:
             return
-        text = self.entry_new_subtask.get().strip()
+        text = self._get_new_subtask_text()
         if not text:
             return
         try:
             self.db.add_subtask(self.current_task_id, text)
-            self.entry_new_subtask.delete(0, "end")
+            self.txt_new_subtask.delete("1.0", "end")
+            self._subtask_placeholder_active = False
+            self._last_subtask_input_height = 38
+            self.txt_new_subtask.configure(height=38)
+            self._refresh_subtask_input_colors()
             self._render_subtasks(self.current_task_id)
             self._sync_tree_subtasks_cell(self.current_task_id)
             self._set_status(f"Добавлен этап к задаче #{self.current_task_id}.")
@@ -3651,6 +3794,7 @@ class LegalPlannerApp(ctk.CTk):
             "overdue": "Просрочено",
             "procedural": "Процессуальный срок",
             "approval": "На согласовании",
+            "completed": "Выполнено",
         }
         if self.active_dashboard_filter in slice_labels:
             parts.append(slice_labels[self.active_dashboard_filter])

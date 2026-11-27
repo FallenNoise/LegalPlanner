@@ -1,0 +1,140 @@
+# CLAUDE.md — Контекст разработки проекта «Юридический планер» (LegalPlanner)
+
+Этот файл предназначен для быстрого и точного продолжения разработки проекта в Claude (Claude Projects, Claude Code или обычный чат).
+
+---
+
+## 1. Общие сведения о проекте
+
+* **Название:** «Юридический планер / Задачник юрисконсульта» (`LegalPlanner`)
+* **Текущая версия:** `1.11`
+* **Следующая версия:** `1.12`
+* **Платформа:** Windows 10 / 11 (64-bit), разрешение 1920×1080 (стартовый размер окна `1360×820`, `minsize(1100, 680)`)
+* **Автор / Копирайт:** `Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru`
+* **Назначение:** полностью автономное портативное десктопное приложение (режим флешки / локальной папки) для ведения юридических задач, процессуальных сроков, чек-листов этапов, вложенных документов, журнала хода работы, выгрузки отчётов (Excel CSV / печатный HTML), бэкапов и двустороннего переноса на внешний носитель в 1 клик.
+
+---
+
+## 2. Строгий технический стек и запреты
+
+* **Язык:** Python 3.10+
+* **GUI:** `customtkinter` + стандартный `tkinter.ttk.Treeview` (стилизованный через `ttk.Style` с темой `clam` под цвета Dark/Light).
+* **БД:** встроенный `sqlite3` (`PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, `ON DELETE CASCADE`, пользовательская SQL-функция `PY_LOWER` на базе `str.casefold()` для регистронезависимого поиска по кириллице).
+* **Сборка:** `PyInstaller` (`--onefile --windowed --collect-all customtkinter --icon="app_icon.ico" --add-data "app_icon.ico;."`).
+* **СТРОГО ЗАПРЕЩЕНО:** добавлять `tkcalendar`, `babel` или тяжёлые внешние зависимости, ломающие сборку `PyInstaller`. Использовать только `customtkinter` и стандартную библиотеку Python (`sqlite3`, `os`, `sys`, `shutil`, `json`, `datetime`, `calendar`, `csv`, `html`, `zipfile`, `tempfile`, `subprocess`, `ctypes`, `tkinter`).
+
+---
+
+## 3. Обязательные правила версионности, релизов и выдачи кода
+
+1. **Схема версионности:** `1.X` — при каждом новом релизе увеличивается **второй номер версии** (`1.10` → `1.11` → `1.12` и т. д.), пока пользователь не даст особое распоряжение изменить мажорную версию.
+2. **Синхронное обновление версии и документации:** при выпуске новой версии необходимо обновлять:
+   * `APP_VERSION` в `database.py` (единый источник истины для `main.py` и HTML-отчёта);
+   * `set "APP_VERSION=..."` в `build_exe.bat`;
+   * `LegalPlanner_Guide.html` (шапка, блок «История изменений», при необходимости описание функций и развёртывания, футер с копирайтом);
+   * `CHANGELOG.md` и `README.md` (для GitHub).
+3. **Копирайт:** везде сохранять точную строку `Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru` (статус-бар, HTML-отчёт, `LegalPlanner_Guide.html`, `README.md`, `CHANGELOG.md`).
+4. **Обратная совместимость БД:** любые изменения схемы SQLite обязаны мягко применяться к уже существующей пользовательской базе `legal_planner.db` (`CREATE TABLE IF NOT EXISTS` / безопасные миграции) без потери задач, этапов, журнала и вложений.
+5. **Полнота кода:** никогда не сокращать код комментариями вроде `# остальной код без изменений`, `...`, `pass`, `TODO`. Пользователь собирает программу на Windows без IDE через `build_exe.bat`, поэтому отдавать готовые цельные файлы (`database.py`, `main.py`, `build_exe.bat`, `LegalPlanner_Guide.html`).
+
+---
+
+## 4. Критические архитектурные инварианты (не сломать при доработках!)
+
+За версии `v1.0 – v1.11` был решён ряд специфичных проблем Windows / Tkinter / CustomTkinter. При внесении изменений обязательно сохранять эти механизмы:
+
+1. **Полная портативность:**
+   * `get_base_dir()` возвращает папку рядом с `sys.executable` (при `sys.frozen`) или с `.py`.
+   * `get_resource_path()` ищет встроенные ресурсы сначала в `sys._MEIPASS`, затем в `get_base_dir()`.
+   * В таблице `attachments` хранятся **только относительные пути** (`attachments/task_<id>/<filename>`), абсолютный путь собирается динамически через `resolve_attachment_path()`.
+   * Файл `planner_config.json` лежит рядом с `.exe`; для пути БД по умолчанию `db_path` хранится как `""` (чтобы папка оставалась портативной при смене буквы флешки).
+2. **Горячие клавиши на русской раскладке Windows:**
+   * Глобальный биндинг `<Control-KeyPress>` проверяет физический Windows `event.keycode` (`65` → Select All, `67` → `<<Copy>>`, `86` → `<<Paste>>`, `88` → `<<Cut>>`) без дублирования на английской раскладке и с игнорированием `AltGr` (`event.state & 0x20000`).
+   * Все `CTkEntry` и `CTkTextbox` (включая модальные окна) привязаны к контекстному меню ПКМ (`_bind_context_menu`).
+3. **Баг светлой темы в `CustomTkinter`:**
+   * `CTkLabel` внутри `CTkScrollableFrame` при переключении `Dark → Light` сохраняет тёмный фон, если не перекрашивать явно.
+   * Поэтому используются `SCROLL_BG`, реестры `_card_labels`, `_card_row_frames`, `_card_bg_widgets` и явное обновление `_parent_canvas.configure(bg=scroll_bg)` в `_apply_theme_styles()`.
+4. **Надёжное сохранение темы оформления:**
+   * Тема хранится в таблице `settings` (`key = 'appearance_mode'`), сбрасывается на диск через `PRAGMA wal_checkpoint(TRUNCATE)`.
+   * Читается и применяется **до** `super().__init__()`, повторно синхронизируется через `_ensure_theme_synced()` (`after(80, ...)`) и сохраняется в обработчике `WM_DELETE_WINDOW` (`_on_close`).
+5. **Фирменная иконка (`app_icon.ico`):**
+   * Многоразмерный ICO (16–256px, золотые Весы правосудия на тёмно-синем щите).
+   * Устанавливается `SetCurrentProcessExplicitAppUserModelID` (Windows taskbar) и `apply_window_icon()` с повторным вызовом через 250 мс и 550 мс, чтобы перекрыть отложенный сброс иконки в `CustomTkinter`.
+6. **Синтаксис `build_exe.bat`:**
+   * **НЕ использовать круглые скобки `(` `)` внутри блоков `IF`** (использовать плоские метки `GOTO`), иначе `cmd.exe` мгновенно закрывается с ошибкой при наличии скобок в тексте `echo`.
+   * Перед сборкой очищаются `build/`, `__pycache__/`, `LegalPlanner.spec`, `dist/LegalPlanner.exe`, используется `--clean`. После сборки `LegalPlanner_Guide.html` копируется в `dist/`.
+7. **Нумерация задач и сортировка по умолчанию:**
+   * При запуске (и после смены/восстановления БД) таблица всегда отсортирована по `ID` по возрастанию (`self.sort_column = "id"`, `self.sort_reverse = False`, SQL `ORDER BY t.id ASC`).
+   * Новые задачи получают минимальный свободный ID (`get_next_free_task_id()`).
+   * Смена ID (`change_task_id`, включая обмен местами) и массовая перенумерация (`renumber_tasks_sequentially`) атомарно обновляют `tasks`, `subtasks`, `logs`, `attachments.rel_path` и переименовывают папки `attachments/task_<id>/`.
+8. **Многострочные этапы:**
+   * Каждая строка этапа — отдельный `CTkCheckBox` + многострочный `CTkLabel` с динамическим `wraplength` по `<Configure>` канваса + кнопка `Ред.` / клик по тексту для открытия `SubtaskDetailDialog`.
+9. **Безопасные бэкапы, восстановление и 1-клик перенос:**
+   * Все копирования БД выполняются через `sqlite3.Connection.backup()`.
+   * Восстановление из `.zip` проверяет пути на Zip Slip (`_is_safe_zip_member`) и валидирует SQLite.
+   * Перед заменой БД/вложений (при восстановлении или синхронизации) автоматически создаётся страховочный бэкап `backups/pre_restore_safety_*.zip` или `backups/pre_sync_safety_*.zip`, а замена `attachments/` поддерживает откат при блокировке файлов Windows.
+
+---
+
+## 5. Структура файлов проекта (v1.11)
+
+| Файл | Назначение |
+| --- | --- |
+| `database.py` | Константы (`APP_VERSION`, `CATEGORIES`, `PRIORITIES`, `STATUSES`), утилиты портативности/дат/конфига/дисков и класс `DatabaseManager`. |
+| `main.py` | GUI-приложение `LegalPlannerApp` + диалоги `DatePickerDialog`, `SubtaskDetailDialog`, `DatabaseSettingsDialog`, `PortableSyncDialog`, виджет `DashboardCard`. |
+| `app_icon.ico` | Многоразмерная юридическая иконка «Весы правосудия». |
+| `build_exe.bat` | Автоматический сборщик `dist/LegalPlanner.exe` + копирование `dist/LegalPlanner_Guide.html`. |
+| `LegalPlanner_Guide.html` | Автономное руководство пользователя, инструкция по развёртыванию (ПК / флешка / HDD) и полная история версий `v1.0 – v1.11`. |
+| `README.md` | Главная страница репозитория GitHub. |
+| `CHANGELOG.md` | История версий в формате Markdown. |
+| `requirements.txt` | `customtkinter>=5.2.0`, `pyinstaller>=6.0.0`. |
+| `.gitignore` | Исключает `*.db*`, `attachments/`, `backups/`, `planner_config.json`, `.venv/`, `build/`, `dist/`, `*.exe`, `*.spec`. |
+
+---
+
+## 6. Схема базы данных SQLite (`legal_planner.db`)
+
+* `tasks`: `id` (PK AUTOINCREMENT), `title`, `description`, `category`, `priority`, `status`, `entity_ref`, `created_at` (`ДД.ММ.ГГГГ ЧЧ:ММ`), `deadline` (ISO `YYYY-MM-DD`), `updated_at`.
+* `subtasks`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `title`, `is_done` (0/1), `position`.
+* `attachments`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `filename`, `rel_path`, `added_at`.
+* `logs`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `note`, `created_at`.
+* `settings`: `key` (PK), `value` (хранит `appearance_mode`: `"Dark"` / `"Light"`).
+
+---
+
+## 7. Ключевые классы и методы
+
+### `database.py`
+* Функции: `get_base_dir`, `get_resource_path`, `parse_date_to_iso`, `format_iso_to_ru`, `calculate_days_left`, `load_configured_db_path`, `save_configured_db_path`, `load_sync_target_dir`, `save_sync_target_dir`, `list_available_drives`, `find_db_file_in_folder`, `inspect_planner_folder`, `validate_sqlite_file`.
+* `DatabaseManager`:
+  * Настройки: `get_setting`, `set_setting`, `checkpoint`.
+  * Задачи и ID: `get_next_free_task_id`, `has_id_gaps`, `create_task`, `update_task`, `delete_task`, `change_task_id`, `renumber_tasks_sequentially`, `get_task_by_id`, `get_tasks`, `get_dashboard_stats`.
+  * Этапы: `get_subtasks`, `add_subtask`, `update_subtask`, `toggle_subtask`, `delete_subtask`, `get_subtasks_progress`.
+  * Вложения: `get_task_attachments_dir`, `resolve_attachment_path`, `get_attachments`, `add_attachment`, `delete_attachment`.
+  * Журнал: `get_logs`, `add_log`, `delete_log`.
+  * Отчёты, бэкапы и синхронизация: `export_to_csv`, `export_to_html`, `create_backup`, `migrate_database_to`, `inspect_backup`, `restore_from_backup`, `export_portable_to_folder`, `import_data_from_folder`.
+
+### `main.py`
+* `DatePickerDialog` — встроенный календарь на базе stdlib `calendar`.
+* `SubtaskDetailDialog` — просмотр, копирование и редактирование полного текста этапа.
+* `DatabaseSettingsDialog` — подключение/перенос/создание/сброс БД + восстановление из `.zip`.
+* `PortableSyncDialog` — 1-клик двусторонний перенос программы и данных между ПК и внешним носителем с автопоиском дисков и сравнением актуальности.
+* `DashboardCard` — кликабельная карточка-фильтр дашборда.
+* `LegalPlannerApp` — главное окно Master-Detail (левая таблица 60%, правая карточка на 4 вкладках 40%).
+
+---
+
+## 8. Краткая история версий (`v1.0 – v1.11`)
+
+* **v1.0:** базовый релиз (SQLite, Master-Detail UI, дашборд, календарь, RU-хоткеи, CSV/HTML, `.zip`-бэкапы, `build_exe.bat`).
+* **v1.1:** исправление тёмного фона подписей в светлой теме `CustomTkinter`.
+* **v1.2:** сохранение выбранной темы в таблице `settings`.
+* **v1.3:** WAL-чекпоинт темы, исправление скобок в `build_exe.bat`, чистка кеша PyInstaller, копирайт в статус-баре.
+* **v1.4:** перенос длинного текста этапов, окно редактирования этапа, отображение версии.
+* **v1.5:** окно «База данных» — смена и перенос пути к рабочей БД, `planner_config.json`.
+* **v1.6:** редактирование `ID`, обмен номерами, автонумерация без пробелов, кнопка «Нумерация 1..N», версионность `1.X`.
+* **v1.7:** восстановление БД и `attachments/` из `.zip`-бэкапа с проверкой и страховочным бэкапом.
+* **v1.8:** автосортировка реестра по `ID` по возрастанию при запуске + руководство `LegalPlanner_Guide.html` + клик по справке.
+* **v1.9:** фирменная иконка `app_icon.ico` (Весы правосудия) для `.exe`, окна и панели задач Windows.
+* **v1.10:** кнопка «Перенос / Носитель» — двусторонний перенос программы и актуальных данных (ПК ⇄ флешка/HDD) в 1 клик.
+* **v1.11:** карточка-счётчик «Выполнено» на дашборде и в HTML-отчёте, авторасширяемое многострочное поле ввода промежуточных этапов (`txt_new_subtask`) и скрипт публикации на GitHub (`publish_github.bat`).
