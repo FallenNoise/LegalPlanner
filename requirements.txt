@@ -3,3 +3,4 @@ customtkinter>=5.2.0
 
 # Зависимость для сборки автономного .exe под Windows (опционально)
 pyinstaller>=6.0.0
+pillow>=10.0.0

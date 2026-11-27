@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.2"
+set "APP_VERSION=2.3"
 
 echo ========================================================
 echo   Сборка LegalPlanner v%APP_VERSION% - Юридический планер
@@ -64,9 +64,9 @@ if exist ".venv\Scripts\python.exe" goto :venv_ok
 if errorlevel 1 goto :err_venv
 
 :venv_ok
-echo [3/5] Обновление pip и установка customtkinter + pyinstaller...
+echo [3/5] Обновление pip и установка customtkinter + pillow + pyinstaller...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\pip.exe" install customtkinter pyinstaller
+".venv\Scripts\pip.exe" install customtkinter pillow pyinstaller
 if errorlevel 1 goto :err_pip
 
 echo [4/5] Чистая сборка LegalPlanner v%APP_VERSION% с фирменной иконкой...
