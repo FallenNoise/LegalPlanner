@@ -3,10 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.3"
+set "APP_VERSION=2.4"
 set "TAG_NAME=v%APP_VERSION%"
 set "DEFAULT_REPO=https://github.com/FallenNoise/LegalPlanner.git"
-set "DEFAULT_MSG=feat: release v%APP_VERSION% - crisp HD emblem and colorful accented toolbar buttons"
+set "DEFAULT_MSG=fix: release v%APP_VERSION% - light theme contrast, bordered dropdowns, readable tabs and crisp controls"
 
 echo ========================================================
 echo   Публикация LegalPlanner %TAG_NAME% на GitHub

@@ -81,13 +81,13 @@ RUSSIAN_WEEKDAYS: tuple[str, ...] = ("Пн", "Вт", "Ср", "Чт", "Пт", "С
 
 # Явные кортежи цветов (Светлая, Темная) для панелей, вкладок и прокручиваемых областей
 # (устраняют баг CustomTkinter с зависанием темного фона у CTkLabel при смене темы).
-APP_BG: tuple[str, str] = ("#edf1f7", "#0d1117")
+APP_BG: tuple[str, str] = ("#e8eef6", "#0d1117")
 SURFACE_BG: tuple[str, str] = ("#ffffff", "#161b22")
-SURFACE_BORDER: tuple[str, str] = ("#d7e0ec", "#263042")
-SCROLL_BG: tuple[str, str] = ("#f4f7fb", "#121720")
+SURFACE_BORDER: tuple[str, str] = ("#c4d1e2", "#263042")
+SCROLL_BG: tuple[str, str] = ("#eef2f7", "#121720")
 INPUT_BG: tuple[str, str] = ("#ffffff", "#0f141d")
-INPUT_BORDER: tuple[str, str] = ("#cbd5e1", "#2f3b52")
-DIVIDER_BG: tuple[str, str] = ("#e2e8f0", "#212a3a")
+INPUT_BORDER: tuple[str, str] = ("#94a3b8", "#2f3b52")
+DIVIDER_BG: tuple[str, str] = ("#cbd5e1", "#212a3a")
 LABEL_TEXT_COLOR: tuple[str, str] = ("#0f172a", "#e6edf3")
 
 THEME_PALETTES: dict[str, dict[str, str]] = {
@@ -136,56 +136,64 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "opt_btn": "#263247",
         "opt_btn_hover": "#334155",
         "opt_text": "#e6edf3",
+        "opt_border": "#334155",
+        "opt_dropdown_fg": "#1b2230",
+        "opt_dropdown_hover": "#2563eb",
+        "opt_dropdown_text": "#f8fafc",
         "menu_bg": "#1b2230",
         "menu_fg": "#e6edf3",
         "menu_active_bg": "#2563eb",
         "menu_active_fg": "#ffffff",
     },
     "Light": {
-        "app_bg": "#edf1f7",
+        "app_bg": "#e8eef6",
         "surface_bg": "#ffffff",
-        "surface_border": "#d7e0ec",
-        "divider_bg": "#e2e8f0",
-        "status_bg": "#e6ecf5",
+        "surface_border": "#c4d1e2",
+        "divider_bg": "#cbd5e1",
+        "status_bg": "#e2eaf4",
         "input_bg": "#ffffff",
-        "input_border": "#cbd5e1",
+        "input_border": "#94a3b8",
         "tree_bg": "#ffffff",
         "tree_fg": "#0f172a",
         "tree_field_bg": "#ffffff",
         "tree_sel_bg": "#2563eb",
         "tree_sel_fg": "#ffffff",
-        "tree_head_bg": "#eef3f9",
-        "tree_head_fg": "#334155",
-        "tree_head_active": "#dde6f2",
+        "tree_head_bg": "#e8eff8",
+        "tree_head_fg": "#1e293b",
+        "tree_head_active": "#d6e2f2",
         "row_overdue_bg": "#fee2e2",
         "row_overdue_fg": "#991b1b",
         "row_burning_bg": "#fef3c7",
         "row_burning_fg": "#92400e",
         "row_done_bg": "#f8fafc",
         "row_done_fg": "#94a3b8",
-        "row_alt_bg": "#f8fafd",
+        "row_alt_bg": "#f5f8fc",
         "card_bg": "#ffffff",
-        "card_hover_bg": "#f8fafd",
-        "card_border": "#d7e0ec",
-        "card_hover_border": "#94a3b8",
+        "card_hover_bg": "#f5f8fc",
+        "card_border": "#c4d1e2",
+        "card_hover_border": "#64748b",
         "card_active_border": "#2563eb",
         "card_active_bg": "#eff6ff",
-        "muted_text": "#64748b",
-        "scroll_bg": "#f4f7fb",
+        "muted_text": "#475569",
+        "scroll_bg": "#eef2f7",
         "label_fg": "#0f172a",
         "log_bg": "#ffffff",
         "item_bg": "#ffffff",
-        "item_border": "#dce4ef",
-        "tab_seg_bg": "#e2e8f0",
+        "item_border": "#cbd5e1",
+        "tab_seg_bg": "#dce4f0",
         "tab_sel_bg": "#2563eb",
         "tab_sel_hover": "#1d4ed8",
-        "tab_unsel_bg": "#cbd5e1",
-        "tab_unsel_hover": "#94a3b8",
+        "tab_unsel_bg": "#475569",
+        "tab_unsel_hover": "#334155",
         "tab_text": "#ffffff",
-        "opt_fg": "#f1f5f9",
-        "opt_btn": "#dde5f0",
-        "opt_btn_hover": "#cbd5e1",
+        "opt_fg": "#ffffff",
+        "opt_btn": "#dbe5f3",
+        "opt_btn_hover": "#bfdbfe",
         "opt_text": "#0f172a",
+        "opt_border": "#94a3b8",
+        "opt_dropdown_fg": "#ffffff",
+        "opt_dropdown_hover": "#dbeafe",
+        "opt_dropdown_text": "#0f172a",
         "menu_bg": "#ffffff",
         "menu_fg": "#0f172a",
         "menu_active_bg": "#2563eb",
@@ -461,6 +469,61 @@ def apply_rich_format_action(
     return True
 
 
+def create_bordered_option_menu(
+    parent: tk.Misc,
+    values: list[str],
+    variable: tk.StringVar,
+    theme_mode: str = "Dark",
+    command: Optional[Callable[[str], None]] = None,
+    width: Optional[int] = None,
+    height: int = 32,
+    bg_color: Any = "transparent",
+) -> tuple[ctk.CTkFrame, ctk.CTkOptionMenu]:
+    """
+    Создает выпадающий список CTkOptionMenu внутри четкой 1px рамки,
+    чтобы элемент гарантированно выделялся на светлом и темном фонах.
+    """
+    palette = THEME_PALETTES.get(theme_mode, THEME_PALETTES["Dark"])
+    wrapper_kw: dict[str, Any] = {
+        "corner_radius": 8,
+        "border_width": 1,
+        "fg_color": palette["opt_fg"],
+        "border_color": palette["opt_border"],
+        "bg_color": bg_color,
+        "height": height,
+    }
+    if width is not None:
+        wrapper_kw["width"] = width
+
+    wrapper = ctk.CTkFrame(parent, **wrapper_kw)
+    wrapper.grid_columnconfigure(0, weight=1)
+    wrapper.grid_rowconfigure(0, weight=1)
+    if width is not None:
+        wrapper.grid_propagate(False)
+
+    opt_kw: dict[str, Any] = {
+        "values": values,
+        "variable": variable,
+        "height": max(24, height - 2),
+        "corner_radius": 7,
+        "fg_color": palette["opt_fg"],
+        "button_color": palette["opt_btn"],
+        "button_hover_color": palette["opt_btn_hover"],
+        "text_color": palette["opt_text"],
+        "dropdown_fg_color": palette["opt_dropdown_fg"],
+        "dropdown_hover_color": palette["opt_dropdown_hover"],
+        "dropdown_text_color": palette["opt_dropdown_text"],
+    }
+    if command is not None:
+        opt_kw["command"] = command
+    if width is not None:
+        opt_kw["width"] = max(60, width - 2)
+
+    opt = ctk.CTkOptionMenu(wrapper, **opt_kw)
+    opt.grid(row=0, column=0, sticky="nsew", padx=1, pady=1)
+    return wrapper, opt
+
+
 class RichTextToolbar(ctk.CTkFrame):
     """Панель инструментов форматирования текста (Ж, К, Ч, цветные маркеры, сброс)."""
 
@@ -490,9 +553,11 @@ class RichTextToolbar(ctk.CTkFrame):
             text="Ж",
             width=btn_w,
             height=btn_h,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
             font=ctk.CTkFont(size=font_sz, weight="bold"),
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#dbeafe", "#334155"),
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("bold"),
         )
@@ -504,9 +569,11 @@ class RichTextToolbar(ctk.CTkFrame):
             text="К",
             width=btn_w,
             height=btn_h,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
             font=ctk.CTkFont(size=font_sz, slant="italic"),
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#dbeafe", "#334155"),
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("italic"),
         )
@@ -518,9 +585,11 @@ class RichTextToolbar(ctk.CTkFrame):
             text="Ч",
             width=btn_w,
             height=btn_h,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
             font=ctk.CTkFont(size=font_sz, underline=True),
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#dbeafe", "#334155"),
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("underline"),
         )
@@ -555,10 +624,12 @@ class RichTextToolbar(ctk.CTkFrame):
             text="⊘",
             width=btn_w - 2,
             height=btn_h,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
             font=ctk.CTkFont(size=font_sz),
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
-            text_color=("#475569", "#cbd5e1"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#dbeafe", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
             command=lambda: self._apply("clear_highlight"),
         )
         btn_no_hl.pack(side="left", padx=(2, 4))
@@ -570,11 +641,11 @@ class RichTextToolbar(ctk.CTkFrame):
             width=52 if compact else 60,
             height=btn_h,
             font=ctk.CTkFont(size=11),
-            fg_color="transparent",
+            fg_color=("#ffffff", "#1c2432"),
             border_width=1,
             border_color=("#94a3b8", "#475569"),
-            hover_color=("#e2e8f0", "#334155"),
-            text_color=("#334155", "#cbd5e1"),
+            hover_color=("#dbeafe", "#334155"),
+            text_color=("#1e293b", "#cbd5e1"),
             command=lambda: self._apply("clear_all"),
         )
         btn_clear.pack(side="left")
@@ -1653,6 +1724,11 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
             text="Копировать папку вложений (attachments) при переносе текущей базы",
             variable=self.var_copy_attachments,
             font=ctk.CTkFont(size=12),
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
         ).grid(row=5, column=0, sticky="w", padx=14, pady=(0, 12))
 
         actions_grid = ctk.CTkFrame(container, fg_color="transparent")
@@ -2082,14 +2158,15 @@ class PortableSyncDialog(ctk.CTkToplevel):
         drive_row.grid_columnconfigure(0, weight=1)
 
         self.var_drive = tk.StringVar(value="— Выберите диск или укажите папку ниже —")
-        self.opt_drive = ctk.CTkOptionMenu(
+        drive_opt_wrap, self.opt_drive = create_bordered_option_menu(
             drive_row,
             values=["— Выберите диск или укажите папку ниже —"],
             variable=self.var_drive,
-            height=32,
+            theme_mode=self.parent_app.appearance_mode,
+            height=34,
             command=self._on_drive_selected,
         )
-        self.opt_drive.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        drive_opt_wrap.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._sync_controls.append(self.opt_drive)
 
         self.btn_refresh_drives = ctk.CTkButton(
@@ -2216,6 +2293,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text="Переносить всю программу (LegalPlanner.exe и руководство) вместе с данными",
             variable=self.var_include_program,
             font=ctk.CTkFont(size=12),
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
         )
         self.chk_include_program.pack(anchor="w", pady=(0, 5))
         self._sync_controls.append(self.chk_include_program)
@@ -2226,6 +2308,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text="Также скопировать старые архивы из папки backups/ (занимает больше времени)",
             variable=self.var_include_backups,
             font=ctk.CTkFont(size=12),
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
         )
         self.chk_include_backups.pack(anchor="w")
         self._sync_controls.append(self.chk_include_backups)
@@ -2865,6 +2952,7 @@ class LegalPlannerApp(ctk.CTk):
         self._surface_frames: list[ctk.CTkFrame] = []
         self._divider_frames: list[ctk.CTkFrame] = []
         self._tonal_option_menus: list[ctk.CTkOptionMenu] = []
+        self._option_menu_wrappers: list[ctk.CTkFrame] = []
         self._card_labels: list[ctk.CTkLabel] = []
         self._card_bg_widgets: list[Any] = []
         self._card_row_frames: list[ctk.CTkFrame] = []
@@ -3304,42 +3392,45 @@ class LegalPlannerApp(ctk.CTk):
         self.var_search.trace_add("write", self._on_search_changed)
 
         self.var_filter_cat = tk.StringVar(value="Все")
-        self.opt_filter_cat = ctk.CTkOptionMenu(
+        wrap_fcat, self.opt_filter_cat = create_bordered_option_menu(
             filter_bar,
             values=["Все", *CATEGORIES],
             variable=self.var_filter_cat,
+            theme_mode=self.appearance_mode,
             width=175,
             height=34,
-            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_cat.grid(row=0, column=1, padx=(0, 6), pady=(9, 7))
+        wrap_fcat.grid(row=0, column=1, padx=(0, 6), pady=(9, 7))
+        self._option_menu_wrappers.append(wrap_fcat)
         self._tonal_option_menus.append(self.opt_filter_cat)
 
         self.var_filter_status = tk.StringVar(value="Все")
-        self.opt_filter_status = ctk.CTkOptionMenu(
+        wrap_fstat, self.opt_filter_status = create_bordered_option_menu(
             filter_bar,
             values=["Все", *STATUSES],
             variable=self.var_filter_status,
+            theme_mode=self.appearance_mode,
             width=148,
             height=34,
-            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_status.grid(row=0, column=2, padx=(0, 6), pady=(9, 7))
+        wrap_fstat.grid(row=0, column=2, padx=(0, 6), pady=(9, 7))
+        self._option_menu_wrappers.append(wrap_fstat)
         self._tonal_option_menus.append(self.opt_filter_status)
 
         self.var_filter_prio = tk.StringVar(value="Все")
-        self.opt_filter_prio = ctk.CTkOptionMenu(
+        wrap_fprio, self.opt_filter_prio = create_bordered_option_menu(
             filter_bar,
             values=["Все", *PRIORITIES],
             variable=self.var_filter_prio,
+            theme_mode=self.appearance_mode,
             width=175,
             height=34,
-            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_prio.grid(row=0, column=3, padx=(0, 10), pady=(9, 7))
+        wrap_fprio.grid(row=0, column=3, padx=(0, 10), pady=(9, 7))
+        self._option_menu_wrappers.append(wrap_fprio)
         self._tonal_option_menus.append(self.opt_filter_prio)
 
         self.var_hide_done = tk.BooleanVar(value=False)
@@ -3347,7 +3438,10 @@ class LegalPlannerApp(ctk.CTk):
             filter_bar,
             text="Скрыть выполненные",
             variable=self.var_hide_done,
+            fg_color=("#cbd5e1", "#334155"),
             progress_color="#2563eb",
+            button_color=("#334155", "#cbd5e1"),
+            button_hover_color=("#1e293b", "#f8fafc"),
             command=self._refresh_task_list,
         )
         self.sw_hide_done.grid(row=0, column=4, padx=(0, 10), pady=(9, 7))
@@ -3359,10 +3453,10 @@ class LegalPlannerApp(ctk.CTk):
             height=34,
             corner_radius=8,
             border_width=1,
-            fg_color="transparent",
-            border_color=("#cbd5e1", "#334155"),
-            hover_color=("#e2e8f0", "#263247"),
-            text_color=("#334155", "#cbd5e1"),
+            fg_color=("#f8fafc", "#1c2432"),
+            border_color=("#94a3b8", "#334155"),
+            hover_color=("#dbeafe", "#263247"),
+            text_color=("#1e293b", "#cbd5e1"),
             command=self._reset_filters,
         ).grid(row=0, column=5, padx=(0, 10), pady=(9, 7))
 
@@ -3411,8 +3505,10 @@ class LegalPlannerApp(ctk.CTk):
             width=28,
             height=28,
             corner_radius=7,
-            fg_color=("#eef2f8", "#1c2432"),
-            hover_color=("#dce4f0", "#263247"),
+            border_width=1,
+            border_color=("#94a3b8", "#334155"),
+            fg_color=("#ffffff", "#1c2432"),
+            hover_color=("#dbeafe", "#263247"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._pick_created_from_date,
         ).grid(row=0, column=3, padx=(0, 2))
@@ -3457,8 +3553,10 @@ class LegalPlannerApp(ctk.CTk):
             width=28,
             height=28,
             corner_radius=7,
-            fg_color=("#eef2f8", "#1c2432"),
-            hover_color=("#dce4f0", "#263247"),
+            border_width=1,
+            border_color=("#94a3b8", "#334155"),
+            fg_color=("#ffffff", "#1c2432"),
+            hover_color=("#dbeafe", "#263247"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._pick_created_to_date,
         ).grid(row=0, column=7, padx=(0, 2))
@@ -3496,10 +3594,10 @@ class LegalPlannerApp(ctk.CTk):
                 corner_radius=7,
                 border_width=1,
                 font=ctk.CTkFont(size=11),
-                fg_color=("#f1f5f9", "#1c2432"),
-                hover_color=("#e2e8f0", "#263247"),
-                border_color=("#cbd5e1", "#2f3b52"),
-                text_color=("#1e293b", "#cbd5e1"),
+                fg_color=("#ffffff", "#1c2432"),
+                hover_color=("#dbeafe", "#263247"),
+                border_color=("#94a3b8", "#2f3b52"),
+                text_color=("#0f172a", "#cbd5e1"),
                 command=lambda d=q_days: self._apply_quick_created_range(d),
             ).pack(side="left", padx=(5, 0))
 
@@ -3556,10 +3654,10 @@ class LegalPlannerApp(ctk.CTk):
             corner_radius=7,
             border_width=1,
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=("#f1f5f9", "#1c2432"),
-            hover_color=("#e2e8f0", "#263247"),
-            border_color=("#cbd5e1", "#2f3b52"),
-            text_color=("#1e293b", "#cbd5e1"),
+            fg_color=("#ffffff", "#1c2432"),
+            hover_color=("#dbeafe", "#263247"),
+            border_color=("#94a3b8", "#2f3b52"),
+            text_color=("#0f172a", "#cbd5e1"),
             command=self._renumber_all_tasks,
         )
         self.btn_renumber_ids.grid(row=0, column=2, sticky="e")
@@ -3746,42 +3844,48 @@ class LegalPlannerApp(ctk.CTk):
         )
 
         self.var_category = tk.StringVar(value=CATEGORIES[0])
-        self.opt_category = ctk.CTkOptionMenu(
+        wrap_cat, self.opt_category = create_bordered_option_menu(
             self.form_scroll,
             values=list(CATEGORIES),
             variable=self.var_category,
-            corner_radius=8,
+            theme_mode=self.appearance_mode,
+            height=34,
             bg_color=SCROLL_BG,
         )
-        self.opt_category.grid(row=5, column=0, sticky="ew", padx=4, pady=(0, 8))
-        self._card_bg_widgets.append(self.opt_category)
+        wrap_cat.grid(row=5, column=0, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(wrap_cat)
+        self._option_menu_wrappers.append(wrap_cat)
         self._tonal_option_menus.append(self.opt_category)
 
         self.var_status = tk.StringVar(value=STATUSES[0])
-        self.opt_status = ctk.CTkOptionMenu(
+        wrap_stat, self.opt_status = create_bordered_option_menu(
             self.form_scroll,
             values=list(STATUSES),
             variable=self.var_status,
-            corner_radius=8,
+            theme_mode=self.appearance_mode,
+            height=34,
             bg_color=SCROLL_BG,
         )
-        self.opt_status.grid(row=5, column=1, sticky="ew", padx=4, pady=(0, 8))
-        self._card_bg_widgets.append(self.opt_status)
+        wrap_stat.grid(row=5, column=1, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(wrap_stat)
+        self._option_menu_wrappers.append(wrap_stat)
         self._tonal_option_menus.append(self.opt_status)
 
         self._make_card_label(self.form_scroll, "Приоритет").grid(
             row=6, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
         )
         self.var_priority = tk.StringVar(value=PRIORITIES[1])
-        self.opt_priority = ctk.CTkOptionMenu(
+        wrap_prio, self.opt_priority = create_bordered_option_menu(
             self.form_scroll,
             values=list(PRIORITIES),
             variable=self.var_priority,
-            corner_radius=8,
+            theme_mode=self.appearance_mode,
+            height=34,
             bg_color=SCROLL_BG,
         )
-        self.opt_priority.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
-        self._card_bg_widgets.append(self.opt_priority)
+        wrap_prio.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
+        self._card_bg_widgets.append(wrap_prio)
+        self._option_menu_wrappers.append(wrap_prio)
         self._tonal_option_menus.append(self.opt_priority)
 
         self._make_card_label(self.form_scroll, "Дедлайн (ДД.ММ.ГГГГ)").grid(
@@ -3820,9 +3924,13 @@ class LegalPlannerApp(ctk.CTk):
             deadline_row,
             text="✕",
             width=32,
+            height=32,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
             bg_color=SCROLL_BG,
-            fg_color=("#cbd5e1", "#3b4252"),
-            hover_color=("#94a3b8", "#4c566a"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#fee2e2", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._set_deadline_text(""),
         )
@@ -3841,10 +3949,13 @@ class LegalPlannerApp(ctk.CTk):
                 quick_dates,
                 text=label,
                 height=26,
+                corner_radius=7,
+                border_width=1,
+                border_color=("#94a3b8", "#334155"),
                 bg_color=SCROLL_BG,
                 font=ctk.CTkFont(size=11),
-                fg_color=("#e2e8f0", "#334155"),
-                hover_color=("#cbd5e1", "#475569"),
+                fg_color=("#ffffff", "#1e293b"),
+                hover_color=("#dbeafe", "#334155"),
                 text_color=("#0f172a", "#f8fafc"),
                 command=lambda d=delta: self._apply_quick_deadline(d),
             )
@@ -3865,10 +3976,13 @@ class LegalPlannerApp(ctk.CTk):
             text="Редактор ⤢",
             width=96,
             height=24,
-            font=ctk.CTkFont(size=11),
+            corner_radius=7,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             bg_color=SCROLL_BG,
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            fg_color=("#ffffff", "#263247"),
+            hover_color=("#dbeafe", "#334155"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._open_description_modal,
         )
@@ -3958,9 +4072,10 @@ class LegalPlannerApp(ctk.CTk):
             add_row,
             height=38,
             wrap="word",
-            corner_radius=6,
+            corner_radius=8,
             border_width=1,
-            border_color=("#94a3b8", "#475569"),
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
             font=ctk.CTkFont(size=12),
         )
         self.txt_new_subtask.grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -4218,6 +4333,13 @@ class LegalPlannerApp(ctk.CTk):
         if hasattr(self, "status_bar_frame") and self.status_bar_frame.winfo_exists():
             self.status_bar_frame.configure(fg_color=palette["status_bg"])
 
+        for wrap in self._option_menu_wrappers:
+            if wrap.winfo_exists():
+                wrap.configure(
+                    fg_color=palette["opt_fg"],
+                    border_color=palette["opt_border"],
+                )
+
         for opt in self._tonal_option_menus:
             if opt.winfo_exists():
                 opt.configure(
@@ -4225,6 +4347,9 @@ class LegalPlannerApp(ctk.CTk):
                     button_color=palette["opt_btn"],
                     button_hover_color=palette["opt_btn_hover"],
                     text_color=palette["opt_text"],
+                    dropdown_fg_color=palette["opt_dropdown_fg"],
+                    dropdown_hover_color=palette["opt_dropdown_hover"],
+                    dropdown_text_color=palette["opt_dropdown_text"],
                 )
 
         try:
@@ -5008,6 +5133,11 @@ class LegalPlannerApp(ctk.CTk):
                 width=24,
                 checkbox_width=20,
                 checkbox_height=20,
+                border_width=2,
+                border_color=("#64748b", "#64748b"),
+                fg_color=("#2563eb", "#2563eb"),
+                hover_color=("#1d4ed8", "#3b82f6"),
+                checkmark_color="#ffffff",
                 variable=var,
                 bg_color=palette["item_bg"],
                 command=lambda sid=sub["id"], v=var: self._toggle_subtask(sid, v.get()),
@@ -5036,11 +5166,13 @@ class LegalPlannerApp(ctk.CTk):
             btn_view = ctk.CTkButton(
                 actions_box,
                 text="Ред.",
-                width=42,
+                width=44,
                 height=24,
+                border_width=1,
+                border_color=("#94a3b8", "#475569"),
                 font=ctk.CTkFont(size=11),
-                fg_color=("#e2e8f0", "#334155"),
-                hover_color=("#cbd5e1", "#475569"),
+                fg_color=("#f8fafc", "#263247"),
+                hover_color=("#dbeafe", "#334155"),
                 text_color=("#0f172a", "#f8fafc"),
                 bg_color=palette["item_bg"],
                 command=lambda s=dict(sub): self._open_subtask_detail(s),
@@ -5440,11 +5572,13 @@ class LegalPlannerApp(ctk.CTk):
             ctk.CTkButton(
                 log_btns,
                 text="Ред.",
-                width=40,
+                width=42,
                 height=20,
+                border_width=1,
+                border_color=("#94a3b8", "#475569"),
                 font=ctk.CTkFont(size=10),
-                fg_color=("#e2e8f0", "#334155"),
-                hover_color=("#cbd5e1", "#475569"),
+                fg_color=("#f8fafc", "#263247"),
+                hover_color=("#dbeafe", "#334155"),
                 text_color=("#0f172a", "#f8fafc"),
                 bg_color=palette["log_bg"],
                 command=lambda ent=dict(entry): self._open_log_detail(ent),

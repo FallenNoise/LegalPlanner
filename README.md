@@ -1,6 +1,6 @@
 # Юридический планер (LegalPlanner) — Задачник юрисконсульта
 
-![Version](https://img.shields.io/badge/version-2.3-blue)
+![Version](https://img.shields.io/badge/version-2.4-blue)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
 ![Database](https://img.shields.io/badge/Database-SQLite3-003B57?logo=sqlite&logoColor=white)
@@ -91,6 +91,7 @@ pyinstaller --noconfirm --clean --onefile --windowed --name "LegalPlanner" --ico
 
 Полный список изменений приведён в [`CHANGELOG.md`](CHANGELOG.md) и в [`LegalPlanner_Guide.html`](LegalPlanner_Guide.html).
 
+* **v2.4** — Исправление огрехов светлой темы: чёткие выпадающие списки в рамке (Категория, Статус, Приоритет, фильтры), контрастные вкладки, чекбоксы и вспомогательные кнопки.
 * **v2.3** — Чёткая HD-эмблема «Весы правосудия» в шапке и обновлённая иконка `.ico`, выразительные разноцветные акцентные кнопки на верхней панели действий.
 * **v2.2** — Переработанный современный дизайн (Executive Legal Dark/Light), запуск сразу на весь экран в оконном режиме и мгновенное открытие печатной HTML-формы в браузере без промежуточного сохранения.
 * **v2.1** — Фоновый прогресс-бар переноса на внешний носитель и обратно, колонка «Создана» в реестре и независимая выборка задач по датам создания («с» / «по» / диапазон).
