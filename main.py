@@ -10,6 +10,7 @@ import calendar
 import os
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from datetime import date, datetime, timedelta
 from tkinter import filedialog, font as tkfont, messagebox, ttk
@@ -36,6 +37,7 @@ from database import (
     list_available_drives,
     load_configured_db_path,
     load_sync_target_dir,
+    parse_date_to_iso,
     parse_rich_text,
     save_configured_db_path,
     save_sync_target_dir,
@@ -1643,7 +1645,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
 
 class PortableSyncDialog(ctk.CTkToplevel):
     """
-    Окно переноса всей программы и актуальных данных в 1 клик:
+    Окно переноса всей программы и актуальных данных в 1 клик с прогресс-баром
+    и фоновым выполнением (без зависания интерфейса Windows):
       - С компьютера на внешний носитель (флешка / внешний HDD/SSD) или другой ПК;
       - Обратно с внешнего носителя на рабочий или иной стационарный компьютер.
     """
@@ -1652,23 +1655,36 @@ class PortableSyncDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.parent_app = parent
         self._drives_map: dict[str, str] = {}
+        self._sync_in_progress: bool = False
+        self._sync_controls: list[Any] = []
 
         self.title("Перенос на внешний носитель / Синхронизация")
-        self.geometry("700x615")
-        self.minsize(640, 580)
+        self.geometry("720x675")
+        self.minsize(660, 640)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
 
+        self.protocol("WM_DELETE_WINDOW", self._on_close_request)
         self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Escape>", lambda _e: self._on_close_request())
 
         self._build_ui()
         self._load_drives_and_initial_target()
         self._refresh_comparison()
         self._center_near_parent(parent)
         self.after(25, self.focus_force)
+
+    def _on_close_request(self) -> None:
+        if self._sync_in_progress:
+            messagebox.showinfo(
+                "Идет перенос данных",
+                "Дождитесь завершения копирования, чтобы не повредить базу данных и файлы на носителе.",
+                parent=self,
+            )
+            return
+        self.destroy()
 
     def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         if event.state & 0x20000:
@@ -1696,8 +1712,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        width = 700
-        height = 615
+        width = 720
+        height = 675
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -1733,7 +1749,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text_color=("#475569", "#94a3b8"),
             anchor="w",
             justify="left",
-            wraplength=645,
+            wraplength=665,
         ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
 
         # Выбор подключенного диска (быстрый выбор внешнего носителя)
@@ -1757,8 +1773,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
             command=self._on_drive_selected,
         )
         self.opt_drive.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._sync_controls.append(self.opt_drive)
 
-        ctk.CTkButton(
+        self.btn_refresh_drives = ctk.CTkButton(
             drive_row,
             text="Обновить диски",
             width=126,
@@ -1766,7 +1783,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
             command=self._refresh_drives_only,
-        ).grid(row=0, column=1)
+        )
+        self.btn_refresh_drives.grid(row=0, column=1)
+        self._sync_controls.append(self.btn_refresh_drives)
 
         # Поле целевой / партнерской папки
         ctk.CTkLabel(
@@ -1789,8 +1808,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.parent_app._bind_context_menu(self.entry_target)
         self.entry_target.bind("<FocusOut>", lambda _e: self._refresh_comparison())
         self.entry_target.bind("<Return>", lambda _e: self._refresh_comparison())
+        self._sync_controls.append(self.entry_target)
 
-        ctk.CTkButton(
+        self.btn_browse_target = ctk.CTkButton(
             target_row,
             text="Выбрать папку...",
             width=126,
@@ -1798,9 +1818,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
             command=self._browse_target_dir,
-        ).grid(row=0, column=1, padx=(0, 5))
+        )
+        self.btn_browse_target.grid(row=0, column=1, padx=(0, 5))
+        self._sync_controls.append(self.btn_browse_target)
 
-        ctk.CTkButton(
+        self.btn_compare_target = ctk.CTkButton(
             target_row,
             text="Сверить",
             width=82,
@@ -1809,7 +1831,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
             hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._refresh_comparison,
-        ).grid(row=0, column=2)
+        )
+        self.btn_compare_target.grid(row=0, column=2)
+        self._sync_controls.append(self.btn_compare_target)
 
         # Панель сравнения двух сторон (Текущая программа vs Выбранная папка)
         compare_frame = ctk.CTkFrame(container, corner_radius=8, border_width=1)
@@ -1832,7 +1856,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=12),
             anchor="w",
             justify="left",
-            wraplength=295,
+            wraplength=305,
         )
         self.lbl_local_info.pack(fill="x", pady=(4, 0))
 
@@ -1851,7 +1875,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=12),
             anchor="w",
             justify="left",
-            wraplength=295,
+            wraplength=305,
         )
         self.lbl_remote_info.pack(fill="x", pady=(4, 0))
 
@@ -1861,29 +1885,33 @@ class PortableSyncDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
             justify="left",
-            wraplength=620,
+            wraplength=640,
         )
         self.lbl_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
 
         # Параметры переноса
         opts_frame = ctk.CTkFrame(container, fg_color="transparent")
-        opts_frame.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 10))
+        opts_frame.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 8))
 
         self.var_include_program = tk.BooleanVar(value=True)
-        ctk.CTkCheckBox(
+        self.chk_include_program = ctk.CTkCheckBox(
             opts_frame,
             text="Переносить всю программу (LegalPlanner.exe и руководство) вместе с данными",
             variable=self.var_include_program,
             font=ctk.CTkFont(size=12),
-        ).pack(anchor="w", pady=(0, 5))
+        )
+        self.chk_include_program.pack(anchor="w", pady=(0, 5))
+        self._sync_controls.append(self.chk_include_program)
 
         self.var_include_backups = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
+        self.chk_include_backups = ctk.CTkCheckBox(
             opts_frame,
             text="Также скопировать старые архивы из папки backups/ (занимает больше времени)",
             variable=self.var_include_backups,
             font=ctk.CTkFont(size=12),
-        ).pack(anchor="w")
+        )
+        self.chk_include_backups.pack(anchor="w")
+        self._sync_controls.append(self.chk_include_backups)
 
         # Главные кнопки действий в один клик (ТУДА и ОТТУДА)
         actions_frame = ctk.CTkFrame(container, fg_color="transparent")
@@ -1893,19 +1921,20 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_push = ctk.CTkButton(
             actions_frame,
-            text="Отправить программу и данные ТУДА  →",
-            height=44,
+            text="Отправить программу и данные  →",
+            height=42,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#16a34a", "#15803d"),
             hover_color=("#15803d", "#166534"),
             command=self._push_to_target,
         )
         self.btn_push.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._sync_controls.append(self.btn_push)
 
         self.btn_pull = ctk.CTkButton(
             actions_frame,
-            text="←  Забрать актуальные данные ОТТУДА сюда",
-            height=44,
+            text="←  Забрать данные ОТТУДА сюда",
+            height=42,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
@@ -1913,9 +1942,41 @@ class PortableSyncDialog(ctk.CTkToplevel):
         )
         self.btn_pull.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
+        # Прогресс-бар выполнения переноса
+        progress_frame = ctk.CTkFrame(container, corner_radius=8, border_width=1)
+        progress_frame.grid(row=9, column=0, sticky="ew", padx=14, pady=(0, 8))
+        progress_frame.grid_columnconfigure(0, weight=1)
+
+        prog_top = ctk.CTkFrame(progress_frame, fg_color="transparent")
+        prog_top.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 3))
+        prog_top.grid_columnconfigure(0, weight=1)
+
+        self.lbl_sync_progress = ctk.CTkLabel(
+            prog_top,
+            text="Готово к переносу",
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#cbd5e1"),
+            anchor="w",
+        )
+        self.lbl_sync_progress.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.lbl_sync_percent = ctk.CTkLabel(
+            prog_top,
+            text="0%",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#2563eb", "#60a5fa"),
+            anchor="e",
+            width=44,
+        )
+        self.lbl_sync_percent.grid(row=0, column=1, sticky="e")
+
+        self.progress_sync = ctk.CTkProgressBar(progress_frame, height=13)
+        self.progress_sync.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 9))
+        self.progress_sync.set(0.0)
+
         # Нижняя строка: гарантия безопасности + кнопка Закрыть
         footer_row = ctk.CTkFrame(container, fg_color="transparent")
-        footer_row.grid(row=9, column=0, sticky="ew", padx=14, pady=(4, 12))
+        footer_row.grid(row=10, column=0, sticky="ew", padx=14, pady=(2, 12))
         footer_row.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -1926,7 +1987,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
-        ctk.CTkButton(
+        self.btn_close_sync = ctk.CTkButton(
             footer_row,
             text="Закрыть",
             width=110,
@@ -1936,10 +1997,41 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text_color=("#334155", "#cbd5e1"),
             border_color=("#94a3b8", "#475569"),
             hover_color=("#e2e8f0", "#334155"),
-            command=self.destroy,
-        ).grid(row=0, column=1, sticky="e")
+            command=self._on_close_request,
+        )
+        self.btn_close_sync.grid(row=0, column=1, sticky="e")
+        self._sync_controls.append(self.btn_close_sync)
+
+    def _set_sync_busy(self, busy: bool) -> None:
+        self._sync_in_progress = busy
+        state = "disabled" if busy else "normal"
+        for ctrl in self._sync_controls:
+            try:
+                ctrl.configure(state=state)
+            except Exception:
+                pass
+        if busy:
+            self.btn_pull.configure(state="disabled")
+
+    def _update_progress_ui(self, ratio: float, message: str) -> None:
+        if not self.winfo_exists():
+            return
+        clamped = max(0.0, min(1.0, float(ratio)))
+        pct = int(round(clamped * 100))
+        short_msg = message if len(message) <= 78 else (message[:75] + "...")
+        self.progress_sync.set(clamped)
+        self.lbl_sync_progress.configure(text=short_msg)
+        self.lbl_sync_percent.configure(text=f"{pct}%")
+
+    def _threadsafe_progress(self, ratio: float, message: str) -> None:
+        try:
+            self.after(0, self._update_progress_ui, ratio, message)
+        except Exception:
+            pass
 
     def _refresh_drives_only(self) -> None:
+        if self._sync_in_progress:
+            return
         drives = list_available_drives()
         self._drives_map.clear()
         values = ["— Выберите диск или укажите папку ниже —"]
@@ -1968,6 +2060,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
                 break
 
     def _on_drive_selected(self, choice: str) -> None:
+        if self._sync_in_progress:
+            return
         suggested = self._drives_map.get(choice)
         if not suggested:
             return
@@ -1976,6 +2070,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._refresh_comparison()
 
     def _browse_target_dir(self) -> None:
+        if self._sync_in_progress:
+            return
         current = self.entry_target.get().strip()
         initial = current if (current and os.path.isdir(current)) else os.path.dirname(self.parent_app.db.base_dir)
         selected = filedialog.askdirectory(
@@ -2039,7 +2135,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
                 text=f"Папка: {remote_info['folder']}\n{state_note}"
             )
             self.lbl_verdict.configure(
-                text="Рекомендация: нажмите «Отправить программу и данные ТУДА →», чтобы развернуть рабочую копию.",
+                text="Рекомендация: нажмите «Отправить программу и данные →», чтобы развернуть рабочую копию.",
                 text_color=("#15803d", "#4ade80"),
             )
             self.btn_pull.configure(state="disabled")
@@ -2053,12 +2149,13 @@ class PortableSyncDialog(ctk.CTkToplevel):
                 f"Обновлено: {remote_info['last_updated_str']}"
             )
         )
-        self.btn_pull.configure(state="normal")
+        if not self._sync_in_progress:
+            self.btn_pull.configure(state="normal")
 
         diff_sec = local_info["last_updated_ts"] - remote_info["last_updated_ts"]
         if diff_sec > 2.0:
             self.lbl_verdict.configure(
-                text="Актуальнее: ЗДЕСЬ (текущая программа) — рекомендуется отправить программу и данные ТУДА →",
+                text="Актуальнее: ЗДЕСЬ (текущая программа) — рекомендуется отправить программу и данные →",
                 text_color=("#15803d", "#4ade80"),
             )
         elif diff_sec < -2.0:
@@ -2075,6 +2172,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
         return local_info, remote_info
 
     def _push_to_target(self) -> None:
+        if self._sync_in_progress:
+            return
         target_dir = self.entry_target.get().strip()
         if not target_dir:
             messagebox.showwarning(
@@ -2093,7 +2192,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
                 f"База данных в папке назначения выглядит БОЛЕЕ СВЕЖЕЙ, чем текущая!\n\n"
                 f"Здесь (откуда отправляете): задач — {local_info['tasks_count']}, обновлено {local_info['last_updated_str']}\n"
                 f"Там (куда отправляете): задач — {remote_info['tasks_count']}, обновлено {remote_info['last_updated_str']}\n\n"
-                "Возможно, вы хотели нажать «← Забрать актуальные данные ОТТУДА сюда»?\n"
+                "Возможно, вы хотели нажать «← Забрать данные ОТТУДА сюда»?\n"
                 "Всё равно перезаписать данные в папке назначения текущими?",
                 icon="warning",
                 parent=self,
@@ -2111,50 +2210,79 @@ class PortableSyncDialog(ctk.CTkToplevel):
             if not confirmed:
                 return
 
-        try:
-            res = self.parent_app.db.export_portable_to_folder(
-                target_dir=target_dir,
-                include_program=bool(self.var_include_program.get()),
-                include_backups=bool(self.var_include_backups.get()),
-                create_safety_backup=True,
-            )
-            save_sync_target_dir(res["target_dir"])
-            self._refresh_comparison()
-            self.parent_app._set_status(
-                f"Программа и данные перенесены в: {res['target_dir']}"
-            )
+        include_program = bool(self.var_include_program.get())
+        include_backups = bool(self.var_include_backups.get())
 
-            prog_note = (
-                ", ".join(res["copied_program_files"])
-                if res["copied_program_files"]
-                else "только данные"
-            )
-            safety_note = (
-                f"\nСтраховочный бэкап прежней версии создан в:\n{res['safety_backup_path']}"
-                if res.get("safety_backup_path")
-                else ""
-            )
-            open_now = messagebox.askyesno(
-                "Перенос завершен",
-                f"Перенос успешно выполнен!\n\n"
-                f"Папка: {res['target_dir']}\n"
-                f"Перенесено: задач — {res['tasks_count']}, файлов вложений — {res['attachments_count']}\n"
-                f"Файлы программы: {prog_note}"
-                f"{safety_note}\n\n"
-                "Если переносили на USB-флешку, перед извлечением воспользуйтесь «Безопасным извлечением устройства».\n\n"
-                "Открыть папку назначения в Проводнике?",
-                parent=self,
-            )
-            if open_now:
-                open_path_in_os(res["target_dir"])
-        except Exception as exc:
+        self._set_sync_busy(True)
+        self._update_progress_ui(0.01, "Запуск переноса на внешний носитель...")
+
+        def _worker() -> None:
+            try:
+                res = self.parent_app.db.export_portable_to_folder(
+                    target_dir=target_dir,
+                    include_program=include_program,
+                    include_backups=include_backups,
+                    create_safety_backup=True,
+                    progress_callback=self._threadsafe_progress,
+                )
+                self.after(0, self._on_push_finished, res, None)
+            except Exception as exc:
+                self.after(0, self._on_push_finished, None, exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_push_finished(
+        self,
+        res: Optional[dict[str, Any]],
+        error: Optional[Exception],
+    ) -> None:
+        if not self.winfo_exists():
+            return
+        self._set_sync_busy(False)
+        if error is not None or res is None:
+            self._update_progress_ui(0.0, "Перенос прерван из-за ошибки.")
+            self._refresh_comparison()
             messagebox.showerror(
                 "Ошибка переноса",
-                f"Не удалось выполнить перенос:\n{exc}",
+                f"Не удалось выполнить перенос:\n{error}",
                 parent=self,
             )
+            return
+
+        self._update_progress_ui(1.0, "Перенос успешно завершен.")
+        save_sync_target_dir(res["target_dir"])
+        self._refresh_comparison()
+        self.parent_app._set_status(
+            f"Программа и данные перенесены в: {res['target_dir']}"
+        )
+
+        prog_note = (
+            ", ".join(res["copied_program_files"])
+            if res["copied_program_files"]
+            else "только данные"
+        )
+        safety_note = (
+            f"\nСтраховочный бэкап прежней версии создан в:\n{res['safety_backup_path']}"
+            if res.get("safety_backup_path")
+            else ""
+        )
+        open_now = messagebox.askyesno(
+            "Перенос завершен",
+            f"Перенос успешно выполнен!\n\n"
+            f"Папка: {res['target_dir']}\n"
+            f"Перенесено: задач — {res['tasks_count']}, файлов вложений — {res['attachments_count']}\n"
+            f"Файлы программы: {prog_note}"
+            f"{safety_note}\n\n"
+            "Если переносили на USB-флешку, перед извлечением воспользуйтесь «Безопасным извлечением устройства».\n\n"
+            "Открыть папку назначения в Проводнике?",
+            parent=self,
+        )
+        if open_now:
+            open_path_in_os(res["target_dir"])
 
     def _pull_from_target(self) -> None:
+        if self._sync_in_progress:
+            return
         source_dir = self.entry_target.get().strip()
         if not source_dir or not os.path.isdir(source_dir):
             messagebox.showwarning(
@@ -2195,29 +2323,62 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not confirmed:
             return
 
-        try:
-            res = self.parent_app._import_database_from_folder(remote_info["folder"])
-            save_sync_target_dir(remote_info["folder"])
+        source_folder = remote_info["folder"]
+        self._set_sync_busy(True)
+        self._update_progress_ui(0.01, "Запуск загрузки данных с внешнего носителя...")
+
+        def _worker() -> None:
+            try:
+                res = self.parent_app.db.import_data_from_folder(
+                    source_folder,
+                    create_safety_backup=True,
+                    progress_callback=self._threadsafe_progress,
+                )
+                self.after(0, self._on_pull_finished, source_folder, res, None)
+            except Exception as exc:
+                self.after(0, self._on_pull_finished, source_folder, None, exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_pull_finished(
+        self,
+        source_folder: str,
+        res: Optional[dict[str, Any]],
+        error: Optional[Exception],
+    ) -> None:
+        if not self.winfo_exists():
+            return
+        self._set_sync_busy(False)
+        if error is not None or res is None:
+            self._update_progress_ui(0.0, "Загрузка прервана из-за ошибки.")
             self._refresh_comparison()
-            safety_note = (
-                f"\n\nСтраховочный бэкап прежнего состояния сохранен:\n{res['safety_backup_path']}"
-                if res.get("safety_backup_path")
-                else ""
-            )
-            messagebox.showinfo(
-                "Данные обновлены",
-                f"Актуальные данные успешно перенесены на этот компьютер!\n\n"
-                f"Загружено: задач — {res['restored_tasks']}, файлов вложений — {res['restored_files']}."
-                f"{safety_note}",
-                parent=self,
-            )
-            self.destroy()
-        except Exception as exc:
             messagebox.showerror(
                 "Ошибка загрузки данных",
-                f"Не удалось перенести данные из выбранной папки:\n{exc}",
+                f"Не удалось перенести данные из выбранной папки:\n{error}",
                 parent=self,
             )
+            return
+
+        self._update_progress_ui(1.0, "Данные успешно перенесены на компьютер.")
+        self.parent_app._reload_ui_after_db_change(
+            f"Актуальные данные перенесены из: {source_folder}"
+        )
+        save_sync_target_dir(source_folder)
+        self._refresh_comparison()
+
+        safety_note = (
+            f"\n\nСтраховочный бэкап прежнего состояния сохранен:\n{res['safety_backup_path']}"
+            if res.get("safety_backup_path")
+            else ""
+        )
+        messagebox.showinfo(
+            "Данные обновлены",
+            f"Актуальные данные успешно перенесены на этот компьютер!\n\n"
+            f"Загружено: задач — {res['restored_tasks']}, файлов вложений — {res['restored_files']}."
+            f"{safety_note}",
+            parent=self,
+        )
+        self.destroy()
 
 
 # =============================================================================
@@ -2286,14 +2447,15 @@ class LegalPlannerApp(ctk.CTk):
     """Главное окно Master-Detail задачника юрисконсульта."""
 
     TREE_COLUMNS: tuple[tuple[str, str, int, str], ...] = (
-        ("id", "ID", 48, "center"),
-        ("priority", "Приоритет", 125, "w"),
+        ("id", "ID", 44, "center"),
+        ("created_at", "Создана", 84, "center"),
+        ("priority", "Приоритет", 118, "w"),
         ("deadline", "Дедлайн", 92, "center"),
-        ("category", "Категория", 145, "w"),
-        ("title", "Задача", 230, "w"),
-        ("entity_ref", "Контрагент / Дело / Объект", 165, "w"),
-        ("status", "Статус", 115, "w"),
-        ("subtasks", "Этапы", 64, "center"),
+        ("category", "Категория", 138, "w"),
+        ("title", "Задача", 215, "w"),
+        ("entity_ref", "Контрагент / Дело / Объект", 155, "w"),
+        ("status", "Статус", 110, "w"),
+        ("subtasks", "Этапы", 56, "center"),
     )
 
     def __init__(self) -> None:
@@ -2702,6 +2864,122 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#0f172a", "#f8fafc"),
             command=self._reset_filters,
         ).grid(row=0, column=5, padx=(0, 8), pady=8)
+
+        # Вторая строка панели фильтров: независимая выборка по дате создания (С / ПО / диапазон)
+        date_filter_row = ctk.CTkFrame(filter_bar, fg_color="transparent")
+        date_filter_row.grid(row=1, column=0, columnspan=6, sticky="ew", padx=8, pady=(0, 7))
+        date_filter_row.grid_columnconfigure(10, weight=1)
+
+        ctk.CTkLabel(
+            date_filter_row,
+            text="Дата создания:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+
+        ctk.CTkLabel(
+            date_filter_row,
+            text="с",
+            font=ctk.CTkFont(size=12),
+        ).grid(row=0, column=1, padx=(0, 4))
+
+        self.var_created_from = tk.StringVar()
+        self.entry_created_from = ctk.CTkEntry(
+            date_filter_row,
+            textvariable=self.var_created_from,
+            placeholder_text="ДД.ММ.ГГГГ",
+            width=98,
+            height=28,
+        )
+        self.entry_created_from.grid(row=0, column=2, padx=(0, 3))
+        self._bind_context_menu(self.entry_created_from)
+        self.var_created_from.trace_add("write", self._on_created_date_filter_changed)
+
+        ctk.CTkButton(
+            date_filter_row,
+            text="📅",
+            width=28,
+            height=28,
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._pick_created_from_date,
+        ).grid(row=0, column=3, padx=(0, 2))
+
+        ctk.CTkButton(
+            date_filter_row,
+            text="✕",
+            width=26,
+            height=28,
+            fg_color="transparent",
+            hover_color=("#e2e8f0", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            command=lambda: self._set_created_from_date(""),
+        ).grid(row=0, column=4, padx=(0, 12))
+
+        ctk.CTkLabel(
+            date_filter_row,
+            text="по",
+            font=ctk.CTkFont(size=12),
+        ).grid(row=0, column=5, padx=(0, 4))
+
+        self.var_created_to = tk.StringVar()
+        self.entry_created_to = ctk.CTkEntry(
+            date_filter_row,
+            textvariable=self.var_created_to,
+            placeholder_text="ДД.ММ.ГГГГ",
+            width=98,
+            height=28,
+        )
+        self.entry_created_to.grid(row=0, column=6, padx=(0, 3))
+        self._bind_context_menu(self.entry_created_to)
+        self.var_created_to.trace_add("write", self._on_created_date_filter_changed)
+
+        ctk.CTkButton(
+            date_filter_row,
+            text="📅",
+            width=28,
+            height=28,
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._pick_created_to_date,
+        ).grid(row=0, column=7, padx=(0, 2))
+
+        ctk.CTkButton(
+            date_filter_row,
+            text="✕",
+            width=26,
+            height=28,
+            fg_color="transparent",
+            hover_color=("#e2e8f0", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            command=lambda: self._set_created_to_date(""),
+        ).grid(row=0, column=8, padx=(0, 10))
+
+        self.lbl_date_filter_hint = ctk.CTkLabel(
+            date_filter_row,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#dc2626", "#f87171"),
+            anchor="w",
+        )
+        self.lbl_date_filter_hint.grid(row=0, column=10, sticky="w", padx=(0, 8))
+
+        quick_created_box = ctk.CTkFrame(date_filter_row, fg_color="transparent")
+        quick_created_box.grid(row=0, column=11, sticky="e")
+
+        for q_label, q_days in (("Сегодня", 0), ("За 7 дн.", 6), ("За 30 дн.", 29)):
+            ctk.CTkButton(
+                quick_created_box,
+                text=q_label,
+                width=68,
+                height=26,
+                font=ctk.CTkFont(size=11),
+                fg_color=("#e2e8f0", "#334155"),
+                hover_color=("#cbd5e1", "#475569"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=lambda d=q_days: self._apply_quick_created_range(d),
+            ).pack(side="left", padx=(4, 0))
 
     def _build_main_workspace(self) -> None:
         workspace = ctk.CTkFrame(self, fg_color="transparent")
@@ -3448,12 +3726,80 @@ class LegalPlannerApp(ctk.CTk):
             self.after_cancel(self._search_after_id)
         self._search_after_id = self.after(160, lambda: self._refresh_task_list(keep_selection_id=self.current_task_id))
 
+    def _set_created_from_date(self, value: str) -> None:
+        self.var_created_from.set(value)
+
+    def _set_created_to_date(self, value: str) -> None:
+        self.var_created_to.set(value)
+
+    def _pick_created_from_date(self) -> None:
+        DatePickerDialog(
+            parent=self,
+            initial_date_str=self.var_created_from.get(),
+            on_select=self._set_created_from_date,
+        )
+
+    def _pick_created_to_date(self) -> None:
+        DatePickerDialog(
+            parent=self,
+            initial_date_str=self.var_created_to.get(),
+            on_select=self._set_created_to_date,
+        )
+
+    def _apply_quick_created_range(self, days_back: int) -> None:
+        today = date.today()
+        start_day = today - timedelta(days=days_back)
+        self.var_created_from.set(start_day.strftime(DATE_FORMAT_RU))
+        self.var_created_to.set(today.strftime(DATE_FORMAT_RU))
+
+    def _on_created_date_filter_changed(self, *_args: Any) -> None:
+        if self._search_after_id is not None:
+            self.after_cancel(self._search_after_id)
+        self._search_after_id = self.after(
+            180, lambda: self._refresh_task_list(keep_selection_id=self.current_task_id)
+        )
+
+    def _parse_created_date_filters(self) -> tuple[str, str]:
+        """
+        Разбирает независимые поля фильтра дат создания «с» и «по».
+        Неполный ввод при наборе игнорируется до ввода 10 символов; некорректная дата подсвечивается подсказкой.
+        """
+        raw_from = self.var_created_from.get().strip() if hasattr(self, "var_created_from") else ""
+        raw_to = self.var_created_to.get().strip() if hasattr(self, "var_created_to") else ""
+
+        valid_from = ""
+        valid_to = ""
+        warnings: list[str] = []
+
+        if raw_from:
+            if len(raw_from) >= 10:
+                try:
+                    valid_from = parse_date_to_iso(raw_from)
+                except ValueError:
+                    warnings.append("Неверная дата «с» (ДД.ММ.ГГГГ)")
+        if raw_to:
+            if len(raw_to) >= 10:
+                try:
+                    valid_to = parse_date_to_iso(raw_to)
+                except ValueError:
+                    warnings.append("Неверная дата «по» (ДД.ММ.ГГГГ)")
+
+        if valid_from and valid_to and valid_from > valid_to:
+            warnings.append("Дата «с» позже даты «по»")
+
+        if hasattr(self, "lbl_date_filter_hint"):
+            self.lbl_date_filter_hint.configure(text="; ".join(warnings))
+
+        return valid_from, valid_to
+
     def _reset_filters(self) -> None:
         self.var_search.set("")
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
         self.var_hide_done.set(False)
+        self.var_created_from.set("")
+        self.var_created_to.set("")
         self.active_dashboard_filter = "all"
 
         palette = THEME_PALETTES[self.appearance_mode]
@@ -3477,6 +3823,8 @@ class LegalPlannerApp(ctk.CTk):
         def sort_key(item: dict[str, Any]) -> Any:
             if col == "id":
                 return int(item["id"])
+            if col == "created_at":
+                return item.get("created_at_sort") or ""
             if col == "priority":
                 return PRIORITY_WEIGHTS.get(item["priority"], 0)
             if col == "deadline":
@@ -3501,6 +3849,7 @@ class LegalPlannerApp(ctk.CTk):
             self.tree.heading(col_id, text=f"{col_label}{suffix}", anchor=anchor)
 
     def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
+        created_from_iso, created_to_iso = self._parse_created_date_filters()
         self.displayed_tasks = self.db.get_tasks(
             search_query=self.var_search.get(),
             category=self.var_filter_cat.get(),
@@ -3508,6 +3857,8 @@ class LegalPlannerApp(ctk.CTk):
             priority=self.var_filter_prio.get(),
             hide_completed=self.var_hide_done.get(),
             dashboard_filter=self.active_dashboard_filter,
+            created_from=created_from_iso,
+            created_to=created_to_iso,
         )
         self._render_tree_rows(keep_selection_id=keep_selection_id)
 
@@ -3550,6 +3901,7 @@ class LegalPlannerApp(ctk.CTk):
                     iid=str(task["id"]),
                     values=(
                         task["id"],
+                        task.get("created_date_ru") or "—",
                         prio_short,
                         deadline_display,
                         task["category"],
@@ -4096,10 +4448,14 @@ class LegalPlannerApp(ctk.CTk):
         label = f"{done_cnt}/{total_cnt}" if total_cnt > 0 else "—"
 
         iid = str(task_id)
+        sub_col_idx = next(
+            (i for i, col in enumerate(self.TREE_COLUMNS) if col[0] == "subtasks"),
+            len(self.TREE_COLUMNS) - 1,
+        )
         if self.tree.exists(iid):
             values = list(self.tree.item(iid, "values"))
-            if len(values) >= 8:
-                values[7] = label
+            if len(values) > sub_col_idx:
+                values[sub_col_idx] = label
                 self.tree.item(iid, values=values)
 
         for t in self.displayed_tasks:
@@ -4540,6 +4896,15 @@ class LegalPlannerApp(ctk.CTk):
             parts.append(f"Приоритет: {self.var_filter_prio.get()}")
         if self.var_hide_done.get():
             parts.append("Без выполненных")
+        c_from_iso, c_to_iso = self._parse_created_date_filters()
+        if c_from_iso and c_to_iso:
+            parts.append(
+                f"Создана: с {self.var_created_from.get().strip()} по {self.var_created_to.get().strip()}"
+            )
+        elif c_from_iso:
+            parts.append(f"Создана: с {self.var_created_from.get().strip()}")
+        elif c_to_iso:
+            parts.append(f"Создана: по {self.var_created_to.get().strip()}")
         if self.var_search.get().strip():
             parts.append(f"Поиск: «{self.var_search.get().strip()}»")
         return ", ".join(parts) if parts else "Все задачи"
@@ -4633,6 +4998,8 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
         self.var_hide_done.set(False)
+        self.var_created_from.set("")
+        self.var_created_to.set("")
         self.active_dashboard_filter = "all"
         self.sort_column = "id"
         self.sort_reverse = False

@@ -18,14 +18,14 @@ import tempfile
 import zipfile
 from contextlib import contextmanager
 from datetime import date, datetime
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 
 # =============================================================================
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.0"
+APP_VERSION: str = "2.1"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -333,6 +333,40 @@ def calculate_days_left(iso_deadline: Optional[str]) -> Optional[int]:
         return (target - date.today()).days
     except ValueError:
         return None
+
+
+def extract_date_iso(value: Optional[str]) -> str:
+    """
+    Извлекает дату в ISO-формате ГГГГ-ММ-ДД из строки даты/времени
+    (ДД.ММ.ГГГГ ЧЧ:ММ, ДД.ММ.ГГГГ, ГГГГ-ММ-ДД ЧЧ:ММ или ГГГГ-ММ-ДД).
+    Возвращает "" при пустой или некорректной строке.
+    """
+    if not value or not str(value).strip():
+        return ""
+    date_part = str(value).strip().split()[0]
+    for fmt in (DATE_FORMAT_RU, DATE_FORMAT_ISO):
+        try:
+            return datetime.strptime(date_part, fmt).strftime(DATE_FORMAT_ISO)
+        except ValueError:
+            continue
+    return ""
+
+
+def extract_datetime_sort_key(value: Optional[str]) -> str:
+    """
+    Преобразует строку даты/времени (ДД.ММ.ГГГГ ЧЧ:ММ) в сортируемый ключ ГГГГ-ММ-ДД ЧЧ:ММ.
+    """
+    if not value or not str(value).strip():
+        return ""
+    cleaned = str(value).strip()
+    for fmt in (DATETIME_FORMAT_RU, "%Y-%m-%d %H:%M", DATE_FORMAT_RU, DATE_FORMAT_ISO):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return dt.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    iso = extract_date_iso(cleaned)
+    return f"{iso} 00:00" if iso else cleaned
 
 
 CONFIG_FILENAME = "planner_config.json"
@@ -734,6 +768,7 @@ class DatabaseManager:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.create_function("PY_LOWER", 1, _py_lower)
+        conn.create_function("PY_DATE_ISO", 1, extract_date_iso)
         try:
             yield conn
             conn.commit()
@@ -858,6 +893,10 @@ class DatabaseManager:
         is_overdue = (not is_completed) and (days_left is not None) and (days_left < 0)
         is_burning = (not is_completed) and (days_left is not None) and (0 <= days_left <= 3)
 
+        created_iso = extract_date_iso(data.get("created_at", ""))
+        data["created_date_iso"] = created_iso
+        data["created_date_ru"] = format_iso_to_ru(created_iso)
+        data["created_at_sort"] = extract_datetime_sort_key(data.get("created_at", ""))
         data["deadline_ru"] = format_iso_to_ru(iso_deadline)
         data["days_left"] = days_left
         data["is_completed"] = is_completed
@@ -1387,6 +1426,8 @@ class DatabaseManager:
         priority: str = "",
         hide_completed: bool = False,
         dashboard_filter: str = "all",
+        created_from: str = "",
+        created_to: str = "",
     ) -> list[dict[str, Any]]:
         """
         Возвращает список задач с учетом фильтров, живого поиска и быстрого среза дашборда.
@@ -1454,6 +1495,18 @@ class DatabaseManager:
         elif dashboard_filter == "completed":
             where_clauses.append("t.status = ?")
             params.append(STATUS_COMPLETED)
+
+        if created_from and created_from.strip():
+            iso_from = parse_date_to_iso(created_from)
+            if iso_from:
+                where_clauses.append("PY_DATE_ISO(t.created_at) != '' AND PY_DATE_ISO(t.created_at) >= ?")
+                params.append(iso_from)
+
+        if created_to and created_to.strip():
+            iso_to = parse_date_to_iso(created_to)
+            if iso_to:
+                where_clauses.append("PY_DATE_ISO(t.created_at) != '' AND PY_DATE_ISO(t.created_at) <= ?")
+                params.append(iso_to)
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
@@ -2036,6 +2089,7 @@ class DatabaseManager:
                     </td>
                     <td class="col-status">
                         <div><strong>{html.escape(t['status'])}</strong></div>
+                        <div class="muted">Создана: {html.escape(t.get('created_date_ru') or '—')}</div>
                         <div class="muted">Этапы: {html.escape(t.get('subtasks_label', '—'))}</div>
                         <div class="muted">Файлы: {int(t.get('attachments_count', 0))}</div>
                     </td>
@@ -2604,7 +2658,56 @@ class DatabaseManager:
     # Двусторонний перенос программы и актуальных данных (ПК <-> Внешний носитель)
     # -------------------------------------------------------------------------
 
-    def _create_safety_backup_for_folder(self, folder_path: str) -> Optional[str]:
+    @staticmethod
+    def _copy_file_with_progress(
+        src_path: str,
+        dst_path: str,
+        on_chunk: Optional[Callable[[int], None]] = None,
+        chunk_size: int = 256 * 1024,
+    ) -> int:
+        """Копирует файл блоками с сохранением метаданных и уведомлением о прогрессе (в байтах)."""
+        os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
+        total_written = 0
+        with open(src_path, "rb") as src_f, open(dst_path, "wb") as dst_f:
+            while True:
+                buf = src_f.read(chunk_size)
+                if not buf:
+                    break
+                dst_f.write(buf)
+                n = len(buf)
+                total_written += n
+                if on_chunk is not None:
+                    on_chunk(n)
+        try:
+            shutil.copystat(src_path, dst_path)
+        except OSError:
+            pass
+        return total_written
+
+    @staticmethod
+    def _collect_dir_files(dir_path: str) -> list[tuple[str, str, int]]:
+        """Возвращает список (full_path, rel_path, size_bytes) для всех файлов в папке."""
+        items: list[tuple[str, str, int]] = []
+        if not os.path.isdir(dir_path):
+            return items
+        for root, _dirs, files in os.walk(dir_path):
+            for fname in files:
+                full = os.path.join(root, fname)
+                rel = os.path.relpath(full, dir_path)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    size = 0
+                items.append((full, rel, size))
+        return items
+
+    def _create_safety_backup_for_folder(
+        self,
+        folder_path: str,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+        progress_start: float = 0.0,
+        progress_end: float = 0.12,
+    ) -> Optional[str]:
         """
         Создает страховочный .zip бэкап существующей БД и папки attachments/
         внутри указанной целевой папки перед её перезаписью.
@@ -2613,12 +2716,18 @@ class DatabaseManager:
         if not existing_db or not os.path.isfile(existing_db):
             return None
 
+        if progress_callback:
+            progress_callback(progress_start, "Создание страховочного бэкапа целевой папки...")
+
         target_backups = os.path.join(folder_path, self.BACKUPS_DIRNAME)
         os.makedirs(target_backups, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safety_zip = os.path.join(target_backups, f"pre_sync_safety_{stamp}.zip")
 
         target_att_dir = os.path.join(folder_path, self.ATTACHMENTS_DIRNAME)
+        att_files = self._collect_dir_files(target_att_dir)
+        total_steps = max(1, len(att_files) + 1)
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             snap_name = os.path.basename(existing_db)
             snap_db = os.path.join(tmp_dir, snap_name)
@@ -2635,36 +2744,73 @@ class DatabaseManager:
 
             with zipfile.ZipFile(safety_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(snap_db, arcname=snap_name)
-                if os.path.isdir(target_att_dir):
-                    for root, _dirs, files in os.walk(target_att_dir):
-                        for fname in files:
-                            full = os.path.join(root, fname)
-                            arc = os.path.relpath(full, folder_path).replace("\\", "/")
-                            zf.write(full, arcname=arc)
+                if progress_callback:
+                    ratio = progress_start + (progress_end - progress_start) * (1 / total_steps)
+                    progress_callback(ratio, "Страховочный бэкап: архивирование вложений...")
+
+                for idx, (full, _rel, _sz) in enumerate(att_files, start=2):
+                    arc = os.path.relpath(full, folder_path).replace("\\", "/")
+                    zf.write(full, arcname=arc)
+                    if progress_callback:
+                        ratio = progress_start + (progress_end - progress_start) * (idx / total_steps)
+                        progress_callback(
+                            ratio,
+                            f"Страховочный бэкап ({idx - 1}/{len(att_files)}): {os.path.basename(full)}",
+                        )
 
         return safety_zip
 
-    @staticmethod
-    def _mirror_directory_safely(src_dir: str, dst_dir: str, rollback_parent: str) -> int:
+    def _mirror_directory_safely(
+        self,
+        src_dir: str,
+        dst_dir: str,
+        rollback_parent: str,
+        on_chunk: Optional[Callable[[int, str, int, int], None]] = None,
+    ) -> int:
         """
         Безопасно синхронизирует (зеркалирует) папку вложений src_dir -> dst_dir
-        с возможностью отката, если один из файлов заблокирован другой программой.
+        с пофайловым прогрессом и возможностью отката при блокировке файла.
         Возвращает количество скопированных файлов.
         """
         os.makedirs(rollback_parent, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         rollback_dir = os.path.join(rollback_parent, f"_att_sync_rollback_{stamp}")
         moved_old = False
+        src_files = self._collect_dir_files(src_dir)
+        total_files = len(src_files)
 
         try:
             if os.path.isdir(dst_dir):
                 os.rename(dst_dir, rollback_dir)
                 moved_old = True
 
+            os.makedirs(dst_dir, exist_ok=True)
             if os.path.isdir(src_dir):
-                shutil.copytree(src_dir, dst_dir)
-            else:
-                os.makedirs(dst_dir, exist_ok=True)
+                # Сохраняем структуру подпапок (включая пустые)
+                for root, dirs, _files in os.walk(src_dir):
+                    rel_root = os.path.relpath(root, src_dir)
+                    for dname in dirs:
+                        target_sub = (
+                            os.path.join(dst_dir, dname)
+                            if rel_root == "."
+                            else os.path.join(dst_dir, rel_root, dname)
+                        )
+                        os.makedirs(target_sub, exist_ok=True)
+
+                for idx, (full_src, rel_path, _sz) in enumerate(src_files, start=1):
+                    full_dst = os.path.join(dst_dir, rel_path)
+                    fname = os.path.basename(full_src)
+                    if on_chunk is not None:
+                        on_chunk(0, fname, idx, total_files)
+                    self._copy_file_with_progress(
+                        full_src,
+                        full_dst,
+                        on_chunk=(
+                            (lambda n, fn=fname, i=idx, tf=total_files: on_chunk(n, fn, i, tf))
+                            if on_chunk is not None
+                            else None
+                        ),
+                    )
         except OSError as exc:
             if os.path.isdir(dst_dir):
                 shutil.rmtree(dst_dir, ignore_errors=True)
@@ -2682,10 +2828,7 @@ class DatabaseManager:
             if moved_old and os.path.isdir(rollback_dir):
                 shutil.rmtree(rollback_dir, ignore_errors=True)
 
-        copied_files = 0
-        for _root, _dirs, files in os.walk(dst_dir):
-            copied_files += len(files)
-        return copied_files
+        return total_files
 
     def export_portable_to_folder(
         self,
@@ -2693,12 +2836,17 @@ class DatabaseManager:
         include_program: bool = True,
         include_backups: bool = False,
         create_safety_backup: bool = True,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
     ) -> dict[str, Any]:
         """
         Полностью переносит программу (LegalPlanner.exe + руководство) и актуальные данные
         (legal_planner.db через SQLite Backup API + attachments/) в целевую папку на внешнем
-        носителе (флешке, внешнем HDD/SSD) или на другом компьютере.
+        носителе (флешке, внешнем HDD/SSD) или на другом компьютере с отображением прогресса.
         """
+        def _emit(ratio: float, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(max(0.0, min(1.0, ratio)), msg)
+
         cleaned = (target_dir or "").strip()
         if not cleaned:
             raise ValueError("Укажите папку назначения на внешнем носителе или компьютере.")
@@ -2714,44 +2862,94 @@ class DatabaseManager:
                 "Выберите другую папку (например, на флешке, внешнем диске или в другом каталоге)."
             )
 
+        _emit(0.01, "Подготовка к переносу и фиксация базы данных...")
         os.makedirs(target_abs, exist_ok=True)
         self.checkpoint()
 
-        # 1. Страховочный бэкап, если в папке назначения уже лежит база данных
+        # 1. Страховочный бэкап, если в папке назначения уже лежит база данных (0.02 -> 0.14)
         safety_backup_path: Optional[str] = None
         if create_safety_backup:
-            safety_backup_path = self._create_safety_backup_for_folder(target_abs)
+            safety_backup_path = self._create_safety_backup_for_folder(
+                target_abs,
+                progress_callback=progress_callback,
+                progress_start=0.02,
+                progress_end=0.14,
+            )
 
-        # 2. Копирование файлов программы (чтобы сразу продолжить работу с носителя / нового ПК)
-        copied_program_files: list[str] = []
+        # Собираем план копирования для точного расчета прогресса по байтам (0.14 -> 0.96)
+        program_files_plan: list[tuple[str, str]] = []
         if include_program:
             if getattr(sys, "frozen", False):
                 exe_src = os.path.abspath(sys.executable)
-                exe_dst = os.path.join(target_abs, os.path.basename(exe_src))
-                try:
-                    shutil.copy2(exe_src, exe_dst)
-                    copied_program_files.append(os.path.basename(exe_src))
-                except OSError as exc:
-                    raise RuntimeError(
-                        f"Не удалось скопировать исполняемый файл программы в:\n{exe_dst}\n\n"
-                        "Вероятно, программа уже запущена из папки назначения. Закройте её и повторите попытку.\n\n"
-                        f"Системная ошибка: {exc}"
-                    ) from exc
+                program_files_plan.append((exe_src, os.path.join(target_abs, os.path.basename(exe_src))))
             else:
                 for fname in ("main.py", "database.py", APP_ICON_FILENAME, "build_exe.bat"):
                     src_f = os.path.join(app_base, fname)
                     if os.path.isfile(src_f):
-                        shutil.copy2(src_f, os.path.join(target_abs, fname))
-                        copied_program_files.append(fname)
+                        program_files_plan.append((src_f, os.path.join(target_abs, fname)))
 
             for guide_dir in (app_base, self.base_dir):
                 guide_src = os.path.join(guide_dir, GUIDE_FILENAME)
                 if os.path.isfile(guide_src):
-                    shutil.copy2(guide_src, os.path.join(target_abs, GUIDE_FILENAME))
-                    copied_program_files.append(GUIDE_FILENAME)
+                    program_files_plan.append((guide_src, os.path.join(target_abs, GUIDE_FILENAME)))
                     break
 
-        # 3. Копирование актуальной БД через SQLite Online Backup API (портативное имя legal_planner.db)
+        att_files_plan = self._collect_dir_files(self.attachments_dir)
+
+        target_backups_dir = os.path.join(target_abs, self.BACKUPS_DIRNAME)
+        os.makedirs(target_backups_dir, exist_ok=True)
+        backup_files_plan: list[tuple[str, str]] = []
+        if include_backups and os.path.isdir(self.backups_dir):
+            for fname in sorted(os.listdir(self.backups_dir)):
+                if fname.lower().endswith(".zip"):
+                    src_zip = os.path.join(self.backups_dir, fname)
+                    dst_zip = os.path.join(target_backups_dir, fname)
+                    if os.path.isfile(src_zip) and not os.path.exists(dst_zip):
+                        backup_files_plan.append((src_zip, dst_zip))
+
+        def _safe_size(p: str) -> int:
+            try:
+                return max(1, os.path.getsize(p))
+            except OSError:
+                return 1
+
+        db_size = _safe_size(self.db_path)
+        total_bytes = (
+            sum(_safe_size(s) for s, _d in program_files_plan)
+            + db_size
+            + sum(max(1, sz) for _f, _r, sz in att_files_plan)
+            + sum(_safe_size(s) for s, _d in backup_files_plan)
+        )
+        total_bytes = max(1, total_bytes)
+        copied_bytes = 0
+
+        def _advance(delta: int, label: str) -> None:
+            nonlocal copied_bytes
+            copied_bytes = min(total_bytes, copied_bytes + delta)
+            ratio = 0.14 + 0.82 * (copied_bytes / total_bytes)
+            _emit(ratio, label)
+
+        # 2. Копирование файлов программы
+        copied_program_files: list[str] = []
+        for src_f, dst_f in program_files_plan:
+            fname = os.path.basename(src_f)
+            _advance(0, f"Копирование программы: {fname}...")
+            try:
+                self._copy_file_with_progress(
+                    src_f,
+                    dst_f,
+                    on_chunk=lambda n, fn=fname: _advance(n, f"Копирование программы: {fn}"),
+                )
+                copied_program_files.append(fname)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Не удалось скопировать файл программы в:\n{dst_f}\n\n"
+                    "Вероятно, программа уже запущена из папки назначения. Закройте её и повторите попытку.\n\n"
+                    f"Системная ошибка: {exc}"
+                ) from exc
+
+        # 3. Копирование актуальной БД через SQLite Online Backup API
+        _advance(0, "Копирование базы данных (SQLite)...")
         target_db_path = os.path.join(target_abs, self.DB_FILENAME)
         for suffix in ("-wal", "-shm"):
             stale = target_db_path + suffix
@@ -2761,34 +2959,54 @@ class DatabaseManager:
                 except OSError:
                     pass
 
+        db_reported = 0
+
+        def _on_db_backup(_status: int, remaining: int, total: int) -> None:
+            nonlocal db_reported
+            if total > 0:
+                frac = max(0.0, min(1.0, (total - remaining) / total))
+                target_rep = int(db_size * frac)
+                delta = max(0, target_rep - db_reported)
+                db_reported += delta
+                _advance(delta, "Копирование базы данных (SQLite)...")
+
         src_conn = sqlite3.connect(self.db_path, timeout=15.0)
         dst_conn = sqlite3.connect(target_db_path, timeout=15.0)
         try:
-            src_conn.backup(dst_conn)
+            src_conn.backup(dst_conn, pages=64, progress=_on_db_backup)
             dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         finally:
             dst_conn.close()
             src_conn.close()
 
+        if db_reported < db_size:
+            _advance(db_size - db_reported, "База данных скопирована.")
+
         # 4. Синхронизация папки attachments/
         target_att_dir = os.path.join(target_abs, self.ATTACHMENTS_DIRNAME)
         attachments_count = self._mirror_directory_safely(
-            self.attachments_dir, target_att_dir, target_abs
+            self.attachments_dir,
+            target_att_dir,
+            target_abs,
+            on_chunk=lambda n, fn, idx, tot: _advance(
+                n, f"Копирование вложений ({idx}/{tot}): {fn}"
+            ),
         )
 
-        # 5. Создаём папку backups/ (и при желании копируем существующие архивы)
-        target_backups_dir = os.path.join(target_abs, self.BACKUPS_DIRNAME)
-        os.makedirs(target_backups_dir, exist_ok=True)
-        if include_backups and os.path.isdir(self.backups_dir):
-            for fname in os.listdir(self.backups_dir):
-                if fname.lower().endswith(".zip"):
-                    src_zip = os.path.join(self.backups_dir, fname)
-                    dst_zip = os.path.join(target_backups_dir, fname)
-                    if os.path.isfile(src_zip) and not os.path.exists(dst_zip):
-                        shutil.copy2(src_zip, dst_zip)
+        # 5. Копирование архивов backups/ (если отмечено)
+        for idx, (src_zip, dst_zip) in enumerate(backup_files_plan, start=1):
+            zname = os.path.basename(src_zip)
+            _advance(0, f"Копирование архива backups ({idx}/{len(backup_files_plan)}): {zname}")
+            self._copy_file_with_progress(
+                src_zip,
+                dst_zip,
+                on_chunk=lambda n, zn=zname, i=idx, tot=len(backup_files_plan): _advance(
+                    n, f"Копирование архива backups ({i}/{tot}): {zn}"
+                ),
+            )
 
-        # Гарантируем портативность копии на внешнем носителе:
-        # если в папке назначения остался старый planner_config.json с жестким db_path — очищаем db_path.
+        # 6. Финализация портативного конфига на внешнем носителе
+        _emit(0.98, "Проверка портативных настроек...")
         target_cfg = os.path.join(target_abs, CONFIG_FILENAME)
         if os.path.isfile(target_cfg):
             try:
@@ -2802,6 +3020,7 @@ class DatabaseManager:
                 pass
 
         stats = self.get_dashboard_stats()
+        _emit(1.0, "Перенос успешно завершен.")
         return {
             "target_dir": target_abs,
             "db_path": target_db_path,
@@ -2815,12 +3034,17 @@ class DatabaseManager:
         self,
         source_dir: str,
         create_safety_backup: bool = True,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
     ) -> dict[str, Any]:
         """
         Переносит актуальные данные (БД и папку attachments/) из указанной папки
-        (например, с внешнего носителя) в текущую рабочую базу данных на этом компьютере.
-        Перед заменой автоматически создает страховочный .zip бэкап текущего состояния.
+        (например, с внешнего носителя) в текущую рабочую базу данных на этом компьютере
+        с отображением прогресса. Перед заменой создает страховочный .zip бэкап.
         """
+        def _emit(ratio: float, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(max(0.0, min(1.0, ratio)), msg)
+
         cleaned = (source_dir or "").strip()
         if not cleaned or not os.path.isdir(cleaned):
             raise ValueError(f"Папка-источник не найдена:\n{cleaned}")
@@ -2832,6 +3056,7 @@ class DatabaseManager:
                 "Укажите папку на внешнем носителе или другую папку-источник."
             )
 
+        _emit(0.02, "Проверка данных на внешнем носителе...")
         src_info = inspect_planner_folder(source_abs)
         if not src_info["has_db"]:
             err = src_info.get("error") or "В выбранной папке не найдена корректная база данных Юридического планера."
@@ -2840,32 +3065,56 @@ class DatabaseManager:
         source_db_path = src_info["db_path"]
         source_att_dir = os.path.join(source_abs, self.ATTACHMENTS_DIRNAME)
 
-        # 1. Страховочный бэкап текущего состояния на этом ПК
+        # 1. Страховочный бэкап текущего состояния на этом ПК (0.04 -> 0.18)
         safety_backup_path: Optional[str] = None
         if create_safety_backup and os.path.isfile(self.db_path):
+            _emit(0.05, "Создание страховочного бэкапа текущей базы ПК...")
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             safety_zip = os.path.join(
                 self.backups_dir, f"pre_sync_safety_{stamp}.zip"
             )
             safety_backup_path = self.create_backup(custom_zip_path=safety_zip)
+            _emit(0.18, "Страховочный бэкап создан.")
 
-        # 2. Снимаем консистентный снимок БД источника во временную папку
+        # 2. Снимаем консистентный снимок БД источника во временную папку (0.18 -> 0.30)
         with tempfile.TemporaryDirectory() as tmp_dir:
+            _emit(0.20, "Чтение базы данных с внешнего носителя...")
             staged_db = os.path.join(tmp_dir, "incoming.db")
+
+            def _on_stage_backup(_status: int, remaining: int, total: int) -> None:
+                if total > 0:
+                    frac = max(0.0, min(1.0, (total - remaining) / total))
+                    _emit(0.20 + 0.10 * frac, "Чтение базы данных с внешнего носителя...")
+
             src_conn = sqlite3.connect(source_db_path, timeout=15.0)
             tmp_conn = sqlite3.connect(staged_db, timeout=15.0)
             try:
-                src_conn.backup(tmp_conn)
+                src_conn.backup(tmp_conn, pages=64, progress=_on_stage_backup)
             finally:
                 tmp_conn.close()
                 src_conn.close()
 
-            # 3. Заменяем папку attachments/ с защитой от блокировки
+            # 3. Заменяем папку attachments/ с побайтовым прогрессом (0.30 -> 0.85)
+            att_files = self._collect_dir_files(source_att_dir)
+            total_att_bytes = max(1, sum(max(1, sz) for _f, _r, sz in att_files))
+            copied_att_bytes = 0
+
+            def _on_att_chunk(n: int, fn: str, idx: int, tot: int) -> None:
+                nonlocal copied_att_bytes
+                copied_att_bytes = min(total_att_bytes, copied_att_bytes + n)
+                ratio = 0.30 + 0.55 * (copied_att_bytes / total_att_bytes)
+                _emit(ratio, f"Перенос вложений ({idx}/{tot}): {fn}")
+
+            _emit(0.30, "Перенос файлов вложений (attachments)...")
             attachments_count = self._mirror_directory_safely(
-                source_att_dir, self.attachments_dir, self.base_dir
+                source_att_dir,
+                self.attachments_dir,
+                self.base_dir,
+                on_chunk=_on_att_chunk,
             )
 
-            # 4. Заменяем текущую БД через SQLite Backup API
+            # 4. Заменяем текущую БД через SQLite Backup API (0.85 -> 0.98)
+            _emit(0.86, "Обновление локальной базы данных...")
             self.checkpoint()
             for suffix in ("-wal", "-shm"):
                 stale = self.db_path + suffix
@@ -2875,17 +3124,24 @@ class DatabaseManager:
                     except OSError:
                         pass
 
+            def _on_apply_backup(_status: int, remaining: int, total: int) -> None:
+                if total > 0:
+                    frac = max(0.0, min(1.0, (total - remaining) / total))
+                    _emit(0.86 + 0.10 * frac, "Запись актуальной базы данных на ПК...")
+
             in_conn = sqlite3.connect(staged_db, timeout=15.0)
             dst_conn = sqlite3.connect(self.db_path, timeout=15.0)
             try:
-                in_conn.backup(dst_conn)
+                in_conn.backup(dst_conn, pages=64, progress=_on_apply_backup)
             finally:
                 dst_conn.close()
                 in_conn.close()
 
+            _emit(0.97, "Проверка целостности и обновление схемы...")
             self._init_database()
             self.checkpoint()
 
+        _emit(1.0, "Данные успешно перенесены на компьютер.")
         return {
             "source_dir": source_abs,
             "source_db_path": source_db_path,
