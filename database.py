@@ -10,6 +10,7 @@ import csv
 import html
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -24,7 +25,7 @@ from typing import Any, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "1.11"
+APP_VERSION: str = "2.0"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -68,6 +69,182 @@ PRIORITY_PROCEDURAL = "Критический (Процессуальный ср
 DATE_FORMAT_RU = "%d.%m.%Y"
 DATE_FORMAT_ISO = "%Y-%m-%d"
 DATETIME_FORMAT_RU = "%d.%m.%Y %H:%M"
+
+
+
+# =============================================================================
+# Форматированный текст (жирный, курсив, подчеркивание, цветной маркер)
+# =============================================================================
+
+HIGHLIGHT_COLORS: tuple[str, ...] = ("yellow", "green", "blue", "pink", "orange")
+
+HIGHLIGHT_HTML_BG: dict[str, str] = {
+    "yellow": "#fef08a",
+    "green": "#bbf7d0",
+    "blue": "#bae6fd",
+    "pink": "#fbcfe8",
+    "orange": "#fed7aa",
+}
+
+_RICH_TOKEN_RE = re.compile(
+    r"(\{\{(?:/?(?:b|i|u)|hl:(?:yellow|green|blue|pink|orange)|/hl)\}\})"
+)
+
+
+def strip_rich_markup(markup: Optional[str]) -> str:
+    """Удаляет служебные теги форматирования и возвращает чистый текст."""
+    if not markup:
+        return ""
+    return _RICH_TOKEN_RE.sub("", str(markup))
+
+
+def parse_rich_text(markup: Optional[str]) -> list[dict[str, Any]]:
+    """
+    Разбирает строку (обычный текст или текст с тегами {{b}}, {{i}}, {{u}}, {{hl:color}})
+    в список смежных фрагментов с их стилями. 100% обратно совместимо с обычным текстом.
+    """
+    if not markup:
+        return []
+
+    raw = str(markup)
+    bold = False
+    italic = False
+    underline = False
+    hl_stack: list[str] = []
+
+    runs: list[dict[str, Any]] = []
+    for part in _RICH_TOKEN_RE.split(raw):
+        if not part:
+            continue
+        if part == "{{b}}":
+            bold = True
+        elif part == "{{/b}}":
+            bold = False
+        elif part == "{{i}}":
+            italic = True
+        elif part == "{{/i}}":
+            italic = False
+        elif part == "{{u}}":
+            underline = True
+        elif part == "{{/u}}":
+            underline = False
+        elif part.startswith("{{hl:") and part.endswith("}}"):
+            color = part[5:-2]
+            if color in HIGHLIGHT_COLORS:
+                hl_stack.append(color)
+        elif part == "{{/hl}}":
+            if hl_stack:
+                hl_stack.pop()
+        else:
+            current_hl = hl_stack[-1] if hl_stack else None
+            if (
+                runs
+                and runs[-1]["bold"] == bold
+                and runs[-1]["italic"] == italic
+                and runs[-1]["underline"] == underline
+                and runs[-1]["highlight"] == current_hl
+            ):
+                runs[-1]["text"] += part
+            else:
+                runs.append(
+                    {
+                        "text": part,
+                        "bold": bold,
+                        "italic": italic,
+                        "underline": underline,
+                        "highlight": current_hl,
+                    }
+                )
+    return runs
+
+
+def serialize_rich_runs(runs: list[dict[str, Any]]) -> str:
+    """
+    Преобразует список фрагментов со стилями обратно в компактную строку разметки.
+    Если форматирование отсутствует — возвращает обычный текст без каких-либо тегов.
+    """
+    merged: list[dict[str, Any]] = []
+    for r in runs:
+        text = str(r.get("text", ""))
+        if not text:
+            continue
+        bold = bool(r.get("bold", False))
+        italic = bool(r.get("italic", False))
+        underline = bool(r.get("underline", False))
+        hl = r.get("highlight")
+        if hl not in HIGHLIGHT_COLORS:
+            hl = None
+        if (
+            merged
+            and merged[-1]["bold"] == bold
+            and merged[-1]["italic"] == italic
+            and merged[-1]["underline"] == underline
+            and merged[-1]["highlight"] == hl
+        ):
+            merged[-1]["text"] += text
+        else:
+            merged.append(
+                {
+                    "text": text,
+                    "bold": bold,
+                    "italic": italic,
+                    "underline": underline,
+                    "highlight": hl,
+                }
+            )
+
+    # Обрезаем пробелы/переносы только по внешним краям всего документа, сохраняя стили
+    while merged and not merged[0]["text"].lstrip():
+        merged.pop(0)
+    if merged:
+        merged[0]["text"] = merged[0]["text"].lstrip()
+    while merged and not merged[-1]["text"].rstrip():
+        merged.pop()
+    if merged:
+        merged[-1]["text"] = merged[-1]["text"].rstrip()
+
+    out_parts: list[str] = []
+    for r in merged:
+        chunk = r["text"]
+        if not chunk:
+            continue
+        if r["underline"]:
+            chunk = f"{{{{u}}}}{chunk}{{{{/u}}}}"
+        if r["italic"]:
+            chunk = f"{{{{i}}}}{chunk}{{{{/i}}}}"
+        if r["bold"]:
+            chunk = f"{{{{b}}}}{chunk}{{{{/b}}}}"
+        if r["highlight"]:
+            chunk = f"{{{{hl:{r['highlight']}}}}}{chunk}{{{{/hl}}}}"
+        out_parts.append(chunk)
+    return "".join(out_parts)
+
+
+def render_rich_text_to_html(markup: Optional[str]) -> str:
+    """Преобразует форматированный текст в безопасный HTML для печатного отчета."""
+    runs = parse_rich_text(markup)
+    if not runs:
+        return ""
+    parts: list[str] = []
+    for r in runs:
+        escaped = html.escape(r["text"]).replace("\n", "<br>")
+        styles: list[str] = []
+        if r["bold"]:
+            styles.append("font-weight:700")
+        if r["italic"]:
+            styles.append("font-style:italic")
+        if r["underline"]:
+            styles.append("text-decoration:underline")
+        if r["highlight"] and r["highlight"] in HIGHLIGHT_HTML_BG:
+            bg = HIGHLIGHT_HTML_BG[r["highlight"]]
+            styles.append(
+                f"background-color:{bg};color:#0f172a;padding:0 2px;border-radius:3px"
+            )
+        if styles:
+            parts.append(f'<span style="{";".join(styles)}">{escaped}</span>')
+        else:
+            parts.append(escaped)
+    return "".join(parts)
 
 
 # =============================================================================
@@ -502,10 +679,10 @@ def validate_sqlite_file(file_path: str) -> None:
 
 
 def _py_lower(value: Optional[str]) -> str:
-    """Пользовательская SQL-функция регистронезависимого сравнения для кириллицы."""
+    """Пользовательская SQL-функция регистронезависимого сравнения для кириллицы (без учета тегов форматирования)."""
     if value is None:
         return ""
-    return str(value).casefold()
+    return strip_rich_markup(str(value)).casefold()
 
 
 # =============================================================================
@@ -1382,7 +1559,7 @@ class DatabaseManager:
     def add_subtask(self, task_id: int, title: str) -> int:
         """Добавляет новый этап в конец списка этапов задачи и возвращает его ID."""
         clean_title = title.strip()
-        if not clean_title:
+        if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
 
         with self._connect() as conn:
@@ -1407,7 +1584,7 @@ class DatabaseManager:
     def update_subtask(self, subtask_id: int, title: str) -> Optional[int]:
         """Обновляет текст промежуточного этапа. Возвращает task_id затронутой задачи."""
         clean_title = title.strip()
-        if not clean_title:
+        if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
 
         with self._connect() as conn:
@@ -1630,7 +1807,7 @@ class DatabaseManager:
     def add_log(self, task_id: int, note: str) -> dict[str, Any]:
         """Добавляет новую запись в журнал хода работы с меткой ДД.ММ.ГГГГ ЧЧ:ММ."""
         clean_note = note.strip()
-        if not clean_note:
+        if not strip_rich_markup(clean_note).strip():
             raise ValueError("Текст записи в журнал не может быть пустым.")
 
         created_at = now_ru_str()
@@ -1651,6 +1828,30 @@ class DatabaseManager:
             "note": clean_note,
             "created_at": created_at,
         }
+
+    def update_log(self, log_id: int, note: str) -> Optional[int]:
+        """Обновляет текст записи журнала хода работы. Возвращает task_id задачи."""
+        clean_note = note.strip()
+        if not strip_rich_markup(clean_note).strip():
+            raise ValueError("Текст записи в журнал не может быть пустым.")
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM logs WHERE id = ?",
+                (log_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute(
+                "UPDATE logs SET note = ? WHERE id = ?",
+                (clean_note, log_id),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
 
     def delete_log(self, log_id: int) -> bool:
         """Удаляет запись из журнала хода работы."""
@@ -1716,7 +1917,7 @@ class DatabaseManager:
                         item["status"],
                         item.get("subtasks_label", "—"),
                         item.get("attachments_count", 0),
-                        (item.get("description") or "").replace("\r\n", "\n"),
+                        strip_rich_markup(item.get("description") or "").replace("\r\n", "\n"),
                         item.get("created_at", ""),
                         item.get("updated_at", ""),
                     ]
@@ -1794,21 +1995,21 @@ class DatabaseManager:
 
             details_parts: list[str] = []
             if t.get("description"):
-                desc_safe = html.escape(t["description"]).replace("\n", "<br>")
+                desc_safe = render_rich_text_to_html(t["description"])
                 details_parts.append(f'<div class="desc-text">{desc_safe}</div>')
 
             task_subs = subtasks_map.get(t["id"], [])
             if task_subs:
                 sub_items = "".join(
                     f'<li class="{"sub-done" if s["is_done"] else ""}">'
-                    f'{"&#9745;" if s["is_done"] else "&#9744;"} {html.escape(s["title"])}</li>'
+                    f'{"&#9745;" if s["is_done"] else "&#9744;"} {render_rich_text_to_html(s["title"])}</li>'
                     for s in task_subs
                 )
                 details_parts.append(f'<ul class="sub-list">{sub_items}</ul>')
 
             last_log = latest_log_map.get(t["id"])
             if last_log:
-                log_safe = html.escape(last_log["note"]).replace("\n", "<br>")
+                log_safe = render_rich_text_to_html(last_log["note"])
                 details_parts.append(
                     f'<div class="last-log"><strong>Последняя запись ({html.escape(last_log["created_at"])}):</strong> '
                     f'{log_safe}</div>'

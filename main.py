@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tkinter as tk
 from datetime import date, datetime, timedelta
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Any, Callable, Optional
 
 import customtkinter as ctk
@@ -24,6 +24,7 @@ from database import (
     DATE_FORMAT_RU,
     DEVELOPER_COPYRIGHT,
     GUIDE_FILENAME,
+    HIGHLIGHT_COLORS,
     PRIORITIES,
     PRIORITY_WEIGHTS,
     STATUSES,
@@ -35,8 +36,11 @@ from database import (
     list_available_drives,
     load_configured_db_path,
     load_sync_target_dir,
+    parse_rich_text,
     save_configured_db_path,
     save_sync_target_dir,
+    serialize_rich_runs,
+    strip_rich_markup,
     validate_sqlite_file,
 )
 
@@ -144,6 +148,519 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "menu_active_fg": "#ffffff",
     },
 }
+
+
+# Палитры цветных маркеров (фон, контрастный цвет текста) для темной и светлой тем
+HIGHLIGHT_PALETTES: dict[str, dict[str, tuple[str, str]]] = {
+    "Dark": {
+        "yellow": ("#eab308", "#0f172a"),
+        "green": ("#22c55e", "#052e16"),
+        "blue": ("#38bdf8", "#082f49"),
+        "pink": ("#f472b6", "#3b0724"),
+        "orange": ("#f97316", "#1c0a00"),
+    },
+    "Light": {
+        "yellow": ("#fef08a", "#111827"),
+        "green": ("#bbf7d0", "#111827"),
+        "blue": ("#bae6fd", "#111827"),
+        "pink": ("#fbcfe8", "#111827"),
+        "orange": ("#fed7aa", "#111827"),
+    },
+}
+
+HIGHLIGHT_SWATCHES: tuple[tuple[str, str, str, str], ...] = (
+    ("yellow", "Жёлтый маркер", "#facc15", "#eab308"),
+    ("green", "Зелёный маркер", "#4ade80", "#22c55e"),
+    ("blue", "Голубой маркер", "#38bdf8", "#0ea5e9"),
+    ("pink", "Розовый маркер", "#f472b6", "#ec4899"),
+    ("orange", "Оранжевый маркер", "#fb923c", "#f97316"),
+)
+
+_RT_HL_TAGS: tuple[str, ...] = tuple(f"rt_hl_{c}" for c in HIGHLIGHT_COLORS)
+_RT_FONT_TAGS: tuple[str, ...] = ("rt_n", "rt_b", "rt_i", "rt_bi")
+_RT_ALL_TAGS: tuple[str, ...] = (
+    "rt_flag_b",
+    "rt_flag_i",
+    "rt_u",
+    *_RT_FONT_TAGS,
+    *_RT_HL_TAGS,
+)
+
+
+def _resolve_widget_font_spec(text_widget: tk.Text, fallback_px: int = 12) -> tuple[str, int]:
+    """Определяет семейство и размер шрифта tk.Text с сохранением DPI-масштабирования."""
+    try:
+        actual = tkfont.Font(font=text_widget.cget("font")).actual()
+        family = str(actual.get("family") or "Segoe UI")
+        size = int(actual.get("size") or -fallback_px)
+        return family, size
+    except Exception:
+        return "Segoe UI", -fallback_px
+
+
+def configure_rich_text_tags(
+    text_widget: tk.Text,
+    theme_mode: str,
+    fallback_px: int = 12,
+    is_done: bool = False,
+) -> None:
+    """Настраивает теги жирности, курсива, подчеркивания и цветных маркеров на tk.Text."""
+    family, size = _resolve_widget_font_spec(text_widget, fallback_px=fallback_px)
+    over = 1 if is_done else 0
+
+    text_widget.tag_configure("rt_n", font=(family, size), overstrike=over)
+    text_widget.tag_configure("rt_b", font=(family, size, "bold"), overstrike=over)
+    text_widget.tag_configure("rt_i", font=(family, size, "italic"), overstrike=over)
+    text_widget.tag_configure("rt_bi", font=(family, size, "bold italic"), overstrike=over)
+    text_widget.tag_configure("rt_u", underline=True)
+    # Логические теги состояния (визуальных параметров не задают)
+    text_widget.tag_configure("rt_flag_b")
+    text_widget.tag_configure("rt_flag_i")
+
+    hl_map = HIGHLIGHT_PALETTES.get(theme_mode, HIGHLIGHT_PALETTES["Dark"])
+    for color_key in HIGHLIGHT_COLORS:
+        bg, fg = hl_map[color_key]
+        text_widget.tag_configure(f"rt_hl_{color_key}", background=bg, foreground=fg)
+
+    # Выделение мышью всегда поверх маркера
+    try:
+        text_widget.tag_raise("sel")
+    except tk.TclError:
+        pass
+
+
+def sync_rich_font_tags(text_widget: tk.Text) -> None:
+    """Синхронизирует визуальные шрифтовые теги (rt_n/rt_b/rt_i/rt_bi) по логическим rt_flag_b и rt_flag_i."""
+    for ftag in _RT_FONT_TAGS:
+        text_widget.tag_remove(ftag, "1.0", "end")
+
+    dump_items = text_widget.dump("1.0", "end-1c", text=True, tag=True)
+    active: set[str] = set()
+    for key, val, idx in dump_items:
+        if key == "tagon":
+            active.add(val)
+        elif key == "tagoff":
+            active.discard(val)
+        elif key == "text" and val:
+            has_b = "rt_flag_b" in active
+            has_i = "rt_flag_i" in active
+            if has_b and has_i:
+                ftag = "rt_bi"
+            elif has_b:
+                ftag = "rt_b"
+            elif has_i:
+                ftag = "rt_i"
+            else:
+                ftag = "rt_n"
+            text_widget.tag_add(ftag, idx, f"{idx}+{len(val)}c")
+
+    try:
+        text_widget.tag_raise("sel")
+    except tk.TclError:
+        pass
+
+
+def load_rich_text_into_widget(
+    text_widget: tk.Text,
+    markup: str,
+    theme_mode: str,
+    fallback_px: int = 12,
+    is_done: bool = False,
+) -> None:
+    """Загружает строку (обычную или с тегами форматирования) в tk.Text с сохранением стилей."""
+    prev_state = str(text_widget.cget("state"))
+    if prev_state == "disabled":
+        text_widget.configure(state="normal")
+
+    text_widget.delete("1.0", "end")
+    configure_rich_text_tags(text_widget, theme_mode, fallback_px=fallback_px, is_done=is_done)
+
+    runs = parse_rich_text(markup)
+    for run in runs:
+        tags: list[str] = []
+        if run["bold"] and run["italic"]:
+            tags.extend(["rt_flag_b", "rt_flag_i", "rt_bi"])
+        elif run["bold"]:
+            tags.extend(["rt_flag_b", "rt_b"])
+        elif run["italic"]:
+            tags.extend(["rt_flag_i", "rt_i"])
+        else:
+            tags.append("rt_n")
+
+        if run["underline"]:
+            tags.append("rt_u")
+        if run["highlight"] in HIGHLIGHT_COLORS:
+            tags.append(f"rt_hl_{run['highlight']}")
+
+        text_widget.insert("end", run["text"], tuple(tags))
+
+    if prev_state == "disabled":
+        text_widget.configure(state="disabled")
+
+
+def serialize_rich_text_from_widget(text_widget: tk.Text) -> str:
+    """Извлекает содержимое tk.Text вместе со всеми стилями в строку разметки для сохранения в БД."""
+    dump_items = text_widget.dump("1.0", "end-1c", text=True, tag=True)
+    active: set[str] = set()
+    runs: list[dict[str, Any]] = []
+
+    for key, val, _idx in dump_items:
+        if key == "tagon":
+            active.add(val)
+        elif key == "tagoff":
+            active.discard(val)
+        elif key == "text" and val:
+            hl_color: Optional[str] = None
+            for c in HIGHLIGHT_COLORS:
+                if f"rt_hl_{c}" in active:
+                    hl_color = c
+                    break
+            runs.append(
+                {
+                    "text": val,
+                    "bold": "rt_flag_b" in active,
+                    "italic": "rt_flag_i" in active,
+                    "underline": "rt_u" in active,
+                    "highlight": hl_color,
+                }
+            )
+    return serialize_rich_runs(runs)
+
+
+def _range_all_has_tag(text_widget: tk.Text, start: str, end: str, tag_name: str) -> bool:
+    """Возвращает True, если каждый символ в диапазоне [start, end) имеет тег tag_name."""
+    active: set[str] = set(text_widget.tag_names(start))
+    dump_items = text_widget.dump(start, end, text=True, tag=True)
+    saw_text = False
+    for key, val, _idx in dump_items:
+        if key == "tagon":
+            active.add(val)
+        elif key == "tagoff":
+            active.discard(val)
+        elif key == "text" and val:
+            saw_text = True
+            if tag_name not in active:
+                return False
+    return saw_text
+
+
+def apply_rich_format_action(
+    text_widget: tk.Text,
+    action: str,
+    color: Optional[str] = None,
+    theme_mode: str = "Dark",
+    on_no_selection: Optional[Callable[[], None]] = None,
+) -> bool:
+    """
+    Применяет форматирование к выделенному фрагменту в tk.Text:
+      action: 'bold' | 'italic' | 'underline' | 'highlight' | 'clear_highlight' | 'clear_all'
+    Возвращает True, если форматирование применено.
+    """
+    if str(text_widget.cget("state")) == "disabled":
+        return False
+
+    try:
+        sel_start = text_widget.index("sel.first")
+        sel_end = text_widget.index("sel.last")
+    except tk.TclError:
+        if on_no_selection is not None:
+            on_no_selection()
+        return False
+
+    if sel_start == sel_end:
+        if on_no_selection is not None:
+            on_no_selection()
+        return False
+
+    configure_rich_text_tags(text_widget, theme_mode)
+
+    if action == "bold":
+        if _range_all_has_tag(text_widget, sel_start, sel_end, "rt_flag_b"):
+            text_widget.tag_remove("rt_flag_b", sel_start, sel_end)
+        else:
+            text_widget.tag_add("rt_flag_b", sel_start, sel_end)
+        sync_rich_font_tags(text_widget)
+    elif action == "italic":
+        if _range_all_has_tag(text_widget, sel_start, sel_end, "rt_flag_i"):
+            text_widget.tag_remove("rt_flag_i", sel_start, sel_end)
+        else:
+            text_widget.tag_add("rt_flag_i", sel_start, sel_end)
+        sync_rich_font_tags(text_widget)
+    elif action == "underline":
+        if _range_all_has_tag(text_widget, sel_start, sel_end, "rt_u"):
+            text_widget.tag_remove("rt_u", sel_start, sel_end)
+        else:
+            text_widget.tag_add("rt_u", sel_start, sel_end)
+    elif action == "highlight" and color in HIGHLIGHT_COLORS:
+        target_tag = f"rt_hl_{color}"
+        already = _range_all_has_tag(text_widget, sel_start, sel_end, target_tag)
+        for htag in _RT_HL_TAGS:
+            text_widget.tag_remove(htag, sel_start, sel_end)
+        if not already:
+            text_widget.tag_add(target_tag, sel_start, sel_end)
+    elif action == "clear_highlight":
+        for htag in _RT_HL_TAGS:
+            text_widget.tag_remove(htag, sel_start, sel_end)
+    elif action == "clear_all":
+        for tag in _RT_ALL_TAGS:
+            text_widget.tag_remove(tag, sel_start, sel_end)
+        sync_rich_font_tags(text_widget)
+
+    # Сохраняем выделение, чтобы можно было сразу комбинировать (например, Жирный + Жёлтый маркер)
+    text_widget.tag_remove("sel", "1.0", "end")
+    text_widget.tag_add("sel", sel_start, sel_end)
+    try:
+        text_widget.tag_raise("sel")
+    except tk.TclError:
+        pass
+    text_widget.focus_set()
+    return True
+
+
+class RichTextToolbar(ctk.CTkFrame):
+    """Панель инструментов форматирования текста (Ж, К, Ч, цветные маркеры, сброс)."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        target_textbox: ctk.CTkTextbox,
+        get_theme: Callable[[], str],
+        on_hint: Optional[Callable[[str], None]] = None,
+        compact: bool = False,
+        bg_color: Any = "transparent",
+    ) -> None:
+        super().__init__(parent, fg_color="transparent", bg_color=bg_color)
+        self.target_textbox = target_textbox
+        self.get_theme = get_theme
+        self.on_hint = on_hint
+        self.compact = compact
+        self._controls: list[ctk.CTkButton] = []
+
+        btn_h = 24 if compact else 28
+        btn_w = 28 if compact else 32
+        swatch_w = 20 if compact else 24
+        font_sz = 11 if compact else 12
+
+        btn_b = ctk.CTkButton(
+            self,
+            text="Ж",
+            width=btn_w,
+            height=btn_h,
+            font=ctk.CTkFont(size=font_sz, weight="bold"),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=lambda: self._apply("bold"),
+        )
+        btn_b.pack(side="left", padx=(0, 3))
+        self._controls.append(btn_b)
+
+        btn_i = ctk.CTkButton(
+            self,
+            text="К",
+            width=btn_w,
+            height=btn_h,
+            font=ctk.CTkFont(size=font_sz, slant="italic"),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=lambda: self._apply("italic"),
+        )
+        btn_i.pack(side="left", padx=(0, 3))
+        self._controls.append(btn_i)
+
+        btn_u = ctk.CTkButton(
+            self,
+            text="Ч",
+            width=btn_w,
+            height=btn_h,
+            font=ctk.CTkFont(size=font_sz, underline=True),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=lambda: self._apply("underline"),
+        )
+        btn_u.pack(side="left", padx=(0, 7))
+        self._controls.append(btn_u)
+
+        ctk.CTkLabel(
+            self,
+            text="Маркер:",
+            font=ctk.CTkFont(size=11),
+            text_color=("#475569", "#94a3b8"),
+        ).pack(side="left", padx=(0, 4))
+
+        for color_key, _label, fg_hex, hover_hex in HIGHLIGHT_SWATCHES:
+            sw = ctk.CTkButton(
+                self,
+                text="",
+                width=swatch_w,
+                height=btn_h - 4,
+                corner_radius=5,
+                fg_color=fg_hex,
+                hover_color=hover_hex,
+                border_width=1,
+                border_color=("#64748b", "#1e293b"),
+                command=lambda ck=color_key: self._apply("highlight", ck),
+            )
+            sw.pack(side="left", padx=(0, 3))
+            self._controls.append(sw)
+
+        btn_no_hl = ctk.CTkButton(
+            self,
+            text="⊘",
+            width=btn_w - 2,
+            height=btn_h,
+            font=ctk.CTkFont(size=font_sz),
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#475569", "#cbd5e1"),
+            command=lambda: self._apply("clear_highlight"),
+        )
+        btn_no_hl.pack(side="left", padx=(2, 4))
+        self._controls.append(btn_no_hl)
+
+        btn_clear = ctk.CTkButton(
+            self,
+            text="Сброс",
+            width=52 if compact else 60,
+            height=btn_h,
+            font=ctk.CTkFont(size=11),
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=lambda: self._apply("clear_all"),
+        )
+        btn_clear.pack(side="left")
+        self._controls.append(btn_clear)
+
+        if not compact:
+            ctk.CTkLabel(
+                self,
+                text="Выделите текст (Ctrl+B / I / U)",
+                font=ctk.CTkFont(size=11),
+                text_color=("#64748b", "#94a3b8"),
+            ).pack(side="right", padx=(6, 0))
+
+    def set_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        for btn in self._controls:
+            btn.configure(state=state)
+
+    def _notify_no_selection(self) -> None:
+        if self.on_hint is not None:
+            self.on_hint("Сначала выделите фрагмент текста мышью, затем нажмите кнопку форматирования.")
+
+    def _apply(self, action: str, color: Optional[str] = None) -> None:
+        inner = self.target_textbox._textbox
+        apply_rich_format_action(
+            inner,
+            action=action,
+            color=color,
+            theme_mode=self.get_theme(),
+            on_no_selection=self._notify_no_selection,
+        )
+
+
+class RichTextDisplay(tk.Text):
+    """
+    Виджет отображения форматированного текста (жирный, курсив, подчеркивание, маркеры)
+    непосредственно в списках планера с автоподбором высоты и прокруткой родителя.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        markup: str,
+        theme_mode: str,
+        bg_color: str,
+        fg_color: str,
+        is_done: bool = False,
+        on_click: Optional[Callable[[], None]] = None,
+        scroll_canvas: Optional[tk.Canvas] = None,
+        font_px: int = 12,
+    ) -> None:
+        super().__init__(
+            parent,
+            wrap="word",
+            bd=0,
+            highlightthickness=0,
+            relief="flat",
+            bg=bg_color,
+            fg=fg_color,
+            font=("Segoe UI", -font_px),
+            padx=0,
+            pady=1,
+            spacing1=1,
+            spacing3=1,
+            height=1,
+            width=10,
+            cursor="hand2" if on_click else "arrow",
+            takefocus=0,
+            exportselection=False,
+        )
+        self._scroll_canvas = scroll_canvas
+        self._on_click = on_click
+        self._current_lines = 1
+        self._resize_after_id: Optional[str] = None
+
+        load_rich_text_into_widget(
+            self,
+            markup=markup,
+            theme_mode=theme_mode,
+            fallback_px=font_px,
+            is_done=is_done,
+        )
+        self.configure(state="disabled")
+
+        self.bind("<Configure>", self._schedule_height_update, add="+")
+        self.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        if on_click is not None:
+            self.bind("<Button-1>", self._handle_click, add="+")
+
+        self.after(30, self.update_height)
+        self.after(120, self.update_height)
+
+    def _handle_click(self, _event: tk.Event) -> str:
+        if self._on_click is not None:
+            self._on_click()
+        return "break"
+
+    def _on_mousewheel(self, event: tk.Event) -> str:
+        if self._scroll_canvas is not None and self._scroll_canvas.winfo_exists():
+            delta = int(-1 * (event.delta / 120)) if event.delta else 0
+            if delta:
+                self._scroll_canvas.yview_scroll(delta, "units")
+        return "break"
+
+    def _schedule_height_update(self, _event: Optional[tk.Event] = None) -> None:
+        if self._resize_after_id is not None:
+            try:
+                self.after_cancel(self._resize_after_id)
+            except tk.TclError:
+                pass
+        self._resize_after_id = self.after(25, self.update_height)
+
+    def update_height(self) -> None:
+        self._resize_after_id = None
+        if not self.winfo_exists():
+            return
+        try:
+            cnt = self.count("1.0", "end", "displaylines")
+            if isinstance(cnt, tuple) and cnt and cnt[0]:
+                lines = int(cnt[0])
+            elif isinstance(cnt, int) and cnt > 0:
+                lines = cnt
+            else:
+                lines = 1
+        except tk.TclError:
+            lines = max(1, int(self.index("end-1c").split(".")[0]))
+        lines = max(1, lines)
+        if lines != self._current_lines:
+            self._current_lines = lines
+            self.configure(height=lines)
 
 
 # =============================================================================
@@ -440,35 +957,52 @@ class DatePickerDialog(ctk.CTkToplevel):
 
 
 # =============================================================================
-# Окно просмотра и редактирования полного текста этапа (CTkToplevel)
+# Универсальное модальное окно форматированного редактирования текста (CTkToplevel)
 # =============================================================================
 
-class SubtaskDetailDialog(ctk.CTkToplevel):
-    """Модальное окно для удобного чтения, копирования и редактирования текста этапа."""
+class RichTextModalDialog(ctk.CTkToplevel):
+    """
+    Модальное окно просмотра, форматирования (жирный, курсив, подчеркивание,
+    цветной маркер), копирования и редактирования текста.
+    """
 
     def __init__(
         self,
         parent: "LegalPlannerApp",
-        subtask: dict[str, Any],
-        on_save: Callable[[int, str], None],
+        window_title: str,
+        heading: str,
+        initial_markup: str,
+        on_save: Callable[[str], None],
+        badge_text: str = "",
+        badge_color: tuple[str, str] = ("#2563eb", "#60a5fa"),
+        save_btn_text: str = "Сохранить (Ctrl+Enter)",
+        allow_empty: bool = False,
+        empty_warning: str = "Текст не может быть пустым.",
     ) -> None:
         super().__init__(parent)
         self.parent_app = parent
-        self.subtask_id = int(subtask["id"])
         self.on_save = on_save
+        self.allow_empty = allow_empty
+        self.empty_warning = empty_warning
 
-        self.title("Просмотр и редактирование этапа")
-        self.geometry("600x380")
-        self.minsize(440, 280)
+        self.title(window_title)
+        self.geometry("690x450")
+        self.minsize(530, 330)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
 
-        # Поддержка Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A на русской раскладке внутри модального окна
+        # Поддержка Ctrl+C/V/X/A и Ctrl+B/I/U на русской и английской раскладках
         self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
         self.bind("<Escape>", lambda _e: self.destroy())
 
-        self._build_ui(subtask)
+        self._build_ui(
+            heading=heading,
+            initial_markup=initial_markup,
+            badge_text=badge_text,
+            badge_color=badge_color,
+            save_btn_text=save_btn_text,
+        )
         self._center_near_parent(parent)
         self.after(25, self._focus_textbox)
 
@@ -483,6 +1017,17 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
         if keycode == 65:
             self.parent_app._select_all_in_widget(widget)
             return "break"
+        # Форматирование текста: Ctrl+B (66), Ctrl+I (73), Ctrl+U (85) на RU/EN
+        if isinstance(widget, tk.Text) and widget is self.txt_body._textbox:
+            if keycode == 66:
+                self.toolbar._apply("bold")
+                return "break"
+            if keycode == 73:
+                self.toolbar._apply("italic")
+                return "break"
+            if keycode == 85:
+                self.toolbar._apply("underline")
+                return "break"
         if keysym_lower in ("c", "v", "x"):
             return None
         if keycode == 67:
@@ -498,8 +1043,8 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        width = 600
-        height = 380
+        width = 690
+        height = 450
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -508,14 +1053,21 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
         y = max(20, py + (ph - height) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
-    def _build_ui(self, subtask: dict[str, Any]) -> None:
+    def _build_ui(
+        self,
+        heading: str,
+        initial_markup: str,
+        badge_text: str,
+        badge_color: tuple[str, str],
+        save_btn_text: str,
+    ) -> None:
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
         container = ctk.CTkFrame(self, corner_radius=10)
         container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
         container.grid_columnconfigure(0, weight=1)
-        container.grid_rowconfigure(1, weight=1)
+        container.grid_rowconfigure(2, weight=1)
 
         header = ctk.CTkFrame(container, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
@@ -523,35 +1075,56 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             header,
-            text="Полный текст этапа выполнения задачи",
+            text=heading,
             font=ctk.CTkFont(size=14, weight="bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
-        is_done = bool(subtask.get("is_done"))
-        status_text = "Статус: Выполнен" if is_done else "Статус: В работе"
-        status_color = ("#15803d", "#4ade80") if is_done else ("#2563eb", "#60a5fa")
-        ctk.CTkLabel(
-            header,
-            text=status_text,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=status_color,
-            anchor="e",
-        ).grid(row=0, column=1, sticky="e")
+        if badge_text:
+            ctk.CTkLabel(
+                header,
+                text=badge_text,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=badge_color,
+                anchor="e",
+            ).grid(row=0, column=1, sticky="e")
 
         self.txt_body = ctk.CTkTextbox(container, wrap="word", font=ctk.CTkFont(size=13))
-        self.txt_body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
-        self.txt_body.insert("1.0", subtask.get("title", ""))
+        self.toolbar = RichTextToolbar(
+            container,
+            target_textbox=self.txt_body,
+            get_theme=lambda: self.parent_app.appearance_mode,
+            on_hint=self._show_hint,
+            compact=False,
+        )
+        self.toolbar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+        self.txt_body.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        load_rich_text_into_widget(
+            self.txt_body._textbox,
+            markup=initial_markup,
+            theme_mode=self.parent_app.appearance_mode,
+            fallback_px=13,
+        )
         self.parent_app._bind_context_menu(self.txt_body)
-        self.txt_body.bind("<Control-Return>", lambda _e: self._save_and_close())
+        self.txt_body._textbox.bind("<Control-Return>", lambda _e: self._save_and_close())
+
+        self.lbl_hint = ctk.CTkLabel(
+            container,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#d97706", "#fbbf24"),
+            anchor="w",
+        )
+        self.lbl_hint.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 4))
 
         btn_row = ctk.CTkFrame(container, fg_color="transparent")
-        btn_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
+        btn_row.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 10))
         btn_row.grid_columnconfigure(0, weight=1)
 
         ctk.CTkButton(
             btn_row,
-            text="Сохранить (Ctrl+Enter)",
+            text=save_btn_text,
             height=34,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -580,6 +1153,12 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
             command=self.destroy,
         ).grid(row=0, column=2)
 
+    def _show_hint(self, text: str) -> None:
+        if not self.winfo_exists():
+            return
+        self.lbl_hint.configure(text=text)
+        self.after(3000, lambda: self.lbl_hint.configure(text="") if self.winfo_exists() else None)
+
     def _focus_textbox(self) -> None:
         self.focus_force()
         self.txt_body.focus_set()
@@ -590,20 +1169,45 @@ class SubtaskDetailDialog(ctk.CTkToplevel):
             return
         self.clipboard_clear()
         self.clipboard_append(text)
-        self.parent_app._set_status("Текст этапа скопирован в буфер обмена.")
+        self.parent_app._set_status("Текст скопирован в буфер обмена.")
 
     def _save_and_close(self) -> str:
-        new_text = self.txt_body.get("1.0", "end-1c").strip()
-        if not new_text:
+        markup = serialize_rich_text_from_widget(self.txt_body._textbox)
+        if not self.allow_empty and not strip_rich_markup(markup).strip():
             messagebox.showwarning(
                 "Проверка данных",
-                "Текст этапа не может быть пустым.",
+                self.empty_warning,
                 parent=self,
             )
             return "break"
-        self.on_save(self.subtask_id, new_text)
+        self.on_save(markup)
         self.destroy()
         return "break"
+
+
+class SubtaskDetailDialog(RichTextModalDialog):
+    """Модальное окно для просмотра, форматирования и редактирования текста этапа."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        subtask: dict[str, Any],
+        on_save: Callable[[int, str], None],
+    ) -> None:
+        subtask_id = int(subtask["id"])
+        is_done = bool(subtask.get("is_done"))
+        super().__init__(
+            parent=parent,
+            window_title="Просмотр и редактирование этапа",
+            heading="Полный текст этапа выполнения задачи",
+            initial_markup=subtask.get("title", ""),
+            on_save=lambda markup: on_save(subtask_id, markup),
+            badge_text="Статус: Выполнен" if is_done else "Статус: В работе",
+            badge_color=("#15803d", "#4ade80") if is_done else ("#2563eb", "#60a5fa"),
+            save_btn_text="Сохранить (Ctrl+Enter)",
+            allow_empty=False,
+            empty_warning="Текст этапа не может быть пустым.",
+        )
 
 
 # =============================================================================
@@ -1733,7 +2337,8 @@ class LegalPlannerApp(ctk.CTk):
         self._card_labels: list[ctk.CTkLabel] = []
         self._card_bg_widgets: list[Any] = []
         self._card_row_frames: list[ctk.CTkFrame] = []
-        self._subtask_labels: list[ctk.CTkLabel] = []
+        self._subtask_displays: list[RichTextDisplay] = []
+        self._log_displays: list[RichTextDisplay] = []
         self._subtask_wrap_after_id: Optional[str] = None
         self._subtask_input_resize_after_id: Optional[str] = None
         self._subtask_placeholder_text: str = (
@@ -1803,6 +2408,30 @@ class LegalPlannerApp(ctk.CTk):
         if keycode == 65:
             self._select_all_in_widget(widget)
             return "break"
+
+        # Форматирование текста Ctrl+B / Ctrl+I / Ctrl+U (на RU и EN раскладках)
+        if isinstance(widget, tk.Text):
+            desc_inner = getattr(getattr(self, "txt_description", None), "_textbox", None)
+            log_inner = getattr(getattr(self, "txt_new_log", None), "_textbox", None)
+            if widget in (desc_inner, log_inner):
+                if keycode == 66:
+                    apply_rich_format_action(
+                        widget, "bold", theme_mode=self.appearance_mode,
+                        on_no_selection=lambda: self._set_status("Выделите фрагмент текста для форматирования."),
+                    )
+                    return "break"
+                if keycode == 73:
+                    apply_rich_format_action(
+                        widget, "italic", theme_mode=self.appearance_mode,
+                        on_no_selection=lambda: self._set_status("Выделите фрагмент текста для форматирования."),
+                    )
+                    return "break"
+                if keycode == 85:
+                    apply_rich_format_action(
+                        widget, "underline", theme_mode=self.appearance_mode,
+                        on_no_selection=lambda: self._set_status("Выделите фрагмент текста для форматирования."),
+                    )
+                    return "break"
 
         if keysym_lower in ("c", "v", "x"):
             return None
@@ -2373,14 +3002,46 @@ class LegalPlannerApp(ctk.CTk):
             qbtn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 4, 0))
             self._card_bg_widgets.append(qbtn)
 
-        self._make_card_label(self.form_scroll, "Описание / Правовая позиция").grid(
-            row=11, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
+        desc_header = ctk.CTkFrame(self.form_scroll, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        desc_header.grid(row=11, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2))
+        desc_header.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(desc_header)
+
+        self._make_card_label(desc_header, "Описание / Правовая позиция").grid(
+            row=0, column=0, sticky="w"
         )
+
+        btn_open_desc_modal = ctk.CTkButton(
+            desc_header,
+            text="Редактор ⤢",
+            width=96,
+            height=24,
+            font=ctk.CTkFont(size=11),
+            bg_color=SCROLL_BG,
+            fg_color=("#e2e8f0", "#334155"),
+            hover_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._open_description_modal,
+        )
+        btn_open_desc_modal.grid(row=0, column=1, sticky="e")
+        self._card_bg_widgets.append(btn_open_desc_modal)
 
         self.txt_description = ctk.CTkTextbox(
             self.form_scroll, height=170, wrap="word", bg_color=SCROLL_BG
         )
-        self.txt_description.grid(row=12, column=0, columnspan=2, sticky="nsew", padx=4, pady=(0, 6))
+        self.desc_toolbar = RichTextToolbar(
+            self.form_scroll,
+            target_textbox=self.txt_description,
+            get_theme=lambda: self.appearance_mode,
+            on_hint=self._set_status,
+            compact=True,
+            bg_color=SCROLL_BG,
+        )
+        self.desc_toolbar.grid(row=12, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 4))
+        self._card_bg_widgets.append(self.desc_toolbar)
+
+        self.txt_description.grid(row=13, column=0, columnspan=2, sticky="nsew", padx=4, pady=(0, 6))
+        configure_rich_text_tags(self.txt_description._textbox, self.appearance_mode, fallback_px=13)
         self._bind_context_menu(self.txt_description)
         self._card_bg_widgets.append(self.txt_description)
 
@@ -2553,9 +3214,19 @@ class LegalPlannerApp(ctk.CTk):
         input_frame.grid_columnconfigure(0, weight=1)
 
         self.txt_new_log = ctk.CTkTextbox(input_frame, height=74, wrap="word")
-        self.txt_new_log.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self.log_toolbar = RichTextToolbar(
+            input_frame,
+            target_textbox=self.txt_new_log,
+            get_theme=lambda: self.appearance_mode,
+            on_hint=self._set_status,
+            compact=True,
+        )
+        self.log_toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+
+        self.txt_new_log.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        configure_rich_text_tags(self.txt_new_log._textbox, self.appearance_mode, fallback_px=12)
         self._bind_context_menu(self.txt_new_log)
-        self.txt_new_log.bind("<Control-Return>", lambda _e: self._add_log_entry())
+        self.txt_new_log._textbox.bind("<Control-Return>", lambda _e: self._add_log_entry())
 
         self.btn_add_log = ctk.CTkButton(
             input_frame,
@@ -2565,7 +3236,7 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#1d4ed8", "#1e40af"),
             command=self._add_log_entry,
         )
-        self.btn_add_log.grid(row=1, column=0, sticky="ew")
+        self.btn_add_log.grid(row=2, column=0, sticky="ew")
 
         self.lbl_logs_hint = ctk.CTkLabel(
             tab,
@@ -2728,6 +3399,14 @@ class LegalPlannerApp(ctk.CTk):
             widget.configure(bg_color=scroll_bg)
 
         self._refresh_subtask_input_colors()
+        if hasattr(self, "txt_description"):
+            configure_rich_text_tags(
+                self.txt_description._textbox, self.appearance_mode, fallback_px=13
+            )
+        if hasattr(self, "txt_new_log"):
+            configure_rich_text_tags(
+                self.txt_new_log._textbox, self.appearance_mode, fallback_px=12
+            )
 
         self.context_menu.configure(
             bg=palette["menu_bg"],
@@ -2995,8 +3674,12 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._set_deadline_text(task.get("deadline_ru", ""))
 
-        self.txt_description.delete("1.0", "end")
-        self.txt_description.insert("1.0", task.get("description", ""))
+        load_rich_text_into_widget(
+            self.txt_description._textbox,
+            markup=task.get("description", ""),
+            theme_mode=self.appearance_mode,
+            fallback_px=13,
+        )
 
         self.btn_save_task.configure(text="Сохранить изменения")
         self.btn_delete_task.configure(state="normal")
@@ -3030,6 +3713,7 @@ class LegalPlannerApp(ctk.CTk):
         self.lbl_docs_hint.configure(text=hint)
 
         self.txt_new_log.configure(state=state)
+        self.log_toolbar.set_enabled(enabled)
         self.btn_add_log.configure(state=state)
         self.lbl_logs_hint.configure(text=hint)
 
@@ -3078,6 +3762,30 @@ class LegalPlannerApp(ctk.CTk):
             )
         return int(raw)
 
+    def _open_description_modal(self) -> None:
+        current_markup = serialize_rich_text_from_widget(self.txt_description._textbox)
+        task_label = f"Задача #{self.current_task_id}" if self.current_task_id is not None else "Новая задача"
+
+        def _apply_description(new_markup: str) -> None:
+            load_rich_text_into_widget(
+                self.txt_description._textbox,
+                markup=new_markup,
+                theme_mode=self.appearance_mode,
+                fallback_px=13,
+            )
+            self._set_status("Описание обновлено. Нажмите «Сохранить изменения», чтобы записать карточку в базу.")
+
+        RichTextModalDialog(
+            parent=self,
+            window_title="Описание / Правовая позиция",
+            heading="Редактирование и выделение текста (Описание / Правовая позиция)",
+            initial_markup=current_markup,
+            on_save=_apply_description,
+            badge_text=task_label,
+            save_btn_text="Применить в карточку (Ctrl+Enter)",
+            allow_empty=True,
+        )
+
     def _save_current_task(self) -> None:
         title = self.entry_title.get().strip()
         entity_ref = self.entry_entity.get().strip()
@@ -3085,7 +3793,7 @@ class LegalPlannerApp(ctk.CTk):
         priority = self.var_priority.get()
         status = self.var_status.get()
         deadline_raw = self.entry_deadline.get().strip()
-        description = self.txt_description.get("1.0", "end-1c").strip()
+        description = serialize_rich_text_from_widget(self.txt_description._textbox)
 
         if not title:
             messagebox.showwarning("Проверка данных", "Укажите наименование задачи.")
@@ -3237,18 +3945,6 @@ class LegalPlannerApp(ctk.CTk):
     # Вкладка 2: Промежуточные этапы (subtasks)
     # -------------------------------------------------------------------------
 
-    def _calc_subtask_wraplength(self) -> int:
-        """Вычисляет доступную ширину для переноса текста этапа без обрезания."""
-        width = 0
-        if hasattr(self.scroll_subtasks, "_parent_canvas"):
-            width = self.scroll_subtasks._parent_canvas.winfo_width()
-        if width <= 1:
-            width = self.scroll_subtasks.winfo_width()
-        if width <= 1:
-            return 340
-        # Вычитаем ширину чекбокса, кнопок «Ред.» и «✕» и внутренних отступов
-        return max(180, width - 145)
-
     def _schedule_subtask_wrap_update(self, _event: Optional[tk.Event] = None) -> None:
         if self._subtask_wrap_after_id is not None:
             self.after_cancel(self._subtask_wrap_after_id)
@@ -3256,13 +3952,12 @@ class LegalPlannerApp(ctk.CTk):
 
     def _update_subtask_wraplengths(self) -> None:
         self._subtask_wrap_after_id = None
-        wrap_px = self._calc_subtask_wraplength()
-        alive_labels: list[ctk.CTkLabel] = []
-        for lbl in self._subtask_labels:
-            if lbl.winfo_exists():
-                lbl.configure(wraplength=wrap_px)
-                alive_labels.append(lbl)
-        self._subtask_labels = alive_labels
+        alive_displays: list[RichTextDisplay] = []
+        for disp in self._subtask_displays:
+            if disp.winfo_exists():
+                disp.update_height()
+                alive_displays.append(disp)
+        self._subtask_displays = alive_displays
 
     def _open_subtask_detail(self, subtask: dict[str, Any]) -> None:
         SubtaskDetailDialog(
@@ -3282,12 +3977,13 @@ class LegalPlannerApp(ctk.CTk):
             messagebox.showwarning("Этап", str(exc))
 
     def _render_subtasks(self, task_id: int) -> None:
-        self._subtask_labels.clear()
+        self._subtask_displays.clear()
         for child in self.scroll_subtasks.winfo_children():
             child.destroy()
 
         palette = THEME_PALETTES[self.appearance_mode]
         scroll_bg = palette["scroll_bg"]
+        scroll_canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
 
         subtasks = self.db.get_subtasks(task_id)
         done_cnt = sum(1 for s in subtasks if s["is_done"])
@@ -3306,8 +4002,6 @@ class LegalPlannerApp(ctk.CTk):
             ).grid(row=0, column=0, pady=24, padx=10)
             return
 
-        wrap_px = self._calc_subtask_wraplength()
-
         for idx, sub in enumerate(subtasks):
             row_frame = ctk.CTkFrame(
                 self.scroll_subtasks,
@@ -3323,9 +4017,6 @@ class LegalPlannerApp(ctk.CTk):
             row_frame.grid_columnconfigure(2, weight=0)
 
             var = tk.BooleanVar(value=bool(sub["is_done"]))
-            lbl_font = ctk.CTkFont(
-                size=12, overstrike=bool(sub["is_done"])
-            )
             text_color = (
                 palette["muted_text"]
                 if sub["is_done"]
@@ -3344,21 +4035,19 @@ class LegalPlannerApp(ctk.CTk):
             )
             cb.grid(row=0, column=0, sticky="nw", padx=(8, 4), pady=8)
 
-            lbl_text = ctk.CTkLabel(
+            rt_display = RichTextDisplay(
                 row_frame,
-                text=sub["title"],
-                font=lbl_font,
-                fg_color=palette["item_bg"],
+                markup=sub["title"],
+                theme_mode=self.appearance_mode,
                 bg_color=palette["item_bg"],
-                text_color=text_color,
-                anchor="w",
-                justify="left",
-                wraplength=wrap_px,
-                cursor="hand2",
+                fg_color=text_color,
+                is_done=bool(sub["is_done"]),
+                on_click=lambda s=dict(sub): self._open_subtask_detail(s),
+                scroll_canvas=scroll_canvas,
+                font_px=12,
             )
-            lbl_text.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=7)
-            lbl_text.bind("<Button-1>", lambda _e, s=dict(sub): self._open_subtask_detail(s))
-            self._subtask_labels.append(lbl_text)
+            rt_display.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=7)
+            self._subtask_displays.append(rt_display)
 
             actions_box = ctk.CTkFrame(
                 row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
@@ -3692,12 +4381,38 @@ class LegalPlannerApp(ctk.CTk):
     # Вкладка 4: Журнал хода работы (logs)
     # -------------------------------------------------------------------------
 
+    def _open_log_detail(self, entry: dict[str, Any]) -> None:
+        log_id = int(entry["id"])
+        RichTextModalDialog(
+            parent=self,
+            window_title="Просмотр и редактирование записи журнала",
+            heading="Запись журнала хода работы",
+            initial_markup=entry.get("note", ""),
+            on_save=lambda markup: self._save_log_edit(log_id, markup),
+            badge_text=entry.get("created_at", ""),
+            save_btn_text="Сохранить (Ctrl+Enter)",
+            allow_empty=False,
+            empty_warning="Текст записи в журнал не может быть пустым.",
+        )
+
+    def _save_log_edit(self, log_id: int, new_note: str) -> None:
+        try:
+            task_id = self.db.update_log(log_id, new_note)
+            if task_id is None:
+                return
+            self._render_logs(task_id)
+            self._set_status(f"Запись журнала в задаче #{task_id} обновлена.")
+        except ValueError as exc:
+            messagebox.showwarning("Журнал", str(exc))
+
     def _render_logs(self, task_id: int) -> None:
+        self._log_displays.clear()
         for child in self.scroll_logs.winfo_children():
             child.destroy()
 
         palette = THEME_PALETTES[self.appearance_mode]
         scroll_bg = palette["scroll_bg"]
+        scroll_canvas = getattr(self.scroll_logs, "_parent_canvas", None)
 
         logs = self.db.get_logs(task_id)
         if not logs:
@@ -3736,8 +4451,24 @@ class LegalPlannerApp(ctk.CTk):
                 anchor="w",
             ).grid(row=0, column=0, sticky="w")
 
+            log_btns = ctk.CTkFrame(top_row, fg_color=palette["log_bg"], bg_color=palette["log_bg"])
+            log_btns.grid(row=0, column=1, sticky="e")
+
             ctk.CTkButton(
-                top_row,
+                log_btns,
+                text="Ред.",
+                width=40,
+                height=20,
+                font=ctk.CTkFont(size=10),
+                fg_color=("#e2e8f0", "#334155"),
+                hover_color=("#cbd5e1", "#475569"),
+                text_color=("#0f172a", "#f8fafc"),
+                bg_color=palette["log_bg"],
+                command=lambda ent=dict(entry): self._open_log_detail(ent),
+            ).pack(side="left", padx=(0, 4))
+
+            ctk.CTkButton(
+                log_btns,
                 text="✕",
                 width=22,
                 height=20,
@@ -3746,30 +4477,33 @@ class LegalPlannerApp(ctk.CTk):
                 hover_color=("#fee2e2", "#7f1d1d"),
                 text_color=("#94a3b8", "#64748b"),
                 command=lambda lid=entry["id"]: self._delete_log_entry(lid),
-            ).grid(row=0, column=1, sticky="e")
+            ).pack(side="left")
 
-            ctk.CTkLabel(
+            rt_log = RichTextDisplay(
                 card,
-                text=entry["note"],
-                font=ctk.CTkFont(size=12),
-                fg_color=palette["log_bg"],
+                markup=entry["note"],
+                theme_mode=self.appearance_mode,
                 bg_color=palette["log_bg"],
-                text_color=palette["label_fg"],
-                anchor="w",
-                justify="left",
-                wraplength=390,
-            ).grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+                fg_color=palette["label_fg"],
+                is_done=False,
+                on_click=lambda ent=dict(entry): self._open_log_detail(ent),
+                scroll_canvas=scroll_canvas,
+                font_px=12,
+            )
+            rt_log.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+            self._log_displays.append(rt_log)
 
     def _add_log_entry(self) -> str:
         if self.current_task_id is None:
             return "break"
-        note = self.txt_new_log.get("1.0", "end-1c").strip()
-        if not note:
+        note = serialize_rich_text_from_widget(self.txt_new_log._textbox)
+        if not strip_rich_markup(note).strip():
             messagebox.showwarning("Журнал", "Введите текст записи для журнала хода работы.")
             return "break"
 
         self.db.add_log(self.current_task_id, note)
         self.txt_new_log.delete("1.0", "end")
+        configure_rich_text_tags(self.txt_new_log._textbox, self.appearance_mode, fallback_px=12)
         self._render_logs(self.current_task_id)
         self._set_status(f"Добавлена запись в журнал задачи #{self.current_task_id}.")
         return "break"

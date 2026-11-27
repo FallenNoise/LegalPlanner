@@ -3,10 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=1.11"
+set "APP_VERSION=2.0"
 set "TAG_NAME=v%APP_VERSION%"
 set "DEFAULT_REPO=https://github.com/FallenNoise/LegalPlanner.git"
-set "DEFAULT_MSG=feat: release v%APP_VERSION% - completed KPI counter, auto-expanding subtask input, GitHub publish script"
+set "DEFAULT_MSG=feat: release v%APP_VERSION% - rich text formatting bold/italic/underline/highlighters in modals and planner"
 
 echo ========================================================
 echo   Публикация LegalPlanner %TAG_NAME% на GitHub
@@ -24,7 +24,7 @@ git config --global core.quotepath false >nul 2>&1
 
 if exist ".git" goto :git_ready
 
-echo [1/5] Инициализация нового Git-репозитория в текущей папке...
+echo [1/6] Инициализация Git в текущей папке и привязка к репозиторию...
 git init -b main
 if errorlevel 1 goto :err_git
 
@@ -34,14 +34,12 @@ if not defined REPO_URL set "REPO_URL=%DEFAULT_REPO%"
 
 git remote add origin "%REPO_URL%"
 if errorlevel 1 goto :err_git
-goto :check_remote
+goto :sync_remote_history
 
 :git_ready
-echo [1/5] Найден существующий Git-репозиторий.
-
-:check_remote
+echo [1/6] Найден существующий Git-репозиторий.
 git remote get-url origin >nul 2>&1
-if not errorlevel 1 goto :stage_files
+if not errorlevel 1 goto :sync_remote_history
 
 set "REPO_URL="
 set /p "REPO_URL=Remote origin не задан. Вставьте ссылку репозитория или нажмите Enter для %DEFAULT_REPO%: "
@@ -49,8 +47,18 @@ if not defined REPO_URL set "REPO_URL=%DEFAULT_REPO%"
 git remote add origin "%REPO_URL%"
 if errorlevel 1 goto :err_git
 
+:sync_remote_history
+echo [2/6] Синхронизация истории с GitHub origin/main...
+git fetch origin main >nul 2>&1
+if errorlevel 1 goto :stage_files
+git rev-parse --verify origin/main >nul 2>&1
+if errorlevel 1 goto :stage_files
+echo Подтягиваем базу коммитов origin/main с сохранением всех новых локальных файлов...
+git reset --soft origin/main
+if errorlevel 1 goto :stage_files
+
 :stage_files
-echo [2/5] Подготовка файлов к коммиту с учетом .gitignore...
+echo [3/6] Подготовка файлов к коммиту с учетом .gitignore...
 git add .
 echo.
 echo Список файлов к отправке:
@@ -69,7 +77,7 @@ set /p "COMMIT_MSG=Текст коммита или Enter для стандар�
 if not defined COMMIT_MSG set "COMMIT_MSG=%DEFAULT_MSG%"
 
 echo.
-echo [3/5] Создание коммита...
+echo [4/6] Создание коммита...
 git diff --cached --quiet
 if errorlevel 1 goto :do_commit
 echo Изменений для нового коммита нет - переходим к тегу и отправке.
@@ -80,11 +88,11 @@ git commit -m "%COMMIT_MSG%"
 if errorlevel 1 goto :err_git
 
 :do_tag
-echo [4/5] Установка тега %TAG_NAME%...
+echo [5/6] Установка тега %TAG_NAME%...
 git tag -f -a "%TAG_NAME%" -m "Release %TAG_NAME%"
 if errorlevel 1 goto :err_git
 
-echo [5/5] Отправка ветки main и тегов на GitHub...
+echo [6/6] Отправка ветки main и тега %TAG_NAME% на GitHub...
 git push -u origin main
 if errorlevel 1 goto :err_push
 git push origin "%TAG_NAME%" --force
@@ -159,7 +167,6 @@ exit /b 0
 echo.
 echo [ОШИБКА] Не удалось отправить изменения на GitHub.
 echo Проверьте интернет, авторизацию в окне Git Credential Manager и адрес origin.
-echo Если на GitHub уже есть удаленные коммиты, выполните: git pull --rebase origin main
 echo.
 pause
 exit /b 1
