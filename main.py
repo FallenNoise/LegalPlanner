@@ -10,8 +10,11 @@ import calendar
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
+import webbrowser
+from pathlib import Path
 from datetime import date, datetime, timedelta
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Any, Callable, Optional
@@ -69,83 +72,115 @@ RUSSIAN_MONTHS: tuple[str, ...] = (
 
 RUSSIAN_WEEKDAYS: tuple[str, ...] = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
-# Явный кортеж фонов (Светлая, Темная) для вкладок и прокручиваемых областей,
-# устраняющий баг CustomTkinter с зависанием темного фона у CTkLabel при смене темы.
-SCROLL_BG: tuple[str, str] = ("#f1f5f9", "#242830")
-LABEL_TEXT_COLOR: tuple[str, str] = ("#0f172a", "#f1f5f9")
+# Явные кортежи цветов (Светлая, Темная) для панелей, вкладок и прокручиваемых областей
+# (устраняют баг CustomTkinter с зависанием темного фона у CTkLabel при смене темы).
+APP_BG: tuple[str, str] = ("#edf1f7", "#0d1117")
+SURFACE_BG: tuple[str, str] = ("#ffffff", "#161b22")
+SURFACE_BORDER: tuple[str, str] = ("#d7e0ec", "#263042")
+SCROLL_BG: tuple[str, str] = ("#f4f7fb", "#121720")
+INPUT_BG: tuple[str, str] = ("#ffffff", "#0f141d")
+INPUT_BORDER: tuple[str, str] = ("#cbd5e1", "#2f3b52")
+DIVIDER_BG: tuple[str, str] = ("#e2e8f0", "#212a3a")
+LABEL_TEXT_COLOR: tuple[str, str] = ("#0f172a", "#e6edf3")
 
 THEME_PALETTES: dict[str, dict[str, str]] = {
     "Dark": {
-        "tree_bg": "#1e222a",
-        "tree_fg": "#e5e7eb",
-        "tree_field_bg": "#1e222a",
-        "tree_sel_bg": "#1f6aa5",
+        "app_bg": "#0d1117",
+        "surface_bg": "#161b22",
+        "surface_border": "#263042",
+        "divider_bg": "#212a3a",
+        "status_bg": "#11161f",
+        "input_bg": "#0f141d",
+        "input_border": "#2f3b52",
+        "tree_bg": "#121720",
+        "tree_fg": "#e6edf3",
+        "tree_field_bg": "#121720",
+        "tree_sel_bg": "#1d4ed8",
         "tree_sel_fg": "#ffffff",
-        "tree_head_bg": "#2b303b",
-        "tree_head_fg": "#f3f4f6",
-        "tree_head_active": "#374151",
-        "row_overdue_bg": "#4a1f24",
-        "row_overdue_fg": "#fecaca",
-        "row_burning_bg": "#4a3819",
+        "tree_head_bg": "#1c2432",
+        "tree_head_fg": "#cbd5e1",
+        "tree_head_active": "#263247",
+        "row_overdue_bg": "#3b1720",
+        "row_overdue_fg": "#fecdd3",
+        "row_burning_bg": "#382912",
         "row_burning_fg": "#fde68a",
-        "row_done_bg": "#1a1d24",
-        "row_done_fg": "#6b7280",
-        "row_alt_bg": "#232832",
-        "card_bg": "#252932",
-        "card_border": "#363c48",
+        "row_done_bg": "#10141c",
+        "row_done_fg": "#64748b",
+        "row_alt_bg": "#161c27",
+        "card_bg": "#161b22",
+        "card_hover_bg": "#1c2330",
+        "card_border": "#263042",
+        "card_hover_border": "#3b4c68",
         "card_active_border": "#3b82f6",
-        "card_active_bg": "#1f2b3d",
-        "muted_text": "#9ca3af",
-        "scroll_bg": "#242830",
-        "label_fg": "#f1f5f9",
-        "log_bg": "#2b303b",
-        "item_bg": "#2b303b",
-        "item_border": "#3a414e",
-        "tab_seg_bg": "#1e222a",
-        "tab_sel_bg": "#1f6aa5",
-        "tab_sel_hover": "#144870",
-        "tab_unsel_bg": "#374151",
-        "tab_unsel_hover": "#4b5563",
-        "tab_text": "#ffffff",
-        "menu_bg": "#2b2f38",
-        "menu_fg": "#f3f4f6",
-        "menu_active_bg": "#1f6aa5",
+        "card_active_bg": "#17253b",
+        "muted_text": "#8b98ae",
+        "scroll_bg": "#121720",
+        "label_fg": "#e6edf3",
+        "log_bg": "#1b2230",
+        "item_bg": "#1b2230",
+        "item_border": "#2a3548",
+        "tab_seg_bg": "#0f141d",
+        "tab_sel_bg": "#2563eb",
+        "tab_sel_hover": "#1d4ed8",
+        "tab_unsel_bg": "#1c2432",
+        "tab_unsel_hover": "#283449",
+        "tab_text": "#f8fafc",
+        "opt_fg": "#1c2432",
+        "opt_btn": "#263247",
+        "opt_btn_hover": "#334155",
+        "opt_text": "#e6edf3",
+        "menu_bg": "#1b2230",
+        "menu_fg": "#e6edf3",
+        "menu_active_bg": "#2563eb",
         "menu_active_fg": "#ffffff",
     },
     "Light": {
+        "app_bg": "#edf1f7",
+        "surface_bg": "#ffffff",
+        "surface_border": "#d7e0ec",
+        "divider_bg": "#e2e8f0",
+        "status_bg": "#e6ecf5",
+        "input_bg": "#ffffff",
+        "input_border": "#cbd5e1",
         "tree_bg": "#ffffff",
-        "tree_fg": "#111827",
+        "tree_fg": "#0f172a",
         "tree_field_bg": "#ffffff",
         "tree_sel_bg": "#2563eb",
         "tree_sel_fg": "#ffffff",
-        "tree_head_bg": "#e2e8f0",
-        "tree_head_fg": "#0f172a",
-        "tree_head_active": "#cbd5e1",
+        "tree_head_bg": "#eef3f9",
+        "tree_head_fg": "#334155",
+        "tree_head_active": "#dde6f2",
         "row_overdue_bg": "#fee2e2",
         "row_overdue_fg": "#991b1b",
         "row_burning_bg": "#fef3c7",
         "row_burning_fg": "#92400e",
         "row_done_bg": "#f8fafc",
         "row_done_fg": "#94a3b8",
-        "row_alt_bg": "#f8fafc",
+        "row_alt_bg": "#f8fafd",
         "card_bg": "#ffffff",
-        "card_border": "#cbd5e1",
+        "card_hover_bg": "#f8fafd",
+        "card_border": "#d7e0ec",
+        "card_hover_border": "#94a3b8",
         "card_active_border": "#2563eb",
         "card_active_bg": "#eff6ff",
         "muted_text": "#64748b",
-        "scroll_bg": "#f1f5f9",
+        "scroll_bg": "#f4f7fb",
         "label_fg": "#0f172a",
         "log_bg": "#ffffff",
         "item_bg": "#ffffff",
-        "item_border": "#cbd5e1",
-        "tab_seg_bg": "#cbd5e1",
+        "item_border": "#dce4ef",
+        "tab_seg_bg": "#e2e8f0",
         "tab_sel_bg": "#2563eb",
         "tab_sel_hover": "#1d4ed8",
-        "tab_unsel_bg": "#64748b",
-        "tab_unsel_hover": "#475569",
+        "tab_unsel_bg": "#cbd5e1",
+        "tab_unsel_hover": "#94a3b8",
         "tab_text": "#ffffff",
+        "opt_fg": "#f1f5f9",
+        "opt_btn": "#dde5f0",
+        "opt_btn_hover": "#cbd5e1",
+        "opt_text": "#0f172a",
         "menu_bg": "#ffffff",
-        "menu_fg": "#111827",
+        "menu_fg": "#0f172a",
         "menu_active_bg": "#2563eb",
         "menu_active_fg": "#ffffff",
     },
@@ -2386,7 +2421,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
 # =============================================================================
 
 class DashboardCard(ctk.CTkFrame):
-    """Карточка KPI на верхней панели, работающая как интерактивный фильтр."""
+    """Современная карточка KPI с цветной верхней акцентной полосой и hover-откликом."""
 
     def __init__(
         self,
@@ -2396,47 +2431,96 @@ class DashboardCard(ctk.CTkFrame):
         accent_color: tuple[str, str],
         on_click: Callable[[str], None],
     ) -> None:
-        super().__init__(parent, corner_radius=10, border_width=2, cursor="hand2")
+        super().__init__(parent, corner_radius=12, border_width=1, cursor="hand2")
         self.filter_key = filter_key
         self.accent_color = accent_color
         self.on_click = on_click
         self.is_active = False
+        self._is_hovered = False
+        self._last_palette: dict[str, str] = THEME_PALETTES["Dark"]
+        self._theme_mode: str = "Dark"
 
         self.grid_columnconfigure(0, weight=1)
 
+        # Верхняя цветная акцентная полоска
+        self.accent_bar = ctk.CTkFrame(
+            self,
+            height=4,
+            corner_radius=2,
+            fg_color=accent_color,
+        )
+        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 4))
+
         self.lbl_title = ctk.CTkLabel(
             self,
-            text=title,
-            font=ctk.CTkFont(size=12, weight="bold"),
+            text=title.upper(),
+            font=ctk.CTkFont(size=10, weight="bold"),
             anchor="w",
         )
-        self.lbl_title.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        self.lbl_title.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 0))
 
         self.lbl_count = ctk.CTkLabel(
             self,
             text="0",
-            font=ctk.CTkFont(size=24, weight="bold"),
+            font=ctk.CTkFont(size=25, weight="bold"),
             text_color=accent_color,
             anchor="w",
         )
-        self.lbl_count.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self.lbl_count.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
 
-        for widget in (self, self.lbl_title, self.lbl_count):
+        for widget in (self, self.accent_bar, self.lbl_title, self.lbl_count):
             widget.bind("<Button-1>", self._handle_click)
+            widget.bind("<Enter>", self._handle_enter)
+            widget.bind("<Leave>", self._handle_leave)
 
     def _handle_click(self, _event: tk.Event) -> None:
         self.on_click(self.filter_key)
 
+    def _handle_enter(self, _event: tk.Event) -> None:
+        self._is_hovered = True
+        self._apply_visual_state()
+
+    def _handle_leave(self, _event: tk.Event) -> None:
+        self._is_hovered = False
+        self._apply_visual_state()
+
     def set_count(self, value: int) -> None:
         self.lbl_count.configure(text=str(value))
 
-    def set_active(self, active: bool, palette: dict[str, str]) -> None:
-        self.is_active = active
-        bg = palette["card_active_bg"] if active else palette["card_bg"]
-        border = palette["card_active_border"] if active else palette["card_border"]
-        self.configure(fg_color=bg, border_color=border)
+    def _apply_visual_state(self) -> None:
+        palette = self._last_palette
+        accent_hex = self.accent_color[1] if self._theme_mode == "Dark" else self.accent_color[0]
+        if self.is_active:
+            bg = palette["card_active_bg"]
+            border = accent_hex
+            bw = 2
+        elif self._is_hovered:
+            bg = palette["card_hover_bg"]
+            border = palette["card_hover_border"]
+            bw = 1
+        else:
+            bg = palette["card_bg"]
+            border = palette["card_border"]
+            bw = 1
+
+        self.configure(fg_color=bg, border_color=border, border_width=bw)
+        self.accent_bar.configure(bg_color=bg, fg_color=accent_hex)
         self.lbl_title.configure(fg_color=bg, bg_color=bg, text_color=palette["muted_text"])
-        self.lbl_count.configure(fg_color=bg, bg_color=bg)
+        self.lbl_count.configure(fg_color=bg, bg_color=bg, text_color=accent_hex)
+
+    def set_active(
+        self,
+        active: bool,
+        palette: dict[str, str],
+        theme_mode: Optional[str] = None,
+    ) -> None:
+        self.is_active = active
+        self._last_palette = palette
+        if theme_mode is not None:
+            self._theme_mode = theme_mode
+        else:
+            self._theme_mode = "Light" if palette.get("app_bg") == THEME_PALETTES["Light"]["app_bg"] else "Dark"
+        self._apply_visual_state()
 
 
 # =============================================================================
@@ -2495,7 +2579,10 @@ class LegalPlannerApp(ctk.CTk):
         self._search_after_id: Optional[str] = None
         self._suppress_tree_select: bool = False
 
-        # Реестры виджетов внутри прокручиваемой карточки для гарантированной перекраски при смене темы
+        # Реестры виджетов для гарантированной перекраски при переключении Темной/Светлой темы
+        self._surface_frames: list[ctk.CTkFrame] = []
+        self._divider_frames: list[ctk.CTkFrame] = []
+        self._tonal_option_menus: list[ctk.CTkOptionMenu] = []
         self._card_labels: list[ctk.CTkLabel] = []
         self._card_bg_widgets: list[Any] = []
         self._card_row_frames: list[ctk.CTkFrame] = []
@@ -2531,6 +2618,8 @@ class LegalPlannerApp(ctk.CTk):
         # Повторно синхронизируем тему CustomTkinter после построения всех виджетов
         ctk.set_appearance_mode(self.appearance_mode)
         self._apply_theme_styles()
+        # Разворачиваем окно на весь экран (оконный режим с заголовком и панелью задач)
+        self.after(15, self._maximize_window)
         self.after(80, self._ensure_theme_synced)
         if self._startup_db_warning:
             self.after(
@@ -2547,6 +2636,20 @@ class LegalPlannerApp(ctk.CTk):
             first_id = self.displayed_tasks[0]["id"]
             self._select_tree_row_by_id(first_id)
             self._load_task_into_detail(first_id)
+
+    def _maximize_window(self) -> None:
+        """Разворачивает главное окно на весь экран в оконном режиме (с заголовком и панелью задач)."""
+        if not self.winfo_exists():
+            return
+        try:
+            self.state("zoomed")
+        except tk.TclError:
+            try:
+                self.attributes("-zoomed", True)
+            except tk.TclError:
+                w = self.winfo_screenwidth()
+                h = self.winfo_screenheight()
+                self.geometry(f"{w}x{h}+0+0")
 
     # -------------------------------------------------------------------------
     # Работа с горячими клавишами Windows (RU/EN) и контекстным меню ПКМ
@@ -2668,111 +2771,171 @@ class LegalPlannerApp(ctk.CTk):
 
     def _build_top_panel(self) -> None:
         top_container = ctk.CTkFrame(self, fg_color="transparent")
-        top_container.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top_container.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 8))
         top_container.grid_columnconfigure(0, weight=1)
 
-        action_bar = ctk.CTkFrame(top_container, fg_color="transparent")
-        action_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        # 1. Верхняя бренд-панель и группа действий (единая elevated-карточка)
+        header_card = ctk.CTkFrame(
+            top_container,
+            corner_radius=12,
+            border_width=1,
+            fg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
+        header_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        header_card.grid_columnconfigure(0, weight=1)
+        self._surface_frames.append(header_card)
+
+        action_bar = ctk.CTkFrame(header_card, fg_color="transparent")
+        action_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
         action_bar.grid_columnconfigure(0, weight=1)
 
         title_box = ctk.CTkFrame(action_bar, fg_color="transparent")
         title_box.grid(row=0, column=0, sticky="w")
 
-        ctk.CTkLabel(
+        # Фирменный юридический значок-эмблема (Весы правосудия)
+        brand_badge = ctk.CTkFrame(
             title_box,
+            width=36,
+            height=36,
+            corner_radius=9,
+            fg_color=("#142238", "#1c2a42"),
+            border_width=1,
+            border_color=("#d4af37", "#eab308"),
+        )
+        brand_badge.pack(side="left", padx=(0, 10))
+        brand_badge.pack_propagate(False)
+        ctk.CTkLabel(
+            brand_badge,
+            text="⚖",
+            font=ctk.CTkFont(size=18, weight="bold"),
+            text_color=("#fbbf24", "#facc15"),
+        ).pack(expand=True)
+
+        title_text_col = ctk.CTkFrame(title_box, fg_color="transparent")
+        title_text_col.pack(side="left")
+
+        title_top_line = ctk.CTkFrame(title_text_col, fg_color="transparent")
+        title_top_line.pack(anchor="w")
+
+        ctk.CTkLabel(
+            title_top_line,
             text="Юридический планер",
-            font=ctk.CTkFont(size=20, weight="bold"),
+            font=ctk.CTkFont(size=18, weight="bold"),
+            text_color=LABEL_TEXT_COLOR,
         ).pack(side="left")
 
-        ctk.CTkLabel(
-            title_box,
-            text=f"  |  Задачник  •  v{APP_VERSION}",
-            font=ctk.CTkFont(size=13),
-            text_color=("#64748b", "#94a3b8"),
-        ).pack(side="left", pady=(3, 0))
+        ver_pill = ctk.CTkLabel(
+            title_top_line,
+            text=f"  v{APP_VERSION}  ",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#dbeafe", "#1e3a5f"),
+            text_color=("#1d4ed8", "#93c5fd"),
+            corner_radius=6,
+            height=20,
+        )
+        ver_pill.pack(side="left", padx=(8, 0))
 
+        ctk.CTkLabel(
+            title_text_col,
+            text="Рабочее место юрисконсульта • Контроль сроков, этапов и документов",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#8b98ae"),
+        ).pack(anchor="w")
+
+        # Правая панель действий с чистой визуальной иерархией
         buttons_box = ctk.CTkFrame(action_bar, fg_color="transparent")
         buttons_box.grid(row=0, column=1, sticky="e")
 
+        # Главная CTA-кнопка
         ctk.CTkButton(
             buttons_box,
             text="+ Новая задача",
-            width=124,
+            width=132,
             height=34,
+            corner_radius=8,
             font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color=("#16a34a", "#15803d"),
-            hover_color=("#15803d", "#166534"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#1d4ed8"),
+            text_color="#ffffff",
             command=self._start_new_task,
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 8))
+
+        sep1 = ctk.CTkFrame(buttons_box, width=1, height=24, fg_color=DIVIDER_BG)
+        sep1.pack(side="left", padx=(0, 8))
+        self._divider_frames.append(sep1)
+
+        tonal_btn_kw: dict[str, Any] = {
+            "height": 34,
+            "corner_radius": 8,
+            "border_width": 1,
+            "font": ctk.CTkFont(size=12, weight="bold"),
+            "fg_color": ("#f1f5f9", "#1c2432"),
+            "hover_color": ("#e2e8f0", "#263247"),
+            "border_color": ("#cbd5e1", "#2f3b52"),
+            "text_color": ("#1e293b", "#e6edf3"),
+        }
 
         ctk.CTkButton(
             buttons_box,
             text="Excel (CSV)",
-            width=98,
-            height=34,
-            fg_color=("#2563eb", "#1d4ed8"),
-            hover_color=("#1d4ed8", "#1e40af"),
+            width=96,
             command=self._export_csv,
-        ).pack(side="left", padx=(0, 5))
+            **tonal_btn_kw,
+        ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             buttons_box,
             text="Печать (HTML)",
             width=112,
-            height=34,
-            fg_color=("#475569", "#334155"),
-            hover_color=("#334155", "#475569"),
             command=self._export_html,
-        ).pack(side="left", padx=(0, 5))
+            **tonal_btn_kw,
+        ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             buttons_box,
             text="Бэкап (.zip)",
-            width=94,
-            height=34,
-            fg_color=("#0f766e", "#0f766e"),
-            hover_color=("#115e59", "#115e59"),
+            width=96,
             command=self._create_backup,
-        ).pack(side="left", padx=(0, 5))
+            **tonal_btn_kw,
+        ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             buttons_box,
-            text="Перенос / Носитель",
-            width=142,
+            text="⇄ Перенос / Носитель",
+            width=154,
             height=34,
+            corner_radius=8,
+            border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#d97706", "#b45309"),
-            hover_color=("#b45309", "#92400e"),
+            fg_color=("#fef3c7", "#2b2112"),
+            hover_color=("#fde68a", "#3d2d16"),
+            border_color=("#f59e0b", "#b45309"),
+            text_color=("#92400e", "#fbbf24"),
             command=self._open_portable_sync,
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             buttons_box,
             text="База данных",
             width=102,
-            height=34,
-            fg_color=("#6366f1", "#4f46e5"),
-            hover_color=("#4f46e5", "#4338ca"),
             command=self._open_database_settings,
-        ).pack(side="left", padx=(0, 5))
+            **tonal_btn_kw,
+        ).pack(side="left", padx=(0, 6))
 
         initial_theme_btn_text = (
-            "Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+            "🌙 Тёмная" if self.appearance_mode == "Light" else "☀ Светлая"
         )
         self.btn_theme = ctk.CTkButton(
             buttons_box,
             text=initial_theme_btn_text,
-            width=106,
-            height=34,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("#1e293b", "#e2e8f0"),
-            border_color=("#94a3b8", "#475569"),
-            hover_color=("#e2e8f0", "#334155"),
+            width=96,
             command=self._toggle_theme,
+            **tonal_btn_kw,
         )
         self.btn_theme.pack(side="left")
 
+        # 2. Интерактивные KPI-карточки с цветным акцентом
         cards_row = ctk.CTkFrame(top_container, fg_color="transparent")
         cards_row.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
@@ -2797,18 +2960,29 @@ class LegalPlannerApp(ctk.CTk):
             card.grid(row=0, column=idx, sticky="ew", padx=(0, pad_right))
             self.dashboard_cards[key] = card
 
-        filter_bar = ctk.CTkFrame(top_container, corner_radius=8)
+        # 3. Панель поиска и фильтров (elevated-карточка)
+        filter_bar = ctk.CTkFrame(
+            top_container,
+            corner_radius=12,
+            border_width=1,
+            fg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
         filter_bar.grid(row=2, column=0, sticky="ew")
         filter_bar.grid_columnconfigure(0, weight=1)
+        self._surface_frames.append(filter_bar)
 
         self.var_search = tk.StringVar()
         self.entry_search = ctk.CTkEntry(
             filter_bar,
             textvariable=self.var_search,
-            placeholder_text="Поиск по задаче, контрагенту, № дела, договору, описанию или ID...",
-            height=32,
+            placeholder_text="🔍  Поиск по задаче, контрагенту, № дела, договору, описанию или ID...",
+            height=34,
+            corner_radius=8,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
         )
-        self.entry_search.grid(row=0, column=0, sticky="ew", padx=(8, 6), pady=8)
+        self.entry_search.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=(9, 7))
         self._bind_context_menu(self.entry_search)
         self.var_search.trace_add("write", self._on_search_changed)
 
@@ -2818,10 +2992,12 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *CATEGORIES],
             variable=self.var_filter_cat,
             width=175,
-            height=32,
+            height=34,
+            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_cat.grid(row=0, column=1, padx=(0, 6), pady=8)
+        self.opt_filter_cat.grid(row=0, column=1, padx=(0, 6), pady=(9, 7))
+        self._tonal_option_menus.append(self.opt_filter_cat)
 
         self.var_filter_status = tk.StringVar(value="Все")
         self.opt_filter_status = ctk.CTkOptionMenu(
@@ -2829,10 +3005,12 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *STATUSES],
             variable=self.var_filter_status,
             width=148,
-            height=32,
+            height=34,
+            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_status.grid(row=0, column=2, padx=(0, 6), pady=8)
+        self.opt_filter_status.grid(row=0, column=2, padx=(0, 6), pady=(9, 7))
+        self._tonal_option_menus.append(self.opt_filter_status)
 
         self.var_filter_prio = tk.StringVar(value="Все")
         self.opt_filter_prio = ctk.CTkOptionMenu(
@@ -2840,46 +3018,59 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *PRIORITIES],
             variable=self.var_filter_prio,
             width=175,
-            height=32,
+            height=34,
+            corner_radius=8,
             command=lambda _v: self._refresh_task_list(),
         )
-        self.opt_filter_prio.grid(row=0, column=3, padx=(0, 10), pady=8)
+        self.opt_filter_prio.grid(row=0, column=3, padx=(0, 10), pady=(9, 7))
+        self._tonal_option_menus.append(self.opt_filter_prio)
 
         self.var_hide_done = tk.BooleanVar(value=False)
         self.sw_hide_done = ctk.CTkSwitch(
             filter_bar,
             text="Скрыть выполненные",
             variable=self.var_hide_done,
+            progress_color="#2563eb",
             command=self._refresh_task_list,
         )
-        self.sw_hide_done.grid(row=0, column=4, padx=(0, 10), pady=8)
+        self.sw_hide_done.grid(row=0, column=4, padx=(0, 10), pady=(9, 7))
 
         ctk.CTkButton(
             filter_bar,
-            text="Сбросить фильтры",
-            width=130,
-            height=32,
-            fg_color=("#cbd5e1", "#3b4252"),
-            hover_color=("#94a3b8", "#4c566a"),
-            text_color=("#0f172a", "#f8fafc"),
+            text="Сбросить",
+            width=96,
+            height=34,
+            corner_radius=8,
+            border_width=1,
+            fg_color="transparent",
+            border_color=("#cbd5e1", "#334155"),
+            hover_color=("#e2e8f0", "#263247"),
+            text_color=("#334155", "#cbd5e1"),
             command=self._reset_filters,
-        ).grid(row=0, column=5, padx=(0, 8), pady=8)
+        ).grid(row=0, column=5, padx=(0, 10), pady=(9, 7))
+
+        # Тонкий разделитель между строками фильтров
+        filter_div = ctk.CTkFrame(filter_bar, height=1, fg_color=DIVIDER_BG)
+        filter_div.grid(row=1, column=0, columnspan=6, sticky="ew", padx=10, pady=(0, 6))
+        self._divider_frames.append(filter_div)
 
         # Вторая строка панели фильтров: независимая выборка по дате создания (С / ПО / диапазон)
         date_filter_row = ctk.CTkFrame(filter_bar, fg_color="transparent")
-        date_filter_row.grid(row=1, column=0, columnspan=6, sticky="ew", padx=8, pady=(0, 7))
+        date_filter_row.grid(row=2, column=0, columnspan=6, sticky="ew", padx=10, pady=(0, 8))
         date_filter_row.grid_columnconfigure(10, weight=1)
 
         ctk.CTkLabel(
             date_filter_row,
             text="Дата создания:",
             font=ctk.CTkFont(size=12, weight="bold"),
-        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+            text_color=("#475569", "#94a3b8"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
 
         ctk.CTkLabel(
             date_filter_row,
             text="с",
             font=ctk.CTkFont(size=12),
+            text_color=("#64748b", "#94a3b8"),
         ).grid(row=0, column=1, padx=(0, 4))
 
         self.var_created_from = tk.StringVar()
@@ -2887,8 +3078,11 @@ class LegalPlannerApp(ctk.CTk):
             date_filter_row,
             textvariable=self.var_created_from,
             placeholder_text="ДД.ММ.ГГГГ",
-            width=98,
+            width=100,
             height=28,
+            corner_radius=7,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
         )
         self.entry_created_from.grid(row=0, column=2, padx=(0, 3))
         self._bind_context_menu(self.entry_created_from)
@@ -2899,8 +3093,9 @@ class LegalPlannerApp(ctk.CTk):
             text="📅",
             width=28,
             height=28,
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            corner_radius=7,
+            fg_color=("#eef2f8", "#1c2432"),
+            hover_color=("#dce4f0", "#263247"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._pick_created_from_date,
         ).grid(row=0, column=3, padx=(0, 2))
@@ -2908,10 +3103,11 @@ class LegalPlannerApp(ctk.CTk):
         ctk.CTkButton(
             date_filter_row,
             text="✕",
-            width=26,
+            width=24,
             height=28,
+            corner_radius=7,
             fg_color="transparent",
-            hover_color=("#e2e8f0", "#334155"),
+            hover_color=("#e2e8f0", "#263247"),
             text_color=("#64748b", "#94a3b8"),
             command=lambda: self._set_created_from_date(""),
         ).grid(row=0, column=4, padx=(0, 12))
@@ -2920,6 +3116,7 @@ class LegalPlannerApp(ctk.CTk):
             date_filter_row,
             text="по",
             font=ctk.CTkFont(size=12),
+            text_color=("#64748b", "#94a3b8"),
         ).grid(row=0, column=5, padx=(0, 4))
 
         self.var_created_to = tk.StringVar()
@@ -2927,8 +3124,11 @@ class LegalPlannerApp(ctk.CTk):
             date_filter_row,
             textvariable=self.var_created_to,
             placeholder_text="ДД.ММ.ГГГГ",
-            width=98,
+            width=100,
             height=28,
+            corner_radius=7,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
         )
         self.entry_created_to.grid(row=0, column=6, padx=(0, 3))
         self._bind_context_menu(self.entry_created_to)
@@ -2939,8 +3139,9 @@ class LegalPlannerApp(ctk.CTk):
             text="📅",
             width=28,
             height=28,
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
+            corner_radius=7,
+            fg_color=("#eef2f8", "#1c2432"),
+            hover_color=("#dce4f0", "#263247"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._pick_created_to_date,
         ).grid(row=0, column=7, padx=(0, 2))
@@ -2948,10 +3149,11 @@ class LegalPlannerApp(ctk.CTk):
         ctk.CTkButton(
             date_filter_row,
             text="✕",
-            width=26,
+            width=24,
             height=28,
+            corner_radius=7,
             fg_color="transparent",
-            hover_color=("#e2e8f0", "#334155"),
+            hover_color=("#e2e8f0", "#263247"),
             text_color=("#64748b", "#94a3b8"),
             command=lambda: self._set_created_to_date(""),
         ).grid(row=0, column=8, padx=(0, 10))
@@ -2974,16 +3176,19 @@ class LegalPlannerApp(ctk.CTk):
                 text=q_label,
                 width=68,
                 height=26,
+                corner_radius=7,
+                border_width=1,
                 font=ctk.CTkFont(size=11),
-                fg_color=("#e2e8f0", "#334155"),
-                hover_color=("#cbd5e1", "#475569"),
-                text_color=("#0f172a", "#f8fafc"),
+                fg_color=("#f1f5f9", "#1c2432"),
+                hover_color=("#e2e8f0", "#263247"),
+                border_color=("#cbd5e1", "#2f3b52"),
+                text_color=("#1e293b", "#cbd5e1"),
                 command=lambda d=q_days: self._apply_quick_created_range(d),
-            ).pack(side="left", padx=(4, 0))
+            ).pack(side="left", padx=(5, 0))
 
     def _build_main_workspace(self) -> None:
         workspace = ctk.CTkFrame(self, fg_color="transparent")
-        workspace.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 6))
+        workspace.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 8))
         workspace.grid_rowconfigure(0, weight=1)
         workspace.grid_columnconfigure(0, weight=6, uniform="workspace_split")
         workspace.grid_columnconfigure(1, weight=4, uniform="workspace_split")
@@ -2992,19 +3197,27 @@ class LegalPlannerApp(ctk.CTk):
         self._build_right_detail_panel(workspace)
 
     def _build_left_table_panel(self, parent: tk.Misc) -> None:
-        left_frame = ctk.CTkFrame(parent, corner_radius=10)
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left_frame = ctk.CTkFrame(
+            parent,
+            corner_radius=12,
+            border_width=1,
+            fg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         left_frame.grid_rowconfigure(1, weight=1)
         left_frame.grid_columnconfigure(0, weight=1)
+        self._surface_frames.append(left_frame)
 
         header_row = ctk.CTkFrame(left_frame, fg_color="transparent")
-        header_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        header_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
         header_row.grid_columnconfigure(0, weight=1)
 
         self.lbl_table_header = ctk.CTkLabel(
             header_row,
             text="Реестр задач (0)",
             font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=LABEL_TEXT_COLOR,
             anchor="w",
         )
         self.lbl_table_header.grid(row=0, column=0, sticky="w")
@@ -3012,27 +3225,30 @@ class LegalPlannerApp(ctk.CTk):
         self.lbl_active_slice = ctk.CTkLabel(
             header_row,
             text="",
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=12, weight="bold"),
             text_color=("#2563eb", "#60a5fa"),
             anchor="e",
         )
-        self.lbl_active_slice.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self.lbl_active_slice.grid(row=0, column=1, sticky="e", padx=(0, 10))
 
         self.btn_renumber_ids = ctk.CTkButton(
             header_row,
             text="Нумерация 1..N",
-            width=116,
-            height=26,
-            font=ctk.CTkFont(size=11),
-            fg_color=("#e2e8f0", "#334155"),
-            hover_color=("#cbd5e1", "#475569"),
-            text_color=("#0f172a", "#f8fafc"),
+            width=118,
+            height=28,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1f5f9", "#1c2432"),
+            hover_color=("#e2e8f0", "#263247"),
+            border_color=("#cbd5e1", "#2f3b52"),
+            text_color=("#1e293b", "#cbd5e1"),
             command=self._renumber_all_tasks,
         )
         self.btn_renumber_ids.grid(row=0, column=2, sticky="e")
 
         tree_box = ctk.CTkFrame(left_frame, fg_color="transparent")
-        tree_box.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        tree_box.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         tree_box.grid_rowconfigure(0, weight=1)
         tree_box.grid_columnconfigure(0, weight=1)
 
@@ -3072,19 +3288,27 @@ class LegalPlannerApp(ctk.CTk):
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
 
     def _build_right_detail_panel(self, parent: tk.Misc) -> None:
-        right_frame = ctk.CTkFrame(parent, corner_radius=10)
-        right_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right_frame = ctk.CTkFrame(
+            parent,
+            corner_radius=12,
+            border_width=1,
+            fg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
+        right_frame.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         right_frame.grid_rowconfigure(1, weight=1)
         right_frame.grid_columnconfigure(0, weight=1)
+        self._surface_frames.append(right_frame)
 
         detail_top = ctk.CTkFrame(right_frame, fg_color="transparent")
-        detail_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        detail_top.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 2))
         detail_top.grid_columnconfigure(0, weight=1)
 
         self.lbl_detail_title = ctk.CTkLabel(
             detail_top,
             text="Карточка задачи",
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=LABEL_TEXT_COLOR,
             anchor="w",
         )
         self.lbl_detail_title.grid(row=0, column=0, sticky="w")
@@ -3093,13 +3317,19 @@ class LegalPlannerApp(ctk.CTk):
             detail_top,
             text="",
             font=ctk.CTkFont(size=11),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#64748b", "#8b98ae"),
             anchor="e",
         )
         self.lbl_detail_meta.grid(row=0, column=1, sticky="e")
 
-        self.tabview = ctk.CTkTabview(right_frame, corner_radius=8, fg_color=SCROLL_BG)
-        self.tabview.grid(row=1, column=0, sticky="nsew", padx=8, pady=(2, 8))
+        self.tabview = ctk.CTkTabview(
+            right_frame,
+            corner_radius=10,
+            border_width=1,
+            border_color=SURFACE_BORDER,
+            fg_color=SCROLL_BG,
+        )
+        self.tabview.grid(row=1, column=0, sticky="nsew", padx=10, pady=(2, 10))
 
         self.tab_card = self.tabview.add("Карточка")
         self.tab_subtasks = self.tabview.add("Этапы")
@@ -3151,6 +3381,10 @@ class LegalPlannerApp(ctk.CTk):
         self.entry_task_id = ctk.CTkEntry(
             id_title_row,
             width=82,
+            height=32,
+            corner_radius=8,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
             bg_color=SCROLL_BG,
             placeholder_text="Авто",
         )
@@ -3160,6 +3394,10 @@ class LegalPlannerApp(ctk.CTk):
 
         self.entry_title = ctk.CTkEntry(
             id_title_row,
+            height=32,
+            corner_radius=8,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
             bg_color=SCROLL_BG,
             placeholder_text="Например: Подготовить отзыв на исковое заявление...",
         )
@@ -3172,6 +3410,10 @@ class LegalPlannerApp(ctk.CTk):
         ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2))
         self.entry_entity = ctk.CTkEntry(
             self.form_scroll,
+            height=32,
+            corner_radius=8,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
             bg_color=SCROLL_BG,
             placeholder_text="ООО «Ромашка» / Дело № А32-12345/2026 / КН 23:43:...",
         )
@@ -3191,20 +3433,24 @@ class LegalPlannerApp(ctk.CTk):
             self.form_scroll,
             values=list(CATEGORIES),
             variable=self.var_category,
+            corner_radius=8,
             bg_color=SCROLL_BG,
         )
         self.opt_category.grid(row=5, column=0, sticky="ew", padx=4, pady=(0, 8))
         self._card_bg_widgets.append(self.opt_category)
+        self._tonal_option_menus.append(self.opt_category)
 
         self.var_status = tk.StringVar(value=STATUSES[0])
         self.opt_status = ctk.CTkOptionMenu(
             self.form_scroll,
             values=list(STATUSES),
             variable=self.var_status,
+            corner_radius=8,
             bg_color=SCROLL_BG,
         )
         self.opt_status.grid(row=5, column=1, sticky="ew", padx=4, pady=(0, 8))
         self._card_bg_widgets.append(self.opt_status)
+        self._tonal_option_menus.append(self.opt_status)
 
         self._make_card_label(self.form_scroll, "Приоритет").grid(
             row=6, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
@@ -3214,10 +3460,12 @@ class LegalPlannerApp(ctk.CTk):
             self.form_scroll,
             values=list(PRIORITIES),
             variable=self.var_priority,
+            corner_radius=8,
             bg_color=SCROLL_BG,
         )
         self.opt_priority.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 8))
         self._card_bg_widgets.append(self.opt_priority)
+        self._tonal_option_menus.append(self.opt_priority)
 
         self._make_card_label(self.form_scroll, "Дедлайн (ДД.ММ.ГГГГ)").grid(
             row=8, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 2)
@@ -3229,7 +3477,13 @@ class LegalPlannerApp(ctk.CTk):
         self._card_row_frames.append(deadline_row)
 
         self.entry_deadline = ctk.CTkEntry(
-            deadline_row, bg_color=SCROLL_BG, placeholder_text="ДД.ММ.ГГГГ"
+            deadline_row,
+            height=32,
+            corner_radius=8,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            bg_color=SCROLL_BG,
+            placeholder_text="ДД.ММ.ГГГГ",
         )
         self.entry_deadline.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._bind_context_menu(self.entry_deadline)
@@ -3305,7 +3559,14 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_open_desc_modal)
 
         self.txt_description = ctk.CTkTextbox(
-            self.form_scroll, height=170, wrap="word", bg_color=SCROLL_BG
+            self.form_scroll,
+            height=170,
+            wrap="word",
+            corner_radius=8,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            bg_color=SCROLL_BG,
         )
         self.desc_toolbar = RichTextToolbar(
             self.form_scroll,
@@ -3491,7 +3752,15 @@ class LegalPlannerApp(ctk.CTk):
         input_frame.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
         input_frame.grid_columnconfigure(0, weight=1)
 
-        self.txt_new_log = ctk.CTkTextbox(input_frame, height=74, wrap="word")
+        self.txt_new_log = ctk.CTkTextbox(
+            input_frame,
+            height=74,
+            wrap="word",
+            corner_radius=8,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+        )
         self.log_toolbar = RichTextToolbar(
             input_frame,
             target_textbox=self.txt_new_log,
@@ -3533,29 +3802,33 @@ class LegalPlannerApp(ctk.CTk):
         self.scroll_logs.grid_columnconfigure(0, weight=1)
 
     def _build_status_bar(self) -> None:
-        bar = ctk.CTkFrame(self, height=28, corner_radius=0)
-        bar.grid(row=2, column=0, sticky="ew")
-        bar.grid_columnconfigure(0, weight=1)
-        bar.grid_columnconfigure(1, weight=0)
+        self.status_bar_frame = ctk.CTkFrame(self, height=30, corner_radius=0)
+        self.status_bar_frame.grid(row=2, column=0, sticky="ew")
+        self.status_bar_frame.grid_columnconfigure(0, weight=1)
+        self.status_bar_frame.grid_columnconfigure(1, weight=0)
+
+        top_line = ctk.CTkFrame(self.status_bar_frame, height=1, fg_color=DIVIDER_BG)
+        top_line.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._divider_frames.append(top_line)
 
         self.lbl_status_bar = ctk.CTkLabel(
-            bar,
-            text=f"База данных: {self.db.db_path}",
+            self.status_bar_frame,
+            text=f"●  База данных: {self.db.db_path}",
             font=ctk.CTkFont(size=11),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#475569", "#8b98ae"),
             anchor="w",
         )
-        self.lbl_status_bar.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=3)
+        self.lbl_status_bar.grid(row=1, column=0, sticky="ew", padx=(14, 8), pady=4)
 
         self.lbl_copyright = ctk.CTkLabel(
-            bar,
-            text=f"Версия {APP_VERSION} (Справка)   |   © Разработчик: {DEVELOPER_COPYRIGHT}",
+            self.status_bar_frame,
+            text=f"Версия {APP_VERSION} (Справка)   •   © Разработчик: {DEVELOPER_COPYRIGHT}",
             font=ctk.CTkFont(size=11),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#475569", "#8b98ae"),
             anchor="e",
             cursor="hand2",
         )
-        self.lbl_copyright.grid(row=0, column=1, sticky="e", padx=(8, 12), pady=3)
+        self.lbl_copyright.grid(row=1, column=1, sticky="e", padx=(8, 14), pady=4)
         self.lbl_copyright.bind("<Button-1>", lambda _e: self._open_user_guide())
 
     # -------------------------------------------------------------------------
@@ -3595,7 +3868,7 @@ class LegalPlannerApp(ctk.CTk):
                 f"Не удалось сохранить выбранную тему в базе данных:\n{exc}",
             )
         self.btn_theme.configure(
-            text="Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+            text="🌙 Тёмная" if self.appearance_mode == "Light" else "☀ Светлая"
         )
         self._apply_theme_styles()
         if self.current_task_id is not None:
@@ -3609,6 +3882,31 @@ class LegalPlannerApp(ctk.CTk):
         palette = THEME_PALETTES[self.appearance_mode]
         scroll_bg = palette["scroll_bg"]
 
+        self.configure(fg_color=palette["app_bg"])
+
+        for surf in self._surface_frames:
+            if surf.winfo_exists():
+                surf.configure(
+                    fg_color=palette["surface_bg"],
+                    border_color=palette["surface_border"],
+                )
+
+        for div in self._divider_frames:
+            if div.winfo_exists():
+                div.configure(fg_color=palette["divider_bg"])
+
+        if hasattr(self, "status_bar_frame") and self.status_bar_frame.winfo_exists():
+            self.status_bar_frame.configure(fg_color=palette["status_bg"])
+
+        for opt in self._tonal_option_menus:
+            if opt.winfo_exists():
+                opt.configure(
+                    fg_color=palette["opt_fg"],
+                    button_color=palette["opt_btn"],
+                    button_hover_color=palette["opt_btn_hover"],
+                    text_color=palette["opt_text"],
+                )
+
         try:
             self.style.theme_use("clam")
         except tk.TclError:
@@ -3620,7 +3918,7 @@ class LegalPlannerApp(ctk.CTk):
             foreground=palette["tree_fg"],
             fieldbackground=palette["tree_field_bg"],
             borderwidth=0,
-            rowheight=30,
+            rowheight=34,
             font=("Segoe UI", 10),
         )
         self.style.map(
@@ -3634,7 +3932,7 @@ class LegalPlannerApp(ctk.CTk):
             foreground=palette["tree_head_fg"],
             relief="flat",
             borderwidth=0,
-            padding=(6, 7),
+            padding=(8, 9),
             font=("Segoe UI", 10, "bold"),
         )
         self.style.map(
@@ -3649,11 +3947,16 @@ class LegalPlannerApp(ctk.CTk):
         self.tree.tag_configure("normal_odd", background=palette["row_alt_bg"], foreground=palette["tree_fg"])
 
         for key, card in self.dashboard_cards.items():
-            card.set_active(key == self.active_dashboard_filter, palette)
+            card.set_active(
+                key == self.active_dashboard_filter,
+                palette,
+                theme_mode=self.appearance_mode,
+            )
 
         # Явное обновление стилей вкладок и прокручиваемых областей (исправление бага темного фона в светлой теме)
         self.tabview.configure(
             fg_color=scroll_bg,
+            border_color=palette["surface_border"],
             segmented_button_fg_color=palette["tab_seg_bg"],
             segmented_button_selected_color=palette["tab_sel_bg"],
             segmented_button_selected_hover_color=palette["tab_sel_hover"],
@@ -3717,7 +4020,11 @@ class LegalPlannerApp(ctk.CTk):
 
         palette = THEME_PALETTES[self.appearance_mode]
         for key, card in self.dashboard_cards.items():
-            card.set_active(key == self.active_dashboard_filter, palette)
+            card.set_active(
+                key == self.active_dashboard_filter,
+                palette,
+                theme_mode=self.appearance_mode,
+            )
 
         self._refresh_task_list(keep_selection_id=self.current_task_id)
 
@@ -3804,7 +4111,7 @@ class LegalPlannerApp(ctk.CTk):
 
         palette = THEME_PALETTES[self.appearance_mode]
         for card in self.dashboard_cards.values():
-            card.set_active(False, palette)
+            card.set_active(False, palette, theme_mode=self.appearance_mode)
 
         self._refresh_task_list(keep_selection_id=self.current_task_id)
 
@@ -4932,28 +5239,51 @@ class LegalPlannerApp(ctk.CTk):
             messagebox.showerror("Ошибка экспорта CSV", str(exc))
 
     def _export_html(self) -> None:
-        default_name = f"legal_report_{datetime.now().strftime('%Y%m%d_%H%M')}.html"
-        file_path = filedialog.asksaveasfilename(
-            title="Сохранить отчет на печать (HTML)",
-            initialdir=self.db.base_dir,
-            initialfile=default_name,
-            defaultextension=".html",
-            filetypes=[("HTML-отчет (*.html)", "*.html")],
-        )
-        if not file_path:
-            return
+        """Формирует HTML-отчет во временном каталоге и сразу открывает его в браузере по умолчанию."""
         try:
+            reports_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_PrintReports")
+            os.makedirs(reports_dir, exist_ok=True)
+
+            # Поддерживаем чистоту временной папки: оставляем не более 10 последних печатных форм
+            try:
+                existing = sorted(
+                    (
+                        os.path.join(reports_dir, fn)
+                        for fn in os.listdir(reports_dir)
+                        if fn.lower().endswith(".html")
+                    ),
+                    key=os.path.getmtime,
+                    reverse=True,
+                )
+                for stale in existing[10:]:
+                    try:
+                        os.remove(stale)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+
+            report_name = f"legal_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
+            temp_html_path = os.path.join(reports_dir, report_name)
+
             saved_path = self.db.export_to_html(
-                file_path,
+                temp_html_path,
                 tasks=self.displayed_tasks,
                 filter_summary=self._build_filter_summary(),
             )
-            self._set_status(f"Сформирован HTML-отчет: {saved_path}")
-            if messagebox.askyesno(
-                "Отчет готов",
-                f"Отчет сохранен:\n{saved_path}\n\nОткрыть в браузере для просмотра и печати?",
-            ):
+
+            opened = False
+            try:
+                opened = webbrowser.open(Path(saved_path).as_uri(), new=2)
+            except Exception:
+                opened = False
+
+            if not opened:
                 open_path_in_os(saved_path)
+
+            self._set_status(
+                f"Печатная форма открыта в браузере (задач в отчёте: {len(self.displayed_tasks)})."
+            )
         except Exception as exc:
             messagebox.showerror("Ошибка формирования отчета", str(exc))
 
@@ -4984,7 +5314,7 @@ class LegalPlannerApp(ctk.CTk):
                 self.appearance_mode = target_theme
                 ctk.set_appearance_mode(self.appearance_mode)
                 self.btn_theme.configure(
-                    text="Темная тема" if self.appearance_mode == "Light" else "Светлая тема"
+                    text="🌙 Тёмная" if self.appearance_mode == "Light" else "☀ Светлая"
                 )
         else:
             try:
@@ -5067,7 +5397,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _set_status(self, message: str) -> None:
         self.lbl_status_bar.configure(
-            text=f"{message}   |   База: {self.db.db_path}"
+            text=f"●  {message}   •   База: {self.db.db_path}"
         )
 
 

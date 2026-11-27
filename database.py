@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.1"
+APP_VERSION: str = "2.2"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -2107,112 +2107,168 @@ class DatabaseManager:
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{html.escape(report_title)} — {html.escape(generated_at)}</title>
     <style>
         @page {{
             size: A4 landscape;
-            margin: 12mm;
+            margin: 11mm;
         }}
         * {{
             box-sizing: border-box;
         }}
         body {{
-            font-family: "Segoe UI", Arial, sans-serif;
+            font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
             font-size: 12px;
-            color: #1e293b;
-            background: #ffffff;
+            color: #0f172a;
+            background: #f1f5f9;
             margin: 0;
-            padding: 18px;
+            padding: 20px;
+            line-height: 1.45;
+        }}
+        .sheet {{
+            max-width: 1380px;
+            margin: 0 auto;
+            background: #ffffff;
+            border: 1px solid #dbe2ea;
+            border-radius: 12px;
+            padding: 22px 24px;
+            box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
         }}
         .header {{
             display: flex;
             justify-content: space-between;
-            align-items: flex-end;
-            border-bottom: 2px solid #1e3a5f;
-            padding-bottom: 10px;
-            margin-bottom: 14px;
+            align-items: center;
+            gap: 16px;
+            border-bottom: 2px solid #0f172a;
+            padding-bottom: 14px;
+            margin-bottom: 16px;
+        }}
+        .brand-row {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }}
+        .brand-badge {{
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #0f172a, #1e3a5f);
+            border: 1.5px solid #d4af37;
+            color: #fbbf24;
+            font-size: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
         }}
         .header h1 {{
-            margin: 0 0 4px 0;
+            margin: 0 0 3px 0;
             font-size: 20px;
+            font-weight: 700;
             color: #0f172a;
+            letter-spacing: -0.2px;
         }}
         .meta {{
             color: #475569;
-            font-size: 11px;
+            font-size: 11.5px;
+        }}
+        .header-actions {{
+            display: flex;
+            gap: 8px;
+            flex-shrink: 0;
+        }}
+        .print-btn {{
+            background: linear-gradient(135deg, #2563eb, #1d4ed8);
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 9px 16px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+        }}
+        .print-btn:hover {{
+            background: linear-gradient(135deg, #1d4ed8, #1e40af);
         }}
         .kpi-grid {{
-            display: flex;
+            display: grid;
+            grid-template-columns: repeat(6, minmax(120px, 1fr));
             gap: 10px;
-            margin-bottom: 14px;
-            flex-wrap: wrap;
+            margin-bottom: 16px;
         }}
         .kpi-card {{
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
-            padding: 8px 12px;
-            min-width: 145px;
+            border: 1px solid #e2e8f0;
+            border-top: 3px solid #2563eb;
+            border-radius: 8px;
+            padding: 9px 12px;
             background: #f8fafc;
         }}
         .kpi-card .kpi-label {{
             font-size: 10px;
+            font-weight: 700;
             color: #64748b;
             text-transform: uppercase;
-            letter-spacing: 0.4px;
+            letter-spacing: 0.45px;
         }}
         .kpi-card .kpi-val {{
-            font-size: 18px;
+            font-size: 20px;
             font-weight: 700;
             margin-top: 2px;
             color: #0f172a;
         }}
-        .kpi-danger .kpi-val {{ color: #b91c1c; }}
+        .kpi-warn {{ border-top-color: #d97706; }}
         .kpi-warn .kpi-val {{ color: #b45309; }}
-        .kpi-crit .kpi-val {{ color: #7c2d12; }}
+        .kpi-danger {{ border-top-color: #dc2626; }}
+        .kpi-danger .kpi-val {{ color: #b91c1c; }}
+        .kpi-crit {{ border-top-color: #7c3aed; }}
+        .kpi-crit .kpi-val {{ color: #6d28d9; }}
+        .kpi-info {{ border-top-color: #0891b2; }}
+        .kpi-info .kpi-val {{ color: #0e7490; }}
+        .kpi-done {{ border-top-color: #16a34a; }}
         .kpi-done .kpi-val {{ color: #15803d; }}
-        .print-btn {{
-            background: #1d4ed8;
-            color: #ffffff;
-            border: none;
-            border-radius: 5px;
-            padding: 7px 14px;
-            font-size: 12px;
-            cursor: pointer;
-        }}
         table {{
             width: 100%;
             border-collapse: collapse;
+            border-radius: 8px;
+            overflow: hidden;
         }}
         th {{
-            background: #1e3a5f;
-            color: #ffffff;
+            background: #142238;
+            color: #f8fafc;
             text-align: left;
-            padding: 8px 8px;
+            padding: 9px 10px;
             font-size: 11px;
-            border: 1px solid #1e3a5f;
+            font-weight: 600;
+            letter-spacing: 0.25px;
+            border: 1px solid #1e293b;
         }}
         td {{
-            padding: 8px;
-            border: 1px solid #cbd5e1;
+            padding: 9px 10px;
+            border: 1px solid #dbe2ea;
             vertical-align: top;
         }}
         tr {{
             page-break-inside: avoid;
         }}
+        tbody tr:nth-child(even) {{
+            background-color: #fafcff;
+        }}
         .row-overdue {{
-            background-color: #fef2f2;
+            background-color: #fef2f2 !important;
         }}
         .row-burning {{
-            background-color: #fffbeb;
+            background-color: #fffbeb !important;
         }}
         .row-done {{
-            background-color: #f8fafc;
+            background-color: #f8fafc !important;
             color: #64748b;
         }}
-        .col-id {{ width: 42px; text-align: center; font-weight: 600; }}
-        .col-deadline {{ width: 115px; }}
-        .col-prio {{ width: 155px; }}
-        .col-status {{ width: 125px; }}
+        .col-id {{ width: 42px; text-align: center; font-weight: 700; color: #334155; }}
+        .col-deadline {{ width: 118px; }}
+        .col-prio {{ width: 160px; }}
+        .col-status {{ width: 135px; }}
         .task-title {{
             font-weight: 700;
             font-size: 13px;
@@ -2221,22 +2277,22 @@ class DatabaseManager:
         }}
         .row-done .task-title {{ color: #64748b; text-decoration: line-through; }}
         .entity-ref {{
-            font-size: 11px;
-            color: #1e40af;
+            font-size: 11.5px;
+            color: #1d4ed8;
             margin-bottom: 5px;
             font-weight: 600;
         }}
         .desc-text {{
             margin-bottom: 6px;
-            line-height: 1.38;
+            line-height: 1.42;
         }}
         .sub-list {{
-            margin: 4px 0 6px 0;
+            margin: 5px 0 6px 0;
             padding-left: 16px;
             list-style: none;
         }}
         .sub-list li {{
-            margin-bottom: 2px;
+            margin-bottom: 3px;
         }}
         .sub-done {{
             color: #64748b;
@@ -2245,9 +2301,10 @@ class DatabaseManager:
         .last-log {{
             font-size: 11px;
             background: #f1f5f9;
-            border-left: 3px solid #64748b;
-            padding: 4px 7px;
-            margin-top: 4px;
+            border-left: 3px solid #2563eb;
+            border-radius: 0 5px 5px 0;
+            padding: 5px 8px;
+            margin-top: 5px;
         }}
         .cat-label {{
             font-size: 11px;
@@ -2256,10 +2313,10 @@ class DatabaseManager:
         }}
         .tag {{
             display: inline-block;
-            padding: 2px 6px;
-            border-radius: 4px;
+            padding: 2px 7px;
+            border-radius: 5px;
             font-size: 10px;
-            font-weight: 600;
+            font-weight: 700;
             margin-top: 3px;
         }}
         .tag-danger {{ background: #fee2e2; color: #991b1b; }}
@@ -2267,65 +2324,86 @@ class DatabaseManager:
         .tag-crit {{ background: #ede9fe; color: #5b21b6; }}
         .tag-neutral {{ background: #e2e8f0; color: #334155; }}
         .muted {{ color: #64748b; font-size: 11px; }}
+        .footer {{
+            margin-top: 16px;
+            padding-top: 10px;
+            border-top: 1px solid #dbe2ea;
+            display: flex;
+            justify-content: space-between;
+            font-size: 10.5px;
+            color: #64748b;
+        }}
         @media print {{
-            body {{ padding: 0; }}
+            body {{ background: #ffffff; padding: 0; }}
+            .sheet {{ border: none; border-radius: 0; padding: 0; box-shadow: none; max-width: none; }}
             .print-btn {{ display: none; }}
+            .brand-badge, th, .kpi-card, .tag, .row-overdue, .row-burning {{
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }}
         }}
     </style>
 </head>
 <body>
-    <div class="header">
-        <div>
-            <h1>{html.escape(report_title)}</h1>
-            <div class="meta">Юридический планер v{html.escape(APP_VERSION)} &nbsp;|&nbsp; Сформировано: {html.escape(generated_at)} &nbsp;|&nbsp; Выборка: {html.escape(filter_summary)} &nbsp;|&nbsp; В отчете задач: {len(records)}</div>
+    <div class="sheet">
+        <div class="header">
+            <div class="brand-row">
+                <div class="brand-badge">&#9878;</div>
+                <div>
+                    <h1>{html.escape(report_title)}</h1>
+                    <div class="meta">Юридический планер v{html.escape(APP_VERSION)} &nbsp;|&nbsp; Сформировано: {html.escape(generated_at)} &nbsp;|&nbsp; Выборка: {html.escape(filter_summary)} &nbsp;|&nbsp; В отчете задач: {len(records)}</div>
+                </div>
+            </div>
+            <div class="header-actions">
+                <button class="print-btn" onclick="window.print()">Печать / Сохранить в PDF</button>
+            </div>
         </div>
-        <button class="print-btn" onclick="window.print()">Печать / Сохранить в PDF</button>
-    </div>
 
-    <div class="kpi-grid">
-        <div class="kpi-card">
-            <div class="kpi-label">Всего в работе</div>
-            <div class="kpi-val">{stats['active']}</div>
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label">Всего в работе</div>
+                <div class="kpi-val">{stats['active']}</div>
+            </div>
+            <div class="kpi-card kpi-warn">
+                <div class="kpi-label">Горит (&le; 3 дн.)</div>
+                <div class="kpi-val">{stats['burning']}</div>
+            </div>
+            <div class="kpi-card kpi-danger">
+                <div class="kpi-label">Просрочено</div>
+                <div class="kpi-val">{stats['overdue']}</div>
+            </div>
+            <div class="kpi-card kpi-crit">
+                <div class="kpi-label">Процессуальный срок</div>
+                <div class="kpi-val">{stats['procedural']}</div>
+            </div>
+            <div class="kpi-card kpi-info">
+                <div class="kpi-label">На согласовании</div>
+                <div class="kpi-val">{stats['approval']}</div>
+            </div>
+            <div class="kpi-card kpi-done">
+                <div class="kpi-label">Выполнено</div>
+                <div class="kpi-val">{stats['completed']}</div>
+            </div>
         </div>
-        <div class="kpi-card kpi-warn">
-            <div class="kpi-label">Горит (&le; 3 дн.)</div>
-            <div class="kpi-val">{stats['burning']}</div>
-        </div>
-        <div class="kpi-card kpi-danger">
-            <div class="kpi-label">Просрочено</div>
-            <div class="kpi-val">{stats['overdue']}</div>
-        </div>
-        <div class="kpi-card kpi-crit">
-            <div class="kpi-label">Процессуальный срок</div>
-            <div class="kpi-val">{stats['procedural']}</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">На согласовании</div>
-            <div class="kpi-val">{stats['approval']}</div>
-        </div>
-        <div class="kpi-card kpi-done">
-            <div class="kpi-label">Выполнено</div>
-            <div class="kpi-val">{stats['completed']}</div>
-        </div>
-    </div>
 
-    <table>
-        <thead>
-            <tr>
-                <th>ID</th>
-                <th>Дедлайн</th>
-                <th>Приоритет / Категория</th>
-                <th>Задача, правовая позиция, этапы и ход работы</th>
-                <th>Статус</th>
-            </tr>
-        </thead>
-        <tbody>
-            {table_body}
-        </tbody>
-    </table>
-    <div style="margin-top: 14px; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 10px; color: #64748b;">
-        <span>Юридический планер v{html.escape(APP_VERSION)}</span>
-        <span>&copy; Разработчик: {html.escape(DEVELOPER_COPYRIGHT)}</span>
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Дедлайн</th>
+                    <th>Приоритет / Категория</th>
+                    <th>Задача, правовая позиция, этапы и ход работы</th>
+                    <th>Статус</th>
+                </tr>
+            </thead>
+            <tbody>
+                {table_body}
+            </tbody>
+        </table>
+        <div class="footer">
+            <span>Юридический планер v{html.escape(APP_VERSION)}</span>
+            <span>&copy; Разработчик: {html.escape(DEVELOPER_COPYRIGHT)}</span>
+        </div>
     </div>
 </body>
 </html>

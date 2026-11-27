@@ -3,10 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.1"
+set "APP_VERSION=2.2"
 set "TAG_NAME=v%APP_VERSION%"
 set "DEFAULT_REPO=https://github.com/FallenNoise/LegalPlanner.git"
-set "DEFAULT_MSG=feat: release v%APP_VERSION% - async sync progress bar, created date column and independent from/to date filters"
+set "DEFAULT_MSG=feat: release v%APP_VERSION% - maximized windowed startup, instant browser HTML print, modern Executive UI redesign"
 
 echo ========================================================
 echo   Публикация LegalPlanner %TAG_NAME% на GitHub
