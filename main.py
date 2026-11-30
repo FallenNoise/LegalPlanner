@@ -40,6 +40,7 @@ from database import (
     PRIORITY_WEIGHTS,
     STATUSES,
     DatabaseManager,
+    format_file_size,
     get_base_dir,
     get_default_db_path,
     get_resource_path,
@@ -126,6 +127,10 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "log_bg": "#1b2230",
         "item_bg": "#1b2230",
         "item_border": "#2a3548",
+        "comment_bg": "#262015",
+        "comment_border": "#b45309",
+        "comment_title": "#fbbf24",
+        "comment_fg": "#fef3c7",
         "tab_seg_bg": "#0f141d",
         "tab_sel_bg": "#2563eb",
         "tab_sel_hover": "#1d4ed8",
@@ -180,6 +185,10 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "log_bg": "#ffffff",
         "item_bg": "#ffffff",
         "item_border": "#cbd5e1",
+        "comment_bg": "#fffbeb",
+        "comment_border": "#f59e0b",
+        "comment_title": "#b45309",
+        "comment_fg": "#78350f",
         "tab_seg_bg": "#dce4f0",
         "tab_sel_bg": "#2563eb",
         "tab_sel_hover": "#1d4ed8",
@@ -1431,10 +1440,12 @@ class RichTextModalDialog(ctk.CTkToplevel):
             return "break"
         return None
 
+    def _get_modal_size(self) -> tuple[int, int]:
+        return (690, 450)
+
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        width = 690
-        height = 450
+        width, height = self._get_modal_size()
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -1457,7 +1468,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
         container = ctk.CTkFrame(self, corner_radius=10)
         container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
         container.grid_columnconfigure(0, weight=1)
-        container.grid_rowconfigure(2, weight=1)
+        container.grid_rowconfigure(3, weight=1)
 
         header = ctk.CTkFrame(container, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
@@ -1480,7 +1491,17 @@ class RichTextModalDialog(ctk.CTkToplevel):
                 anchor="e",
             ).grid(row=0, column=extra_col, sticky="e")
 
-        self.txt_body = ctk.CTkTextbox(container, wrap="word", font=ctk.CTkFont(size=13))
+        self._build_extra_subheader(container)
+
+        self.txt_body = ctk.CTkTextbox(
+            container,
+            wrap="word",
+            corner_radius=8,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            font=ctk.CTkFont(size=13),
+        )
         self.toolbar = RichTextToolbar(
             container,
             target_textbox=self.txt_body,
@@ -1488,9 +1509,9 @@ class RichTextModalDialog(ctk.CTkToplevel):
             on_hint=self._show_hint,
             compact=False,
         )
-        self.toolbar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        self.toolbar.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
 
-        self.txt_body.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        self.txt_body.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 6))
         load_rich_text_into_widget(
             self.txt_body._textbox,
             markup=initial_markup,
@@ -1500,6 +1521,8 @@ class RichTextModalDialog(ctk.CTkToplevel):
         self.parent_app._bind_context_menu(self.txt_body)
         self.txt_body._textbox.bind("<Control-Return>", lambda _e: self._save_and_close())
 
+        self._build_extra_body(container)
+
         self.lbl_hint = ctk.CTkLabel(
             container,
             text="",
@@ -1507,10 +1530,10 @@ class RichTextModalDialog(ctk.CTkToplevel):
             text_color=("#d97706", "#fbbf24"),
             anchor="w",
         )
-        self.lbl_hint.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 4))
+        self.lbl_hint.grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 4))
 
         btn_row = ctk.CTkFrame(container, fg_color="transparent")
-        btn_row.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 10))
+        btn_row.grid(row=6, column=0, sticky="ew", padx=10, pady=(0, 10))
         btn_row.grid_columnconfigure(0, weight=1)
 
         ctk.CTkButton(
@@ -1523,30 +1546,44 @@ class RichTextModalDialog(ctk.CTkToplevel):
             command=self._save_and_close,
         ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
+        next_btn_col = self._build_extra_buttons(btn_row, start_col=1)
+
         ctk.CTkButton(
             btn_row,
             text="Копировать текст",
-            width=140,
+            width=136,
             height=34,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
             command=self._copy_text,
-        ).grid(row=0, column=1, padx=(0, 6))
+        ).grid(row=0, column=next_btn_col, padx=(0, 6))
 
         ctk.CTkButton(
             btn_row,
             text="Закрыть",
-            width=100,
+            width=96,
             height=34,
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"),
             command=self.destroy,
-        ).grid(row=0, column=2)
+        ).grid(row=0, column=next_btn_col + 1)
 
     def _build_extra_header(self, _header: ctk.CTkFrame) -> int:
         """Переопределяется в наследниках для добавления контролов в шапку модального окна."""
         return 1
+
+    def _build_extra_subheader(self, _container: ctk.CTkFrame) -> None:
+        """Опциональный блок сразу под шапкой модального окна (row=1)."""
+        return None
+
+    def _build_extra_body(self, _container: ctk.CTkFrame) -> None:
+        """Опциональный блок под основным редактором текста (row=4)."""
+        return None
+
+    def _build_extra_buttons(self, _btn_row: ctk.CTkFrame, start_col: int) -> int:
+        """Опциональные дополнительные кнопки в нижней панели модального окна."""
+        return start_col
 
     def _show_hint(self, text: str) -> None:
         if not self.winfo_exists():
@@ -1581,20 +1618,22 @@ class RichTextModalDialog(ctk.CTkToplevel):
 
 
 class SubtaskDetailDialog(RichTextModalDialog):
-    """Модальное окно для просмотра, форматирования, редактирования текста и позиции этапа."""
+    """Модальное окно для просмотра, форматирования, редактирования текста, комментария и позиции этапа."""
 
     def __init__(
         self,
         parent: "LegalPlannerApp",
         subtask: dict[str, Any],
-        on_save: Callable[[int, str, Optional[int]], None],
+        on_save: Callable[[int, str, str, Optional[int]], None],
         current_index: int = 0,
         total_count: int = 1,
     ) -> None:
         self._subtask_id = int(subtask["id"])
         self._current_index = max(0, int(current_index))
         self._total_count = max(1, int(total_count))
+        self._initial_comment = str(subtask.get("comment", "") or "")
         self._var_pos: Optional[tk.StringVar] = None
+        self.txt_comment: Optional[ctk.CTkTextbox] = None
         is_done = bool(subtask.get("is_done"))
 
         def _handle_save(markup: str) -> None:
@@ -1605,7 +1644,12 @@ class SubtaskDetailDialog(RichTextModalDialog):
                     chosen_idx = int(raw_val) - 1
                     if 0 <= chosen_idx < self._total_count and chosen_idx != self._current_index:
                         target_idx = chosen_idx
-            on_save(self._subtask_id, markup, target_idx)
+            comment_markup = (
+                serialize_rich_text_from_widget(self.txt_comment._textbox)
+                if self.txt_comment is not None
+                else self._initial_comment
+            )
+            on_save(self._subtask_id, markup, comment_markup, target_idx)
 
         super().__init__(
             parent=parent,
@@ -1619,6 +1663,9 @@ class SubtaskDetailDialog(RichTextModalDialog):
             allow_empty=False,
             empty_warning="Текст этапа не может быть пустым.",
         )
+
+    def _get_modal_size(self) -> tuple[int, int]:
+        return (710, 560)
 
     def _build_extra_header(self, header: ctk.CTkFrame) -> int:
         if self._total_count <= 1:
@@ -1654,6 +1701,925 @@ class SubtaskDetailDialog(RichTextModalDialog):
         ).pack(side="left", padx=(5, 0))
         return 2
 
+    def _build_extra_body(self, container: ctk.CTkFrame) -> None:
+        comm_box = ctk.CTkFrame(container, fg_color="transparent")
+        comm_box.grid(row=4, column=0, sticky="ew", padx=10, pady=(2, 4))
+        comm_box.grid_columnconfigure(0, weight=1)
+
+        comm_head = ctk.CTkFrame(comm_box, fg_color="transparent")
+        comm_head.grid(row=0, column=0, sticky="ew", pady=(0, 3))
+        comm_head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            comm_head,
+            text="Комментарий к выполнению этапа (например: выполнено наполовину, не отправлено письмо):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#b45309", "#fbbf24"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            comm_head,
+            text="Очистить",
+            width=74,
+            height=22,
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            font=ctk.CTkFont(size=11),
+            fg_color=("#ffffff", "#1c2432"),
+            hover_color=("#fee2e2", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._clear_comment_field,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.txt_comment = ctk.CTkTextbox(
+            comm_box,
+            height=78,
+            wrap="word",
+            corner_radius=8,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=("#d97706", "#b45309"),
+            font=ctk.CTkFont(size=12),
+        )
+        self.txt_comment.grid(row=1, column=0, sticky="ew")
+        load_rich_text_into_widget(
+            self.txt_comment._textbox,
+            markup=self._initial_comment,
+            theme_mode=self.parent_app.appearance_mode,
+            fallback_px=12,
+        )
+        self.parent_app._bind_context_menu(self.txt_comment)
+        self.txt_comment._textbox.bind("<Control-Return>", lambda _e: self._save_and_close())
+
+    def _clear_comment_field(self) -> None:
+        if self.txt_comment is not None and self.txt_comment.winfo_exists():
+            self.txt_comment.delete("1.0", "end")
+
+
+class SubtaskCommentDialog(RichTextModalDialog):
+    """Модальное окно быстрого ввода и редактирования комментария к выполнению этапа."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        subtask: dict[str, Any],
+        on_save: Callable[[int, str], None],
+        current_index: int = 0,
+    ) -> None:
+        self._subtask_id = int(subtask["id"])
+        self._current_index = max(0, int(current_index))
+        raw_title = strip_rich_markup(subtask.get("title", "")).replace("\n", " ").strip()
+        self._stage_preview = (
+            raw_title if len(raw_title) <= 135 else (raw_title[:132].rstrip() + "...")
+        )
+        is_done = bool(subtask.get("is_done"))
+
+        super().__init__(
+            parent=parent,
+            window_title=f"Этап №{self._current_index + 1} — Комментарий к выполнению",
+            heading=f"Комментарий к выполнению этапа №{self._current_index + 1}",
+            initial_markup=subtask.get("comment", "") or "",
+            on_save=lambda markup: on_save(self._subtask_id, markup),
+            badge_text="Статус: Выполнен" if is_done else "Статус: В работе",
+            badge_color=("#15803d", "#4ade80") if is_done else ("#2563eb", "#60a5fa"),
+            save_btn_text="Сохранить комментарий (Ctrl+Enter)",
+            allow_empty=True,
+        )
+
+    def _get_modal_size(self) -> tuple[int, int]:
+        return (680, 420)
+
+    def _build_extra_subheader(self, container: ctk.CTkFrame) -> None:
+        preview_box = ctk.CTkFrame(
+            container,
+            corner_radius=7,
+            border_width=1,
+            fg_color=("#f1f5f9", "#1c2432"),
+            border_color=("#cbd5e1", "#2f3b52"),
+        )
+        preview_box.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
+        preview_box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            preview_box,
+            text=f"Этап: {self._stage_preview}",
+            font=ctk.CTkFont(size=12),
+            text_color=("#334155", "#cbd5e1"),
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        ).grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 2))
+
+        ctk.CTkLabel(
+            preview_box,
+            text="Подсказка: опишите текущий прогресс или что осталось сделать (например: «выполнено наполовину, не отправлено письмо по почте»).",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#8b98ae"),
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        ).grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+    def _build_extra_buttons(self, btn_row: ctk.CTkFrame, start_col: int) -> int:
+        ctk.CTkButton(
+            btn_row,
+            text="Удалить комм.",
+            width=120,
+            height=34,
+            border_width=1,
+            border_color=("#dc2626", "#991b1b"),
+            fg_color=("#fef2f2", "#3b1720"),
+            hover_color=("#fee2e2", "#7f1d1d"),
+            text_color=("#b91c1c", "#fecdd3"),
+            command=self._clear_and_save,
+        ).grid(row=0, column=start_col, padx=(0, 6))
+        return start_col + 1
+
+    def _clear_and_save(self) -> None:
+        self.txt_body.delete("1.0", "end")
+        self._save_and_close()
+
+
+# =============================================================================
+# Окно управления архивами резервных копий и очистки папки backups/ (CTkToplevel)
+# =============================================================================
+
+class BackupManagerDialog(ctk.CTkToplevel):
+    """
+    Окно управления резервными копиями:
+      - Создание нового .zip бэкапа;
+      - Ручной просмотр, выборочная и пакетная очистка старых архивов в папке backups/;
+      - Настройка автоматической очистки старых архивов по количеству и сроку хранения.
+    """
+
+    KEEP_OPTIONS: tuple[tuple[str, int], ...] = (
+        ("3 архива", 3),
+        ("5 архивов", 5),
+        ("10 архивов", 10),
+        ("15 архивов", 15),
+        ("20 архивов", 20),
+        ("30 архивов", 30),
+        ("50 архивов", 50),
+        ("Без лимита", 0),
+    )
+
+    AGE_OPTIONS: tuple[tuple[str, int], ...] = (
+        ("7 дней", 7),
+        ("14 дней", 14),
+        ("30 дней", 30),
+        ("60 дней", 60),
+        ("90 дней", 90),
+        ("180 дней", 180),
+        ("Не учитывать", 0),
+    )
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        on_changed: Optional[Callable[[], None]] = None,
+        owner: Optional[tk.Misc] = None,
+    ) -> None:
+        self._owner_window = owner if owner is not None else parent
+        super().__init__(self._owner_window)
+        self.parent_app = parent
+        self.on_changed = on_changed
+        self._backup_items: list[dict[str, Any]] = []
+        self._check_vars: dict[str, tk.BooleanVar] = {}
+
+        self.title("Резервные копии и очистка папки backups/")
+        self.geometry("760x665")
+        self.minsize(700, 620)
+        self.resizable(False, False)
+        self.transient(self._owner_window)
+        self.grab_set()
+        apply_window_icon(self)
+
+        self.protocol("WM_DELETE_WINDOW", self._close_dialog)
+        self.bind("<Escape>", lambda _e: self._close_dialog())
+
+        self._build_ui()
+        self._load_auto_settings()
+        self._refresh_backups_list()
+        self._center_near_parent(self._owner_window)
+        self.after(25, self.focus_force)
+
+    def _close_dialog(self) -> None:
+        owner = self._owner_window
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        width = 760
+        height = 665
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        x = max(20, px + (pw - width) // 2)
+        y = max(20, py + (ph - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _notify_changed(self) -> None:
+        if self.on_changed is not None:
+            try:
+                self.on_changed()
+            except Exception:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        container = ctk.CTkFrame(self, corner_radius=10)
+        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        container.grid_columnconfigure(0, weight=1)
+        container.grid_rowconfigure(3, weight=1)
+
+        # 1. Заголовок и главные кнопки создания/открытия
+        head_row = ctk.CTkFrame(container, fg_color="transparent")
+        head_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+        head_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            head_row,
+            text="Резервные копии и очистка архивов (backups/)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        head_btns = ctk.CTkFrame(head_row, fg_color="transparent")
+        head_btns.grid(row=0, column=1, sticky="e")
+
+        ctk.CTkButton(
+            head_btns,
+            text="+ Создать бэкап (.zip)",
+            width=162,
+            height=34,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#0891b2", "#0e7490"),
+            hover_color=("#0e7490", "#0891b2"),
+            text_color="#ffffff",
+            command=self._create_new_backup,
+        ).pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            head_btns,
+            text="Открыть папку",
+            width=118,
+            height=34,
+            corner_radius=8,
+            fg_color=("#475569", "#334155"),
+            hover_color=("#334155", "#475569"),
+            text_color="#ffffff",
+            command=lambda: open_path_in_os(self.parent_app.db.backups_dir),
+        ).pack(side="left")
+
+        self.lbl_summary = ctk.CTkLabel(
+            container,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#94a3b8"),
+            anchor="w",
+            justify="left",
+            wraplength=700,
+        )
+        self.lbl_summary.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        # 2. Панель ручного выделения и удаления
+        manual_bar = ctk.CTkFrame(container, fg_color="transparent")
+        manual_bar.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+        manual_bar.grid_columnconfigure(4, weight=1)
+
+        btn_sel_kw: dict[str, Any] = {
+            "height": 28,
+            "corner_radius": 7,
+            "border_width": 1,
+            "border_color": ("#94a3b8", "#475569"),
+            "font": ctk.CTkFont(size=11),
+            "fg_color": ("#ffffff", "#1c2432"),
+            "hover_color": ("#dbeafe", "#263247"),
+            "text_color": ("#0f172a", "#e6edf3"),
+        }
+
+        ctk.CTkButton(
+            manual_bar,
+            text="Выделить старые (оставить 5)",
+            width=176,
+            command=lambda: self._select_keep_newest(5),
+            **btn_sel_kw,
+        ).grid(row=0, column=0, padx=(0, 5))
+
+        ctk.CTkButton(
+            manual_bar,
+            text="Страховочные",
+            width=102,
+            command=self._select_safety_only,
+            **btn_sel_kw,
+        ).grid(row=0, column=1, padx=(0, 5))
+
+        ctk.CTkButton(
+            manual_bar,
+            text="Все",
+            width=46,
+            command=lambda: self._select_all(True),
+            **btn_sel_kw,
+        ).grid(row=0, column=2, padx=(0, 5))
+
+        ctk.CTkButton(
+            manual_bar,
+            text="Снять",
+            width=58,
+            command=lambda: self._select_all(False),
+            **btn_sel_kw,
+        ).grid(row=0, column=3, padx=(0, 5))
+
+        self.btn_delete_selected = ctk.CTkButton(
+            manual_bar,
+            text="Удалить отмеченные (0)",
+            width=185,
+            height=28,
+            corner_radius=7,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#dc2626", "#b91c1c"),
+            hover_color=("#b91c1c", "#991b1b"),
+            text_color="#ffffff",
+            state="disabled",
+            command=self._delete_selected_backups,
+        )
+        self.btn_delete_selected.grid(row=0, column=5, sticky="e")
+
+        # 3. Прокручиваемый список архивов в папке backups/
+        self.scroll_backups = ctk.CTkScrollableFrame(
+            container,
+            corner_radius=8,
+            border_width=1,
+            fg_color=scroll_bg,
+            border_color=SURFACE_BORDER,
+        )
+        self.scroll_backups.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 10))
+        self.scroll_backups.grid_columnconfigure(0, weight=1)
+        if hasattr(self.scroll_backups, "_parent_canvas"):
+            self.scroll_backups._parent_canvas.configure(bg=scroll_bg)
+
+        # 4. Карточка настройки автоматической очистки
+        auto_card = ctk.CTkFrame(
+            container,
+            corner_radius=9,
+            border_width=1,
+            fg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
+        auto_card.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+        auto_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            auto_card,
+            text="Автоматическая очистка старых архивов",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(9, 4))
+
+        self.var_auto_enabled = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            auto_card,
+            text="Включить автоочистку папки backups/ (при создании бэкапов, переносе на носитель и запуске)",
+            variable=self.var_auto_enabled,
+            font=ctk.CTkFont(size=12),
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
+            command=self._update_rule_preview,
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 8))
+
+        rules_row = ctk.CTkFrame(auto_card, fg_color="transparent")
+        rules_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        ctk.CTkLabel(
+            rules_row,
+            text="Оставлять не более:",
+            font=ctk.CTkFont(size=12),
+            text_color=("#334155", "#cbd5e1"),
+        ).pack(side="left", padx=(0, 6))
+
+        self.var_keep_label = tk.StringVar(value="10 архивов")
+        wrap_keep, self.opt_keep = create_bordered_option_menu(
+            rules_row,
+            values=[lbl for lbl, _val in self.KEEP_OPTIONS],
+            variable=self.var_keep_label,
+            theme_mode=self.parent_app.appearance_mode,
+            width=128,
+            height=30,
+            command=lambda _v: self._update_rule_preview(),
+        )
+        wrap_keep.pack(side="left", padx=(0, 16))
+
+        ctk.CTkLabel(
+            rules_row,
+            text="Удалять старше:",
+            font=ctk.CTkFont(size=12),
+            text_color=("#334155", "#cbd5e1"),
+        ).pack(side="left", padx=(0, 6))
+
+        self.var_age_label = tk.StringVar(value="30 дней")
+        wrap_age, self.opt_age = create_bordered_option_menu(
+            rules_row,
+            values=[lbl for lbl, _val in self.AGE_OPTIONS],
+            variable=self.var_age_label,
+            theme_mode=self.parent_app.appearance_mode,
+            width=128,
+            height=30,
+            command=lambda _v: self._update_rule_preview(),
+        )
+        wrap_age.pack(side="left")
+
+        self.lbl_rule_preview = ctk.CTkLabel(
+            auto_card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#475569", "#94a3b8"),
+            anchor="w",
+            justify="left",
+            wraplength=680,
+        )
+        self.lbl_rule_preview.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        auto_btns = ctk.CTkFrame(auto_card, fg_color="transparent")
+        auto_btns.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        auto_btns.grid_columnconfigure(0, weight=1, uniform="auto_b")
+        auto_btns.grid_columnconfigure(1, weight=1, uniform="auto_b")
+
+        ctk.CTkButton(
+            auto_btns,
+            text="Сохранить настройки автоочистки",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff",
+            command=self._save_auto_settings,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            auto_btns,
+            text="Очистить старые по правилу сейчас",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#d97706", "#b45309"),
+            hover_color=("#b45309", "#92400e"),
+            text_color="#ffffff",
+            command=self._run_rule_cleanup_now,
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        # 5. Нижняя строка
+        footer = ctk.CTkFrame(container, fg_color="transparent")
+        footer.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 12))
+        footer.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            footer,
+            text="Самый свежий архив всегда защищён при очистке по правилу. Для восстановления используйте окно «База данных».",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            footer,
+            text="Закрыть",
+            width=106,
+            height=30,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._close_dialog,
+        ).grid(row=0, column=1, sticky="e")
+
+    def _get_selected_rule_values(self) -> tuple[int, int]:
+        keep_map = dict(self.KEEP_OPTIONS)
+        age_map = dict(self.AGE_OPTIONS)
+        keep_val = keep_map.get(self.var_keep_label.get(), 10)
+        age_val = age_map.get(self.var_age_label.get(), 30)
+        return keep_val, age_val
+
+    def _load_auto_settings(self) -> None:
+        cfg = self.parent_app.db.get_backup_cleanup_settings()
+        self.var_auto_enabled.set(bool(cfg["enabled"]))
+
+        keep_lbl = next(
+            (lbl for lbl, val in self.KEEP_OPTIONS if val == cfg["keep_count"]),
+            "10 архивов",
+        )
+        age_lbl = next(
+            (lbl for lbl, val in self.AGE_OPTIONS if val == cfg["max_age_days"]),
+            "30 дней",
+        )
+        self.var_keep_label.set(keep_lbl)
+        self.var_age_label.set(age_lbl)
+
+    def _update_rule_preview(self) -> None:
+        keep_val, age_val = self._get_selected_rule_values()
+        if keep_val == 0 and age_val == 0:
+            self.lbl_rule_preview.configure(
+                text="Ограничения не заданы — старые архивы не будут удаляться по правилу.",
+                text_color=("#64748b", "#94a3b8"),
+            )
+            return
+
+        dry = self.parent_app.db.cleanup_old_backups(
+            keep_count=keep_val,
+            max_age_days=age_val,
+            dry_run=True,
+        )
+        if dry["deleted_count"] > 0:
+            self.lbl_rule_preview.configure(
+                text=(
+                    f"По выбранному правилу сейчас подлежит удалению: {dry['deleted_count']} архив(ов) "
+                    f"(освободится {dry['freed_label']}), останется: {dry['remaining_count']}."
+                ),
+                text_color=("#b45309", "#fbbf24"),
+            )
+        else:
+            self.lbl_rule_preview.configure(
+                text="По выбранному правилу лишних старых архивов сейчас нет.",
+                text_color=("#15803d", "#4ade80"),
+            )
+
+    def _update_delete_button_state(self) -> None:
+        selected_paths = [p for p, var in self._check_vars.items() if var.get()]
+        cnt = len(selected_paths)
+        if cnt == 0:
+            self.btn_delete_selected.configure(
+                text="Удалить отмеченные (0)",
+                state="disabled",
+            )
+        else:
+            sz = sum(
+                item["size_bytes"]
+                for item in self._backup_items
+                if item["abs_path"] in selected_paths
+            )
+            self.btn_delete_selected.configure(
+                text=f"Удалить ({cnt} • {format_file_size(sz)})",
+                state="normal",
+            )
+
+    def _refresh_backups_list(self) -> None:
+        for child in self.scroll_backups.winfo_children():
+            child.destroy()
+        self._check_vars.clear()
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+        db = self.parent_app.db
+
+        self._backup_items = db.list_backups()
+        total_bytes = sum(x["size_bytes"] for x in self._backup_items)
+        self.lbl_summary.configure(
+            text=(
+                f"Папка: {db.backups_dir}   •   "
+                f"Архивов: {len(self._backup_items)}   •   "
+                f"Занято места: {format_file_size(total_bytes)}"
+            )
+        )
+
+        if not self._backup_items:
+            ctk.CTkLabel(
+                self.scroll_backups,
+                text="В папке backups/ пока нет ни одного архива (.zip).\nНажмите «+ Создать бэкап (.zip)», чтобы сохранить полную резервную копию базы и вложений.",
+                fg_color=scroll_bg,
+                bg_color=scroll_bg,
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=36, padx=16)
+            self._update_delete_button_state()
+            self._update_rule_preview()
+            return
+
+        kind_styles = {
+            "manual": (("#dbeafe", "#1e3a5f"), ("#1d4ed8", "#93c5fd")),
+            "safety_sync": (("#fef3c7", "#3b2c12"), ("#92400e", "#fbbf24")),
+            "safety_restore": (("#ede9fe", "#2e1f4d"), ("#6d28d9", "#c4b5fd")),
+            "other": (("#e2e8f0", "#263247"), ("#334155", "#cbd5e1")),
+        }
+
+        for idx, item in enumerate(self._backup_items):
+            row_frame = ctk.CTkFrame(
+                self.scroll_backups,
+                fg_color=palette["item_bg"],
+                bg_color=scroll_bg,
+                border_width=1,
+                border_color=palette["item_border"],
+                corner_radius=7,
+            )
+            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 5), padx=2)
+            row_frame.grid_columnconfigure(1, weight=1)
+
+            var = tk.BooleanVar(value=False)
+            self._check_vars[item["abs_path"]] = var
+
+            ctk.CTkCheckBox(
+                row_frame,
+                text="",
+                width=24,
+                checkbox_width=19,
+                checkbox_height=19,
+                border_width=2,
+                border_color=("#64748b", "#64748b"),
+                fg_color=("#2563eb", "#2563eb"),
+                hover_color=("#1d4ed8", "#3b82f6"),
+                checkmark_color="#ffffff",
+                variable=var,
+                bg_color=palette["item_bg"],
+                command=self._update_delete_button_state,
+            ).grid(row=0, column=0, padx=(8, 4), pady=7)
+
+            info_col = ctk.CTkFrame(
+                row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
+            )
+            info_col.grid(row=0, column=1, sticky="ew", padx=(2, 8), pady=5)
+            info_col.grid_columnconfigure(0, weight=1)
+
+            top_line = ctk.CTkFrame(
+                info_col, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
+            )
+            top_line.grid(row=0, column=0, sticky="ew")
+
+            ctk.CTkLabel(
+                top_line,
+                text=item["filename"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"],
+                bg_color=palette["item_bg"],
+                text_color=palette["label_fg"],
+                anchor="w",
+            ).pack(side="left", padx=(0, 8))
+
+            pill_bg, pill_fg = kind_styles.get(item["kind"], kind_styles["other"])
+            ctk.CTkLabel(
+                top_line,
+                text=f" {item['kind_label']} ",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=pill_bg,
+                bg_color=palette["item_bg"],
+                text_color=pill_fg,
+                corner_radius=5,
+                height=19,
+            ).pack(side="left")
+
+            if idx == 0:
+                ctk.CTkLabel(
+                    top_line,
+                    text=" Свежий ",
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=("#dcfce7", "#14532d"),
+                    bg_color=palette["item_bg"],
+                    text_color=("#15803d", "#86efac"),
+                    corner_radius=5,
+                    height=19,
+                ).pack(side="left", padx=(5, 0))
+
+            age_str = "сегодня" if item["age_days"] == 0 else f"{item['age_days']} дн. назад"
+            ctk.CTkLabel(
+                info_col,
+                text=f"Создан: {item['created_str']} ({age_str})   •   Размер: {item['size_label']}",
+                font=ctk.CTkFont(size=11),
+                fg_color=palette["item_bg"],
+                bg_color=palette["item_bg"],
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=1, column=0, sticky="w")
+
+            ctk.CTkButton(
+                row_frame,
+                text="✕",
+                width=26,
+                height=24,
+                fg_color="transparent",
+                bg_color=palette["item_bg"],
+                hover_color=("#fee2e2", "#7f1d1d"),
+                text_color=("#dc2626", "#f87171"),
+                command=lambda it=dict(item): self._delete_single_backup(it),
+            ).grid(row=0, column=2, padx=(0, 8), pady=7)
+
+        self._update_delete_button_state()
+        self._update_rule_preview()
+
+    def _select_all(self, flag: bool) -> None:
+        for var in self._check_vars.values():
+            var.set(flag)
+        self._update_delete_button_state()
+
+    def _select_keep_newest(self, keep_n: int) -> None:
+        for idx, item in enumerate(self._backup_items):
+            var = self._check_vars.get(item["abs_path"])
+            if var is not None:
+                var.set(idx >= keep_n)
+        self._update_delete_button_state()
+
+    def _select_safety_only(self) -> None:
+        for item in self._backup_items:
+            var = self._check_vars.get(item["abs_path"])
+            if var is not None:
+                var.set(item["kind"] in ("safety_sync", "safety_restore"))
+        self._update_delete_button_state()
+
+    def _create_new_backup(self) -> None:
+        try:
+            zip_path = self.parent_app.db.create_backup()
+            self._refresh_backups_list()
+            self._notify_changed()
+            self.parent_app._set_status(f"Создана резервная копия: {os.path.basename(zip_path)}")
+            messagebox.showinfo(
+                "Резервная копия создана",
+                f"Полный архив (база данных + все вложения) сохранён:\n{zip_path}",
+                parent=self,
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка резервного копирования", str(exc), parent=self)
+
+    def _delete_single_backup(self, item: dict[str, Any]) -> None:
+        confirmed = messagebox.askyesno(
+            "Удаление архива",
+            f"Удалить архив резервной копии навсегда?\n\n"
+            f"Файл: {item['filename']}\n"
+            f"Создан: {item['created_str']}  |  Размер: {item['size_label']}",
+            icon="warning",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        res = self.parent_app.db.delete_backup_files([item["abs_path"]])
+        self._refresh_backups_list()
+        self._notify_changed()
+        if res["errors"]:
+            messagebox.showerror("Ошибка удаления", "\n".join(res["errors"]), parent=self)
+        else:
+            self.parent_app._set_status(
+                f"Удалён архив {item['filename']} (освобождено {res['freed_label']})."
+            )
+
+    def _delete_selected_backups(self) -> None:
+        selected_paths = [p for p, var in self._check_vars.items() if var.get()]
+        if not selected_paths:
+            return
+        total_sz = sum(
+            item["size_bytes"]
+            for item in self._backup_items
+            if item["abs_path"] in selected_paths
+        )
+        confirmed = messagebox.askyesno(
+            "Подтверждение очистки архивов",
+            f"Удалить отмеченные архивы из папки backups/ навсегда?\n\n"
+            f"Файлов к удалению: {len(selected_paths)}\n"
+            f"Будет освобождено: {format_file_size(total_sz)}",
+            icon="warning",
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        res = self.parent_app.db.delete_backup_files(selected_paths)
+        self._refresh_backups_list()
+        self._notify_changed()
+
+        msg = (
+            f"Удалено архивов: {res['deleted_count']}.\n"
+            f"Освобождено места: {res['freed_label']}."
+        )
+        if res["errors"]:
+            msg += "\n\nНе удалось удалить:\n" + "\n".join(res["errors"])
+            messagebox.showwarning("Частичная очистка", msg, parent=self)
+        else:
+            self.parent_app._set_status(
+                f"Очистка backups/: удалено {res['deleted_count']} архив(ов), освобождено {res['freed_label']}."
+            )
+            messagebox.showinfo("Очистка завершена", msg, parent=self)
+
+    def _save_auto_settings(self) -> None:
+        enabled = bool(self.var_auto_enabled.get())
+        keep_val, age_val = self._get_selected_rule_values()
+        if enabled and keep_val == 0 and age_val == 0:
+            messagebox.showwarning(
+                "Укажите условие автоочистки",
+                "Чтобы включить автоматическую очистку, задайте ограничение по количеству архивов или сроку хранения в днях.",
+                parent=self,
+            )
+            return
+
+        self.parent_app.db.save_backup_cleanup_settings(
+            enabled=enabled,
+            keep_count=keep_val,
+            max_age_days=age_val,
+        )
+        self._update_rule_preview()
+
+        if enabled:
+            dry = self.parent_app.db.cleanup_old_backups(
+                keep_count=keep_val,
+                max_age_days=age_val,
+                dry_run=True,
+            )
+            if dry["deleted_count"] > 0:
+                run_now = messagebox.askyesno(
+                    "Настройки сохранены",
+                    f"Автоматическая очистка папки backups/ включена и сохранена.\n\n"
+                    f"Уже сейчас под правило попадают {dry['deleted_count']} старых архив(ов) ({dry['freed_label']}).\n"
+                    "Очистить их прямо сейчас?",
+                    parent=self,
+                )
+                if run_now:
+                    res = self.parent_app.db.cleanup_old_backups(
+                        keep_count=keep_val,
+                        max_age_days=age_val,
+                        dry_run=False,
+                    )
+                    self._refresh_backups_list()
+                    self._notify_changed()
+                    self.parent_app._set_status(
+                        f"Автоочистка backups/: удалено {res['deleted_count']} архив(ов), освобождено {res['freed_label']}."
+                    )
+                    return
+            else:
+                messagebox.showinfo(
+                    "Настройки сохранены",
+                    "Автоматическая очистка папки backups/ включена и сохранена.",
+                    parent=self,
+                )
+        else:
+            messagebox.showinfo(
+                "Настройки сохранены",
+                "Автоматическая очистка папки backups/ отключена.",
+                parent=self,
+            )
+        self.parent_app._set_status("Настройки автоочистки backups/ сохранены.")
+
+    def _run_rule_cleanup_now(self) -> None:
+        keep_val, age_val = self._get_selected_rule_values()
+        if keep_val == 0 and age_val == 0:
+            messagebox.showinfo(
+                "Правило не задано",
+                "Выберите ограничение по количеству архивов или сроку хранения в днях.",
+                parent=self,
+            )
+            return
+
+        dry = self.parent_app.db.cleanup_old_backups(
+            keep_count=keep_val,
+            max_age_days=age_val,
+            dry_run=True,
+        )
+        if dry["deleted_count"] == 0:
+            messagebox.showinfo(
+                "Очистка не требуется",
+                "По выбранному правилу старых архивов для удаления нет.",
+                parent=self,
+            )
+            return
+
+        confirmed = messagebox.askyesno(
+            "Подтверждение очистки по правилу",
+            f"Удалить {dry['deleted_count']} старых архив(ов) из папки backups/?\n"
+            f"Освободится места: {dry['freed_label']}.\n"
+            f"Останется самых свежих архивов: {dry['remaining_count']}.",
+            icon="warning",
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        res = self.parent_app.db.cleanup_old_backups(
+            keep_count=keep_val,
+            max_age_days=age_val,
+            dry_run=False,
+        )
+        self._refresh_backups_list()
+        self._notify_changed()
+        self.parent_app._set_status(
+            f"Очистка backups/ по правилу: удалено {res['deleted_count']} архив(ов), освобождено {res['freed_label']}."
+        )
+        messagebox.showinfo(
+            "Очистка завершена",
+            f"Удалено старых архивов: {res['deleted_count']}.\n"
+            f"Освобождено места: {res['freed_label']}.\n"
+            f"Осталось архивов: {res['remaining_count']}.",
+            parent=self,
+        )
+
 
 # =============================================================================
 # Окно управления путем к рабочей базе данных (CTkToplevel)
@@ -1667,8 +2633,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.parent_app = parent
 
         self.title("Управление базой данных")
-        self.geometry("640x495")
-        self.minsize(560, 470)
+        self.geometry("640x545")
+        self.minsize(560, 520)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -1703,7 +2669,7 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
         width = 640
-        height = 495
+        height = 545
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -1841,6 +2807,18 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
             command=self._restore_from_backup,
         ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
+        self.btn_manage_backups = ctk.CTkButton(
+            actions_grid,
+            text="Управление и очистка архивов backups/...",
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#0891b2", "#0e7490"),
+            hover_color=("#0e7490", "#0891b2"),
+            text_color="#ffffff",
+            command=self._open_backup_manager,
+        )
+        self.btn_manage_backups.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
         ctk.CTkButton(
             container,
             text="Закрыть",
@@ -1871,12 +2849,20 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
             if is_default
             else "Пользовательский путь (сохранен в planner_config.json)"
         )
+        b_sum = db.get_backups_summary()
         self.lbl_dirs_info.configure(
             text=(
                 f"Режим: {mode_note}\n"
                 f"Папка вложений и бэкапов: {db.base_dir}"
             )
         )
+        if hasattr(self, "btn_manage_backups"):
+            self.btn_manage_backups.configure(
+                text=f"Управление и очистка архивов backups/ ({b_sum['count']} • {b_sum['total_label']})..."
+            )
+
+    def _open_backup_manager(self) -> None:
+        BackupManagerDialog(self.parent_app, on_changed=self._refresh_path_display, owner=self)
 
     def _choose_existing_db(self) -> None:
         selected = filedialog.askopenfilename(
@@ -2357,9 +3343,13 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.chk_include_program.pack(anchor="w", pady=(0, 5))
         self._sync_controls.append(self.chk_include_program)
 
+        backups_opt_row = ctk.CTkFrame(opts_frame, fg_color="transparent")
+        backups_opt_row.pack(fill="x")
+        backups_opt_row.grid_columnconfigure(0, weight=1)
+
         self.var_include_backups = tk.BooleanVar(value=False)
         self.chk_include_backups = ctk.CTkCheckBox(
-            opts_frame,
+            backups_opt_row,
             text="Также скопировать старые архивы из папки backups/ (занимает больше времени)",
             variable=self.var_include_backups,
             font=ctk.CTkFont(size=12),
@@ -2369,8 +3359,25 @@ class PortableSyncDialog(ctk.CTkToplevel):
             hover_color=("#1d4ed8", "#3b82f6"),
             checkmark_color="#ffffff",
         )
-        self.chk_include_backups.pack(anchor="w")
+        self.chk_include_backups.grid(row=0, column=0, sticky="w")
         self._sync_controls.append(self.chk_include_backups)
+
+        self.btn_sync_clean_backups = ctk.CTkButton(
+            backups_opt_row,
+            text="Очистка backups...",
+            width=152,
+            height=26,
+            corner_radius=7,
+            border_width=1,
+            border_color=("#0891b2", "#22d3ee"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e0f2fe", "#16303d"),
+            hover_color=("#bae6fd", "#1e4456"),
+            text_color=("#0e7490", "#67e8f9"),
+            command=self._open_backups_cleanup,
+        )
+        self.btn_sync_clean_backups.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._sync_controls.append(self.btn_sync_clean_backups)
 
         # Главные кнопки действий в один клик (ТУДА и ОТТУДА)
         actions_frame = ctk.CTkFrame(container, fg_color="transparent")
@@ -2528,6 +3535,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.entry_target.insert(0, suggested)
         self._refresh_comparison()
 
+    def _open_backups_cleanup(self) -> None:
+        if self._sync_in_progress:
+            return
+        BackupManagerDialog(self.parent_app, on_changed=self._refresh_comparison, owner=self)
+
     def _browse_target_dir(self) -> None:
         if self._sync_in_progress:
             return
@@ -2549,6 +3561,12 @@ class PortableSyncDialog(ctk.CTkToplevel):
             self.parent_app.db.checkpoint()
         except Exception:
             pass
+
+        if hasattr(self, "btn_sync_clean_backups"):
+            b_sum = self.parent_app.db.get_backups_summary()
+            self.btn_sync_clean_backups.configure(
+                text=f"Очистка backups ({b_sum['count']} • {b_sum['total_label']})"
+            )
 
         local_info = inspect_planner_folder(self.parent_app.db.base_dir)
         self.lbl_local_info.configure(
@@ -3059,6 +4077,19 @@ class LegalPlannerApp(ctk.CTk):
                     "База данных недоступна", msg
                 ),
             )
+        # Тихая автоочистка старых архивов в backups/ при запуске (если включена)
+        try:
+            auto_clean_res = self.db.run_auto_backup_cleanup()
+            if auto_clean_res.get("deleted_count", 0) > 0:
+                self.after(
+                    180,
+                    lambda r=auto_clean_res: self._set_status(
+                        f"Автоочистка backups/: удалено старых архивов — {r['deleted_count']} (освобождено {r['freed_label']})."
+                    ),
+                )
+        except Exception:
+            pass
+
         self._refresh_all()
 
         if not self.displayed_tasks:
@@ -5147,14 +6178,37 @@ class LegalPlannerApp(ctk.CTk):
             total_count=total_count,
         )
 
+    def _open_subtask_comment(
+        self,
+        subtask: dict[str, Any],
+        current_index: int = 0,
+    ) -> None:
+        SubtaskCommentDialog(
+            parent=self,
+            subtask=subtask,
+            on_save=self._save_subtask_comment,
+            current_index=current_index,
+        )
+
+    def _save_subtask_comment(self, subtask_id: int, new_comment: str) -> None:
+        task_id = self.db.update_subtask_comment(subtask_id, new_comment)
+        if task_id is None:
+            return
+        self._render_subtasks(task_id)
+        if strip_rich_markup(new_comment).strip():
+            self._set_status(f"Комментарий к этапу сохранён (задача #{task_id}).")
+        else:
+            self._set_status(f"Комментарий к этапу очищен (задача #{task_id}).")
+
     def _save_subtask_edit(
         self,
         subtask_id: int,
         new_title: str,
+        new_comment: str = "",
         target_index: Optional[int] = None,
     ) -> None:
         try:
-            task_id = self.db.update_subtask(subtask_id, new_title)
+            task_id = self.db.update_subtask(subtask_id, new_title, comment=new_comment)
             if task_id is None:
                 return
             moved = False
@@ -5167,7 +6221,7 @@ class LegalPlannerApp(ctk.CTk):
                     f"Этап обновлён и перемещён на позицию №{target_index + 1} (задача #{task_id})."
                 )
             else:
-                self._set_status(f"Текст этапа в задаче #{task_id} обновлен.")
+                self._set_status(f"Этап в задаче #{task_id} обновлен.")
         except ValueError as exc:
             messagebox.showwarning("Этап", str(exc))
 
@@ -5317,24 +6371,30 @@ class LegalPlannerApp(ctk.CTk):
 
         for idx, sub in enumerate(subtasks):
             sub_id = int(sub["id"])
+            comment_markup = (sub.get("comment") or "").strip()
+            has_comment = bool(strip_rich_markup(comment_markup).strip())
+
             row_frame = ctk.CTkFrame(
                 self.scroll_subtasks,
                 fg_color=palette["item_bg"],
                 bg_color=scroll_bg,
                 border_width=1,
                 border_color=palette["item_border"],
-                corner_radius=6,
+                corner_radius=7,
             )
-            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
-            row_frame.grid_columnconfigure(0, weight=0)
-            row_frame.grid_columnconfigure(1, weight=0)
-            row_frame.grid_columnconfigure(2, weight=1)
-            row_frame.grid_columnconfigure(3, weight=0)
+            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 7), padx=2)
+            row_frame.grid_columnconfigure(0, weight=1)
             self._subtask_rows.append((sub_id, row_frame))
 
-            # Ручка перетаскивания + порядковый номер этапа (⋮ 1, ⋮ 2, ...)
+            # Строка 0: компактная шапка этапа (номер/перетаскивание, чекбокс, статус и кнопки действий)
+            top_bar = ctk.CTkFrame(
+                row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
+            )
+            top_bar.grid(row=0, column=0, sticky="ew", padx=7, pady=(6, 3))
+            top_bar.grid_columnconfigure(2, weight=1)
+
             drag_handle = ctk.CTkLabel(
-                row_frame,
+                top_bar,
                 text=f"⋮ {idx + 1}",
                 width=36,
                 height=24,
@@ -5345,7 +6405,7 @@ class LegalPlannerApp(ctk.CTk):
                 font=ctk.CTkFont(size=11, weight="bold"),
                 cursor="fleur" if total_cnt > 1 else "arrow",
             )
-            drag_handle.grid(row=0, column=0, sticky="nw", padx=(7, 4), pady=7)
+            drag_handle.grid(row=0, column=0, sticky="w", padx=(0, 6))
             drag_handle.bind("<MouseWheel>", _forward_wheel, add="+")
             if total_cnt > 1:
                 drag_handle.bind(
@@ -5364,40 +6424,27 @@ class LegalPlannerApp(ctk.CTk):
             )
 
             cb = ctk.CTkCheckBox(
-                row_frame,
-                text="",
-                width=24,
-                checkbox_width=20,
-                checkbox_height=20,
+                top_bar,
+                text="Выполнен" if sub["is_done"] else "В работе",
+                checkbox_width=19,
+                checkbox_height=19,
                 border_width=2,
                 border_color=("#64748b", "#64748b"),
-                fg_color=("#2563eb", "#2563eb"),
-                hover_color=("#1d4ed8", "#3b82f6"),
+                fg_color=("#16a34a", "#16a34a") if sub["is_done"] else ("#2563eb", "#2563eb"),
+                hover_color=("#15803d", "#22c55e") if sub["is_done"] else ("#1d4ed8", "#3b82f6"),
                 checkmark_color="#ffffff",
+                font=ctk.CTkFont(size=11, weight="bold" if sub["is_done"] else "normal"),
+                text_color=("#15803d", "#4ade80") if sub["is_done"] else palette["muted_text"],
                 variable=var,
                 bg_color=palette["item_bg"],
                 command=lambda sid=sub_id, v=var: self._toggle_subtask(sid, v.get()),
             )
-            cb.grid(row=0, column=1, sticky="nw", padx=(2, 4), pady=8)
-
-            rt_display = RichTextDisplay(
-                row_frame,
-                markup=sub["title"],
-                theme_mode=self.appearance_mode,
-                bg_color=palette["item_bg"],
-                fg_color=text_color,
-                is_done=bool(sub["is_done"]),
-                on_click=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
-                scroll_canvas=scroll_canvas,
-                font_px=12,
-            )
-            rt_display.grid(row=0, column=2, sticky="ew", padx=(2, 6), pady=7)
-            self._subtask_displays.append(rt_display)
+            cb.grid(row=0, column=1, sticky="w")
 
             actions_box = ctk.CTkFrame(
-                row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
+                top_bar, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
             )
-            actions_box.grid(row=0, column=3, sticky="ne", padx=(0, 6), pady=6)
+            actions_box.grid(row=0, column=3, sticky="e")
 
             is_first = idx == 0
             is_last = idx == total_cnt - 1
@@ -5438,6 +6485,22 @@ class LegalPlannerApp(ctk.CTk):
             )
             btn_down.pack(side="left", padx=(0, 4))
 
+            btn_comm = ctk.CTkButton(
+                actions_box,
+                text="Комм. ●" if has_comment else "Комм.",
+                width=62 if has_comment else 52,
+                height=24,
+                border_width=1,
+                border_color=("#d97706", "#b45309") if has_comment else ("#94a3b8", "#475569"),
+                font=ctk.CTkFont(size=11, weight="bold" if has_comment else "normal"),
+                fg_color=("#fef3c7", "#3b2c12") if has_comment else ("#f8fafc", "#263247"),
+                hover_color=("#fde68a", "#4d3816") if has_comment else ("#dbeafe", "#334155"),
+                text_color=("#92400e", "#fbbf24") if has_comment else ("#0f172a", "#f8fafc"),
+                bg_color=palette["item_bg"],
+                command=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
+            )
+            btn_comm.pack(side="left", padx=(0, 4))
+
             btn_view = ctk.CTkButton(
                 actions_box,
                 text="Ред.",
@@ -5466,6 +6529,84 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda sid=sub_id: self._delete_subtask(sid),
             )
             btn_del.pack(side="left")
+
+            # Строка 1: текст этапа во всю ширину карточки
+            rt_display = RichTextDisplay(
+                row_frame,
+                markup=sub["title"],
+                theme_mode=self.appearance_mode,
+                bg_color=palette["item_bg"],
+                fg_color=text_color,
+                is_done=bool(sub["is_done"]),
+                on_click=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
+                scroll_canvas=scroll_canvas,
+                font_px=12,
+            )
+            rt_display.grid(
+                row=1,
+                column=0,
+                sticky="ew",
+                padx=10,
+                pady=(2, 4 if has_comment else 7),
+            )
+            self._subtask_displays.append(rt_display)
+
+            # Строка 2: блок пользовательского комментария к выполнению этапа (если заполнен)
+            if has_comment:
+                comm_frame = ctk.CTkFrame(
+                    row_frame,
+                    height=10,
+                    fg_color=palette["comment_bg"],
+                    bg_color=palette["item_bg"],
+                    border_width=1,
+                    border_color=palette["comment_border"],
+                    corner_radius=6,
+                )
+                comm_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+                comm_frame.grid_columnconfigure(1, weight=1)
+
+                accent_strip = ctk.CTkFrame(
+                    comm_frame,
+                    width=4,
+                    height=10,
+                    corner_radius=2,
+                    fg_color=palette["comment_border"],
+                    bg_color=palette["comment_bg"],
+                )
+                accent_strip.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(5, 6), pady=5)
+
+                lbl_comm_hdr = ctk.CTkLabel(
+                    comm_frame,
+                    text="Комментарий к выполнению:",
+                    height=16,
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=palette["comment_bg"],
+                    bg_color=palette["comment_bg"],
+                    text_color=palette["comment_title"],
+                    anchor="w",
+                    cursor="hand2",
+                )
+                lbl_comm_hdr.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(4, 1))
+                lbl_comm_hdr.bind(
+                    "<Button-1>",
+                    lambda _e, s=dict(sub), i=idx: self._open_subtask_comment(s, i),
+                    add="+",
+                )
+                lbl_comm_hdr.bind("<MouseWheel>", _forward_wheel, add="+")
+
+                rt_comm = RichTextDisplay(
+                    comm_frame,
+                    markup=comment_markup,
+                    theme_mode=self.appearance_mode,
+                    bg_color=palette["comment_bg"],
+                    fg_color=palette["comment_fg"],
+                    is_done=False,
+                    on_click=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
+                    scroll_canvas=scroll_canvas,
+                    font_px=12,
+                )
+                rt_comm.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 5))
+                self._subtask_displays.append(rt_comm)
 
         self.after(60, self._update_subtask_wraplengths)
 
@@ -6017,16 +7158,7 @@ class LegalPlannerApp(ctk.CTk):
             messagebox.showerror("Ошибка формирования отчета", str(exc))
 
     def _create_backup(self) -> None:
-        try:
-            zip_path = self.db.create_backup()
-            self._set_status(f"Создана резервная копия: {zip_path}")
-            if messagebox.askyesno(
-                "Резервное копирование завершено",
-                f"Полный архив (база данных + все вложения) сохранен:\n{zip_path}\n\nОткрыть папку backups/?",
-            ):
-                open_path_in_os(self.db.backups_dir)
-        except Exception as exc:
-            messagebox.showerror("Ошибка резервного копирования", str(exc))
+        BackupManagerDialog(self)
 
     def _open_portable_sync(self) -> None:
         PortableSyncDialog(self)

@@ -7,8 +7,8 @@
 ## 1. Общие сведения о проекте
 
 * **Название:** «Юридический планер / Задачник юрисконсульта» (`LegalPlanner`)
-* **Текущая версия:** `2.5`
-* **Следующая версия:** `2.6`
+* **Текущая версия:** `2.6`
+* **Следующая версия:** `2.7`
 * **Платформа:** Windows 10 / 11 (64-bit), разрешение 1920×1080 (стартовый размер окна `1360×820`, `minsize(1100, 680)`)
 * **Автор / Копирайт:** `Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru`
 * **Назначение:** полностью автономное портативное десктопное приложение (режим флешки / локальной папки) для ведения юридических задач, процессуальных сроков, чек-листов этапов, вложенных документов, журнала хода работы, выгрузки отчётов (Excel CSV / печатный HTML), бэкапов и двустороннего переноса на внешний носитель в 1 клик.
@@ -41,7 +41,7 @@
 
 ## 4. Критические архитектурные инварианты (не сломать при доработках!)
 
-За версии `v1.0 – v2.5` был решён ряд специфичных проблем Windows / Tkinter / CustomTkinter. При внесении изменений обязательно сохранять эти механизмы:
+За версии `v1.0 – v2.6` был решён ряд специфичных проблем Windows / Tkinter / CustomTkinter. При внесении изменений обязательно сохранять эти механизмы:
 
 1. **Полная портативность:**
    * `get_base_dir()` возвращает папку рядом с `sys.executable` (при `sys.frozen`) или с `.py`.
@@ -76,7 +76,7 @@
 
 ---
 
-## 5. Структура файлов проекта (v2.5)
+## 5. Структура файлов проекта (v2.6)
 
 | Файл | Назначение |
 | --- | --- |
@@ -84,7 +84,7 @@
 | `main.py` | GUI-приложение `LegalPlannerApp` + диалоги `DatePickerDialog`, `SubtaskDetailDialog`, `DatabaseSettingsDialog`, `PortableSyncDialog`, виджет `DashboardCard`. |
 | `app_icon.ico` | Многоразмерная юридическая иконка «Весы правосудия». |
 | `build_exe.bat` | Автоматический сборщик `dist/LegalPlanner.exe` + копирование `dist/LegalPlanner_Guide.html`. |
-| `LegalPlanner_Guide.html` | Автономное руководство пользователя, инструкция по развёртыванию (ПК / флешка / HDD) и полная история версий `v1.0 – v2.5`. |
+| `LegalPlanner_Guide.html` | Автономное руководство пользователя, инструкция по развёртыванию (ПК / флешка / HDD) и полная история версий `v1.0 – v2.6`. |
 | `README.md` | Главная страница репозитория GitHub. |
 | `CHANGELOG.md` | История версий в формате Markdown. |
 | `requirements.txt` | `customtkinter>=5.2.0`, `pyinstaller>=6.0.0`. |
@@ -95,10 +95,10 @@
 ## 6. Схема базы данных SQLite (`legal_planner.db`)
 
 * `tasks`: `id` (PK AUTOINCREMENT), `title`, `description`, `category`, `priority`, `status`, `entity_ref`, `created_at` (`ДД.ММ.ГГГГ ЧЧ:ММ`), `deadline` (ISO `YYYY-MM-DD`), `updated_at`.
-* `subtasks`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `title`, `is_done` (0/1), `position`.
+* `subtasks`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `title`, `is_done` (0/1), `position`, `comment` (с автомиграцией существующих БД).
 * `attachments`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `filename`, `rel_path`, `added_at`.
 * `logs`: `id`, `task_id` (FK → `tasks.id` ON DELETE CASCADE), `note`, `created_at`.
-* `settings`: `key` (PK), `value` (хранит `appearance_mode`: `"Dark"` / `"Light"`).
+* `settings`: `key` (PK), `value` (хранит `appearance_mode`, `backup_auto_cleanup_enabled`, `backup_keep_count`, `backup_max_age_days`).
 
 ---
 
@@ -109,14 +109,16 @@
 * `DatabaseManager`:
   * Настройки: `get_setting`, `set_setting`, `checkpoint`.
   * Задачи и ID: `get_next_free_task_id`, `has_id_gaps`, `create_task`, `update_task`, `delete_task`, `change_task_id`, `renumber_tasks_sequentially`, `get_task_by_id`, `get_tasks`, `get_dashboard_stats`.
-  * Этапы: `get_subtasks`, `add_subtask`, `update_subtask`, `toggle_subtask`, `delete_subtask`, `get_subtasks_progress`.
+  * Этапы: `get_subtasks`, `add_subtask`, `move_subtask`, `move_subtask_to_position`, `update_subtask`, `update_subtask_comment`, `toggle_subtask`, `delete_subtask`, `get_subtasks_progress`.
   * Вложения: `get_task_attachments_dir`, `resolve_attachment_path`, `get_attachments`, `add_attachment`, `delete_attachment`.
   * Журнал: `get_logs`, `add_log`, `delete_log`.
-  * Отчёты, бэкапы и синхронизация: `export_to_csv`, `export_to_html`, `create_backup`, `migrate_database_to`, `inspect_backup`, `restore_from_backup`, `export_portable_to_folder`, `import_data_from_folder`.
+  * Отчёты, бэкапы, очистка и синхронизация: `export_to_csv`, `export_to_html`, `create_backup`, `get_backup_cleanup_settings`, `save_backup_cleanup_settings`, `list_backups`, `get_backups_summary`, `delete_backup_files`, `cleanup_old_backups`, `run_auto_backup_cleanup`, `migrate_database_to`, `inspect_backup`, `restore_from_backup`, `export_portable_to_folder`, `import_data_from_folder`.
 
 ### `main.py`
 * `DatePickerDialog` — встроенный календарь на базе stdlib `calendar`.
-* `SubtaskDetailDialog` — просмотр, копирование и редактирование полного текста этапа.
+* `SubtaskDetailDialog` — просмотр, форматирование, редактирование текста, комментария и точной позиции этапа.
+* `SubtaskCommentDialog` — быстрый ввод и редактирование комментария к выполнению этапа.
+* `BackupManagerDialog` — менеджер резервных копий с ручной и автоматической очисткой `backups/` (с поддержкой вложенного открытия поверх других диалогов через `owner`).
 * `DatabaseSettingsDialog` — подключение/перенос/создание/сброс БД + восстановление из `.zip`.
 * `PortableSyncDialog` — 1-клик двусторонний перенос программы и данных между ПК и внешним носителем с автопоиском дисков и сравнением актуальности.
 * `DashboardCard` — кликабельная карточка-фильтр дашборда.
@@ -124,7 +126,7 @@
 
 ---
 
-## 8. Краткая история версий (`v1.0 – v2.5`)
+## 8. Краткая история версий (`v1.0 – v2.6`)
 
 * **v1.0:** базовый релиз (SQLite, Master-Detail UI, дашборд, календарь, RU-хоткеи, CSV/HTML, `.zip`-бэкапы, `build_exe.bat`).
 * **v1.1:** исправление тёмного фона подписей в светлой теме `CustomTkinter`.
@@ -144,3 +146,4 @@
 * **v2.3:** встроенная HD-эмблема «Весы правосудия» (`CTkImage` HiDPI + `tk.PhotoImage` fallback), обновлённая `app_icon.ico`, разноцветные акцентные кнопки верхней панели действий (`pillow` добавлен в `requirements.txt` и `build_exe.bat`).
 * **v2.4:** исправление огрехов светлой темы: `create_bordered_option_menu` с 1px рамкой и белым фоном для всех выпадающих списков, контрастные неактивные вкладки (`#475569`), явные границы для чекбоксов, свитча, полей ввода и вспомогательных кнопок (плюс фикс кортежа `'transparent'`).
 * **v2.5:** изменение порядка этапов (`move_subtask`, `move_subtask_to_position`, нормализация позиций в `database.py`): сквозная нумерация и Drag & Drop за ручку `⋮ №`, кнопки `▲`/`▼`, выбор точной позиции в `SubtaskDetailDialog`, нумерация этапов в HTML-отчёте.
+* **v2.6:** менеджер резервных копий с ручной и автоматической очисткой `backups/` (`BackupManagerDialog`, `list_backups`, `delete_backup_files`, `cleanup_old_backups`, `run_auto_backup_cleanup`, настройки в `settings`, доступ с верхней панели, из `DatabaseSettingsDialog` и `PortableSyncDialog`); комментарии к выполнению этапов (`subtasks.comment` с автомиграцией, `update_subtask_comment`, `SubtaskCommentDialog`, полноширинные карточки этапов с янтарным блоком комментария, поиск и вывод в HTML-отчёте).

@@ -3,10 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.5"
+set "APP_VERSION=2.6"
 set "TAG_NAME=v%APP_VERSION%"
 set "DEFAULT_REPO=https://github.com/FallenNoise/LegalPlanner.git"
-set "DEFAULT_MSG=feat: release v%APP_VERSION% - subtask reordering via arrows, drag-and-drop and position selector"
+set "DEFAULT_MSG=feat: release v%APP_VERSION% - manual/auto backups cleanup manager and subtask execution comments"
 
 echo ========================================================
 echo   Публикация LegalPlanner %TAG_NAME% на GitHub
@@ -113,6 +113,8 @@ set /p "DO_GH_REL=Найден GitHub CLI и dist\LegalPlanner.exe. Опубли
 if /i "%DO_GH_REL%"=="n" goto :done
 if /i "%DO_GH_REL%"=="н" goto :done
 
+gh release view "%TAG_NAME%" >nul 2>&1
+if not errorlevel 1 goto :gh_upload_existing
 if exist "dist\LegalPlanner_Guide.html" goto :gh_with_guide
 gh release create "%TAG_NAME%" "dist\LegalPlanner.exe" --title "LegalPlanner %TAG_NAME%" --notes "Релиз LegalPlanner %TAG_NAME%"
 if errorlevel 1 goto :open_release_web
@@ -120,6 +122,18 @@ goto :done
 
 :gh_with_guide
 gh release create "%TAG_NAME%" "dist\LegalPlanner.exe" "dist\LegalPlanner_Guide.html" --title "LegalPlanner %TAG_NAME%" --notes "Релиз LegalPlanner %TAG_NAME%"
+if errorlevel 1 goto :open_release_web
+goto :done
+
+:gh_upload_existing
+echo Релиз %TAG_NAME% уже существует на GitHub - обновляем прикрепленные файлы...
+if exist "dist\LegalPlanner_Guide.html" goto :gh_upload_both
+gh release upload "%TAG_NAME%" "dist\LegalPlanner.exe" --clobber
+if errorlevel 1 goto :open_release_web
+goto :done
+
+:gh_upload_both
+gh release upload "%TAG_NAME%" "dist\LegalPlanner.exe" "dist\LegalPlanner_Guide.html" --clobber
 if errorlevel 1 goto :open_release_web
 goto :done
 

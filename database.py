@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.5"
+APP_VERSION: str = "2.6"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -69,6 +69,21 @@ PRIORITY_PROCEDURAL = "Критический (Процессуальный ср
 DATE_FORMAT_RU = "%d.%m.%Y"
 DATE_FORMAT_ISO = "%Y-%m-%d"
 DATETIME_FORMAT_RU = "%d.%m.%Y %H:%M"
+
+DEFAULT_BACKUP_KEEP_COUNT: int = 10
+DEFAULT_BACKUP_MAX_AGE_DAYS: int = 30
+
+
+def format_file_size(num_bytes: int) -> str:
+    """Форматирует размер файла в человекочитаемый вид (Б / КБ / МБ / ГБ)."""
+    size = max(0, int(num_bytes))
+    if size < 1024:
+        return f"{size} Б"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} КБ"
+    if size < 1024 * 1024 * 1024:
+        return f"{size / (1024 * 1024):.2f} МБ"
+    return f"{size / (1024 * 1024 * 1024):.2f} ГБ"
 
 
 
@@ -803,6 +818,7 @@ class DatabaseManager:
                     title    TEXT NOT NULL,
                     is_done  INTEGER NOT NULL DEFAULT 0 CHECK (is_done IN (0, 1)),
                     position INTEGER NOT NULL DEFAULT 0,
+                    comment  TEXT NOT NULL DEFAULT '',
                     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
                 );
 
@@ -837,6 +853,15 @@ class DatabaseManager:
                 CREATE INDEX IF NOT EXISTS idx_logs_task      ON logs(task_id, id DESC);
                 """
             )
+            # Безопасная миграция существующих БД (добавление колонки comment в subtasks)
+            sub_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(subtasks)").fetchall()
+            }
+            if "comment" not in sub_cols:
+                conn.execute(
+                    "ALTER TABLE subtasks ADD COLUMN comment TEXT NOT NULL DEFAULT ''"
+                )
 
     # -------------------------------------------------------------------------
     # Настройки приложения (settings)
@@ -1453,9 +1478,14 @@ class DatabaseManager:
                     OR PY_LOWER(t.entity_ref) LIKE ?
                     OR PY_LOWER(t.category) LIKE ?
                     OR CAST(t.id AS TEXT) LIKE ?
+                    OR EXISTS (
+                        SELECT 1 FROM subtasks st
+                        WHERE st.task_id = t.id
+                          AND (PY_LOWER(st.title) LIKE ? OR PY_LOWER(COALESCE(st.comment, '')) LIKE ?)
+                    )
                 )"""
             )
-            params.extend([needle, needle, needle, needle, needle])
+            params.extend([needle, needle, needle, needle, needle, needle, needle])
 
         if category and category != "Все":
             where_clauses.append("t.category = ?")
@@ -1596,11 +1626,11 @@ class DatabaseManager:
     # -------------------------------------------------------------------------
 
     def get_subtasks(self, task_id: int) -> list[dict[str, Any]]:
-        """Возвращает список этапов задачи в порядке следования."""
+        """Возвращает список этапов задачи в порядке следования (включая комментарий к выполнению)."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, task_id, title, is_done, position
+                SELECT id, task_id, title, is_done, position, COALESCE(comment, '') AS comment
                 FROM subtasks
                 WHERE task_id = ?
                 ORDER BY position ASC, id ASC
@@ -1631,6 +1661,7 @@ class DatabaseManager:
         task_id: int,
         title: str,
         insert_index: Optional[int] = None,
+        comment: str = "",
     ) -> int:
         """
         Добавляет новый этап задачи и возвращает его ID.
@@ -1640,16 +1671,17 @@ class DatabaseManager:
         clean_title = title.strip()
         if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
+        clean_comment = (comment or "").strip()
 
         with self._connect() as conn:
             ordered_ids = self._normalize_subtask_positions(conn, task_id)
             next_pos = len(ordered_ids)
             cursor = conn.execute(
                 """
-                INSERT INTO subtasks (task_id, title, is_done, position)
-                VALUES (?, ?, 0, ?)
+                INSERT INTO subtasks (task_id, title, is_done, position, comment)
+                VALUES (?, ?, 0, ?, ?)
                 """,
-                (task_id, clean_title, next_pos),
+                (task_id, clean_title, next_pos, clean_comment),
             )
             new_subtask_id = int(cursor.lastrowid)
 
@@ -1727,8 +1759,13 @@ class DatabaseManager:
 
         return self.move_subtask_to_position(subtask_id, target_idx)
 
-    def update_subtask(self, subtask_id: int, title: str) -> Optional[int]:
-        """Обновляет текст промежуточного этапа. Возвращает task_id затронутой задачи."""
+    def update_subtask(
+        self,
+        subtask_id: int,
+        title: str,
+        comment: Optional[str] = None,
+    ) -> Optional[int]:
+        """Обновляет текст (и опционально комментарий к выполнению) этапа. Возвращает task_id."""
         clean_title = title.strip()
         if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
@@ -1741,9 +1778,36 @@ class DatabaseManager:
             if row is None:
                 return None
             task_id = int(row["task_id"])
+            if comment is None:
+                conn.execute(
+                    "UPDATE subtasks SET title = ? WHERE id = ?",
+                    (clean_title, subtask_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE subtasks SET title = ?, comment = ? WHERE id = ?",
+                    (clean_title, comment.strip(), subtask_id),
+                )
             conn.execute(
-                "UPDATE subtasks SET title = ? WHERE id = ?",
-                (clean_title, subtask_id),
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
+
+    def update_subtask_comment(self, subtask_id: int, comment: str) -> Optional[int]:
+        """Сохраняет или очищает пользовательский комментарий к выполнению этапа. Возвращает task_id."""
+        clean_comment = (comment or "").strip()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute(
+                "UPDATE subtasks SET comment = ? WHERE id = ?",
+                (clean_comment, subtask_id),
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
@@ -2096,7 +2160,7 @@ class DatabaseManager:
             with self._connect() as conn:
                 sub_rows = conn.execute(
                     f"""
-                    SELECT task_id, title, is_done
+                    SELECT task_id, title, is_done, COALESCE(comment, '') AS comment
                     FROM subtasks
                     WHERE task_id IN ({placeholders})
                     ORDER BY position ASC, id ASC
@@ -2147,12 +2211,21 @@ class DatabaseManager:
 
             task_subs = subtasks_map.get(t["id"], [])
             if task_subs:
-                sub_items = "".join(
-                    f'<li class="{"sub-done" if s["is_done"] else ""}">'
-                    f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> {render_rich_text_to_html(s["title"])}</li>'
-                    for sub_idx, s in enumerate(task_subs, start=1)
-                )
-                details_parts.append(f'<ul class="sub-list">{sub_items}</ul>')
+                sub_items_list: list[str] = []
+                for sub_idx, s in enumerate(task_subs, start=1):
+                    comment_html = ""
+                    if (s.get("comment") or "").strip():
+                        comment_html = (
+                            '<div class="sub-comment">'
+                            f'<strong>Комментарий:</strong> {render_rich_text_to_html(s["comment"])}'
+                            "</div>"
+                        )
+                    sub_items_list.append(
+                        f'<li class="{"sub-done" if s["is_done"] else ""}">'
+                        f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> '
+                        f'{render_rich_text_to_html(s["title"])}{comment_html}</li>'
+                    )
+                details_parts.append(f'<ul class="sub-list">{"".join(sub_items_list)}</ul>')
 
             last_log = latest_log_map.get(t["id"])
             if last_log:
@@ -2392,6 +2465,17 @@ class DatabaseManager:
             color: #64748b;
             text-decoration: line-through;
         }}
+        .sub-comment {{
+            margin: 3px 0 4px 18px;
+            padding: 4px 8px;
+            font-size: 11px;
+            color: #78350f;
+            background: #fffbeb;
+            border-left: 3px solid #f59e0b;
+            border-radius: 0 4px 4px 0;
+            text-decoration: none;
+            display: block;
+        }}
         .last-log {{
             font-size: 11px;
             background: #f1f5f9;
@@ -2549,7 +2633,240 @@ class DatabaseManager:
                             arc_path = os.path.relpath(full_file_path, self.base_dir).replace("\\", "/")
                             zf.write(full_file_path, arcname=arc_path)
 
+        # Автоматическая очистка старых архивов в backups/, если включена пользователем
+        if _same_path(os.path.dirname(zip_path), self.backups_dir):
+            try:
+                self.run_auto_backup_cleanup(folder_path=self.backups_dir)
+            except Exception:
+                pass
+
         return zip_path
+
+    # -------------------------------------------------------------------------
+    # Управление архивами резервных копий (ручная и автоматическая очистка backups/)
+    # -------------------------------------------------------------------------
+
+    def get_backup_cleanup_settings(self) -> dict[str, Any]:
+        """Возвращает настройки автоматической очистки папки backups/ из таблицы settings."""
+        enabled_raw = self.get_setting("backup_auto_cleanup_enabled", "0").strip().lower()
+        enabled = enabled_raw in ("1", "true", "yes", "on")
+
+        def _parse_nonneg(key: str, default_val: int) -> int:
+            raw = self.get_setting(key, str(default_val)).strip()
+            try:
+                val = int(raw)
+                return max(0, val)
+            except ValueError:
+                return default_val
+
+        keep_count = _parse_nonneg("backup_keep_count", DEFAULT_BACKUP_KEEP_COUNT)
+        max_age_days = _parse_nonneg("backup_max_age_days", DEFAULT_BACKUP_MAX_AGE_DAYS)
+        return {
+            "enabled": enabled,
+            "keep_count": keep_count,
+            "max_age_days": max_age_days,
+        }
+
+    def save_backup_cleanup_settings(
+        self,
+        enabled: bool,
+        keep_count: int,
+        max_age_days: int,
+    ) -> dict[str, Any]:
+        """Сохраняет параметры автоматической очистки папки backups/ в локальную БД."""
+        clean_keep = max(0, int(keep_count))
+        clean_days = max(0, int(max_age_days))
+        self.set_setting("backup_auto_cleanup_enabled", "1" if enabled else "0")
+        self.set_setting("backup_keep_count", str(clean_keep))
+        self.set_setting("backup_max_age_days", str(clean_days))
+        return {
+            "enabled": bool(enabled),
+            "keep_count": clean_keep,
+            "max_age_days": clean_days,
+        }
+
+    @staticmethod
+    def _classify_backup_filename(filename: str) -> tuple[str, str]:
+        """Определяет тип резервной копии по имени .zip файла."""
+        lower = filename.lower()
+        if lower.startswith("legal_planner_backup_"):
+            return "manual", "Ручной бэкап"
+        if lower.startswith("pre_sync_safety_"):
+            return "safety_sync", "Страховочный (перенос)"
+        if lower.startswith("pre_restore_safety_"):
+            return "safety_restore", "Страховочный (восстановление)"
+        return "other", "Архив .zip"
+
+    def list_backups(self, folder_path: Optional[str] = None) -> list[dict[str, Any]]:
+        """
+        Возвращает список всех .zip архивов в папке backups/ (от самых новых к старым)
+        с датой, возрастом в днях, типом и размером.
+        """
+        target_dir = os.path.abspath(folder_path) if folder_path else self.backups_dir
+        if not os.path.isdir(target_dir):
+            return []
+
+        now_ts = datetime.now().timestamp()
+        items: list[dict[str, Any]] = []
+        for fname in os.listdir(target_dir):
+            if not fname.lower().endswith(".zip"):
+                continue
+            full_path = os.path.join(target_dir, fname)
+            if not os.path.isfile(full_path):
+                continue
+            try:
+                st = os.stat(full_path)
+                mtime = float(st.st_mtime)
+                size_bytes = int(st.st_size)
+            except OSError:
+                continue
+
+            age_days = max(0, int((now_ts - mtime) // 86400))
+            kind, kind_label = self._classify_backup_filename(fname)
+            items.append(
+                {
+                    "filename": fname,
+                    "abs_path": os.path.abspath(full_path),
+                    "size_bytes": size_bytes,
+                    "size_label": format_file_size(size_bytes),
+                    "mtime": mtime,
+                    "created_str": datetime.fromtimestamp(mtime).strftime("%d.%m.%Y %H:%M:%S"),
+                    "age_days": age_days,
+                    "kind": kind,
+                    "kind_label": kind_label,
+                }
+            )
+
+        items.sort(key=lambda x: (x["mtime"], x["filename"]), reverse=True)
+        return items
+
+    def get_backups_summary(self, folder_path: Optional[str] = None) -> dict[str, Any]:
+        """Возвращает краткую сводку по папке backups/: количество архивов и общий размер."""
+        items = self.list_backups(folder_path=folder_path)
+        total_bytes = sum(x["size_bytes"] for x in items)
+        return {
+            "count": len(items),
+            "total_bytes": total_bytes,
+            "total_label": format_file_size(total_bytes),
+        }
+
+    def delete_backup_files(
+        self,
+        file_paths: list[str],
+        allowed_dir: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        Безопасно удаляет выбранные .zip архивы строго внутри разрешенной папки backups/.
+        """
+        target_dir = os.path.abspath(allowed_dir) if allowed_dir else os.path.abspath(self.backups_dir)
+        deleted_files: list[str] = []
+        freed_bytes = 0
+        errors: list[str] = []
+
+        for raw_path in file_paths:
+            abs_p = os.path.abspath(raw_path)
+            if not abs_p.lower().endswith(".zip"):
+                errors.append(f"{os.path.basename(abs_p)}: разрешено удалять только .zip архивы.")
+                continue
+            if not _same_path(os.path.dirname(abs_p), target_dir):
+                errors.append(f"{os.path.basename(abs_p)}: файл находится вне папки backups/.")
+                continue
+            if not os.path.isfile(abs_p):
+                continue
+            try:
+                sz = os.path.getsize(abs_p)
+                os.remove(abs_p)
+                deleted_files.append(os.path.basename(abs_p))
+                freed_bytes += int(sz)
+            except OSError as exc:
+                errors.append(f"{os.path.basename(abs_p)}: {exc}")
+
+        return {
+            "deleted_count": len(deleted_files),
+            "deleted_files": deleted_files,
+            "freed_bytes": freed_bytes,
+            "freed_label": format_file_size(freed_bytes),
+            "errors": errors,
+        }
+
+    def cleanup_old_backups(
+        self,
+        keep_count: Optional[int] = None,
+        max_age_days: Optional[int] = None,
+        folder_path: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Удаляет старые архивы .zip в папке backups/ по заданным правилам:
+          - keep_count > 0: оставляет не более keep_count самых свежих архивов;
+          - max_age_days > 0: удаляет архивы старше max_age_days дней
+            (при этом всегда сохраняет минимум 1 самый свежий архив для безопасности).
+        """
+        cfg = self.get_backup_cleanup_settings()
+        eff_keep = cfg["keep_count"] if keep_count is None else max(0, int(keep_count))
+        eff_days = cfg["max_age_days"] if max_age_days is None else max(0, int(max_age_days))
+
+        target_dir = os.path.abspath(folder_path) if folder_path else self.backups_dir
+        backups = self.list_backups(folder_path=target_dir)
+        if len(backups) <= 1 or (eff_keep == 0 and eff_days == 0):
+            return {
+                "deleted_count": 0,
+                "deleted_files": [],
+                "freed_bytes": 0,
+                "freed_label": format_file_size(0),
+                "remaining_count": len(backups),
+                "errors": [],
+            }
+
+        now_ts = datetime.now().timestamp()
+        max_age_sec = eff_days * 86400
+        to_delete: list[dict[str, Any]] = []
+
+        for idx, item in enumerate(backups):
+            # Самый свежий архив (idx == 0) при автоматической/правильной очистке всегда сохраняем
+            if idx == 0:
+                continue
+            exceeds_count = eff_keep > 0 and idx >= eff_keep
+            exceeds_age = eff_days > 0 and (now_ts - item["mtime"]) > max_age_sec
+            if exceeds_count or exceeds_age:
+                to_delete.append(item)
+
+        if dry_run:
+            freed = sum(x["size_bytes"] for x in to_delete)
+            return {
+                "deleted_count": len(to_delete),
+                "deleted_files": [x["filename"] for x in to_delete],
+                "freed_bytes": freed,
+                "freed_label": format_file_size(freed),
+                "remaining_count": len(backups) - len(to_delete),
+                "errors": [],
+            }
+
+        res = self.delete_backup_files(
+            [x["abs_path"] for x in to_delete],
+            allowed_dir=target_dir,
+        )
+        res["remaining_count"] = max(0, len(backups) - res["deleted_count"])
+        return res
+
+    def run_auto_backup_cleanup(self, folder_path: Optional[str] = None) -> dict[str, Any]:
+        """Запускает автоматическую очистку старых архивов backups/, если опция включена."""
+        cfg = self.get_backup_cleanup_settings()
+        if not cfg["enabled"]:
+            return {
+                "deleted_count": 0,
+                "deleted_files": [],
+                "freed_bytes": 0,
+                "freed_label": format_file_size(0),
+                "remaining_count": len(self.list_backups(folder_path=folder_path)),
+                "errors": [],
+            }
+        return self.cleanup_old_backups(
+            keep_count=cfg["keep_count"],
+            max_age_days=cfg["max_age_days"],
+            folder_path=folder_path,
+            dry_run=False,
+        )
 
     def migrate_database_to(
         self,
@@ -2929,6 +3246,11 @@ class DatabaseManager:
                             ratio,
                             f"Страховочный бэкап ({idx - 1}/{len(att_files)}): {os.path.basename(full)}",
                         )
+
+        try:
+            self.run_auto_backup_cleanup(folder_path=target_backups)
+        except Exception:
+            pass
 
         return safety_zip
 
