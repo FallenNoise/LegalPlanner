@@ -1470,6 +1470,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
+        extra_col = self._build_extra_header(header)
         if badge_text:
             ctk.CTkLabel(
                 header,
@@ -1477,7 +1478,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
                 font=ctk.CTkFont(size=12, weight="bold"),
                 text_color=badge_color,
                 anchor="e",
-            ).grid(row=0, column=1, sticky="e")
+            ).grid(row=0, column=extra_col, sticky="e")
 
         self.txt_body = ctk.CTkTextbox(container, wrap="word", font=ctk.CTkFont(size=13))
         self.toolbar = RichTextToolbar(
@@ -1543,6 +1544,10 @@ class RichTextModalDialog(ctk.CTkToplevel):
             command=self.destroy,
         ).grid(row=0, column=2)
 
+    def _build_extra_header(self, _header: ctk.CTkFrame) -> int:
+        """Переопределяется в наследниках для добавления контролов в шапку модального окна."""
+        return 1
+
     def _show_hint(self, text: str) -> None:
         if not self.winfo_exists():
             return
@@ -1576,28 +1581,78 @@ class RichTextModalDialog(ctk.CTkToplevel):
 
 
 class SubtaskDetailDialog(RichTextModalDialog):
-    """Модальное окно для просмотра, форматирования и редактирования текста этапа."""
+    """Модальное окно для просмотра, форматирования, редактирования текста и позиции этапа."""
 
     def __init__(
         self,
         parent: "LegalPlannerApp",
         subtask: dict[str, Any],
-        on_save: Callable[[int, str], None],
+        on_save: Callable[[int, str, Optional[int]], None],
+        current_index: int = 0,
+        total_count: int = 1,
     ) -> None:
-        subtask_id = int(subtask["id"])
+        self._subtask_id = int(subtask["id"])
+        self._current_index = max(0, int(current_index))
+        self._total_count = max(1, int(total_count))
+        self._var_pos: Optional[tk.StringVar] = None
         is_done = bool(subtask.get("is_done"))
+
+        def _handle_save(markup: str) -> None:
+            target_idx: Optional[int] = None
+            if self._var_pos is not None:
+                raw_val = self._var_pos.get().strip()
+                if raw_val.isdigit():
+                    chosen_idx = int(raw_val) - 1
+                    if 0 <= chosen_idx < self._total_count and chosen_idx != self._current_index:
+                        target_idx = chosen_idx
+            on_save(self._subtask_id, markup, target_idx)
+
         super().__init__(
             parent=parent,
-            window_title="Просмотр и редактирование этапа",
-            heading="Полный текст этапа выполнения задачи",
+            window_title=f"Этап №{self._current_index + 1} — Просмотр и редактирование",
+            heading="Этап выполнения задачи",
             initial_markup=subtask.get("title", ""),
-            on_save=lambda markup: on_save(subtask_id, markup),
+            on_save=_handle_save,
             badge_text="Статус: Выполнен" if is_done else "Статус: В работе",
             badge_color=("#15803d", "#4ade80") if is_done else ("#2563eb", "#60a5fa"),
             save_btn_text="Сохранить (Ctrl+Enter)",
             allow_empty=False,
             empty_warning="Текст этапа не может быть пустым.",
         )
+
+    def _build_extra_header(self, header: ctk.CTkFrame) -> int:
+        if self._total_count <= 1:
+            return 1
+
+        pos_box = ctk.CTkFrame(header, fg_color="transparent")
+        pos_box.grid(row=0, column=1, sticky="e", padx=(8, 12))
+
+        ctk.CTkLabel(
+            pos_box,
+            text="Позиция:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#475569", "#94a3b8"),
+        ).pack(side="left", padx=(0, 5))
+
+        pos_values = [str(i) for i in range(1, self._total_count + 1)]
+        self._var_pos = tk.StringVar(value=str(self._current_index + 1))
+        pos_wrap, _opt = create_bordered_option_menu(
+            pos_box,
+            values=pos_values,
+            variable=self._var_pos,
+            theme_mode=self.parent_app.appearance_mode,
+            width=66,
+            height=28,
+        )
+        pos_wrap.pack(side="left")
+
+        ctk.CTkLabel(
+            pos_box,
+            text=f"из {self._total_count}",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+        ).pack(side="left", padx=(5, 0))
+        return 2
 
 
 # =============================================================================
@@ -2957,6 +3012,12 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets: list[Any] = []
         self._card_row_frames: list[ctk.CTkFrame] = []
         self._subtask_displays: list[RichTextDisplay] = []
+        self._subtask_rows: list[tuple[int, ctk.CTkFrame]] = []
+        self._drag_subtask_id: Optional[int] = None
+        self._drag_start_index: int = -1
+        self._drag_target_index: int = -1
+        self._drag_start_y: int = 0
+        self._drag_moved: bool = False
         self._log_displays: list[RichTextDisplay] = []
         self._subtask_wrap_after_id: Optional[str] = None
         self._subtask_input_resize_after_id: Optional[str] = None
@@ -4050,6 +4111,7 @@ class LegalPlannerApp(ctk.CTk):
         prog_box = ctk.CTkFrame(tab, fg_color="transparent")
         prog_box.grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 6))
         prog_box.grid_columnconfigure(0, weight=1)
+        prog_box.grid_columnconfigure(1, weight=0)
 
         self.lbl_subtask_progress = ctk.CTkLabel(
             prog_box,
@@ -4060,8 +4122,16 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.lbl_subtask_progress.grid(row=0, column=0, sticky="ew", pady=(0, 4))
 
+        ctk.CTkLabel(
+            prog_box,
+            text="Порядок: ▲▼, перетаскивание «⋮ №» или «Ред.»",
+            font=ctk.CTkFont(size=10),
+            text_color=("#64748b", "#8b98ae"),
+            anchor="e",
+        ).grid(row=0, column=1, sticky="e", padx=(8, 0), pady=(0, 4))
+
         self.progress_subtasks = ctk.CTkProgressBar(prog_box, height=12)
-        self.progress_subtasks.grid(row=1, column=0, sticky="ew")
+        self.progress_subtasks.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.progress_subtasks.set(0.0)
 
         add_row = ctk.CTkFrame(tab, fg_color="transparent")
@@ -5063,25 +5133,157 @@ class LegalPlannerApp(ctk.CTk):
                 alive_displays.append(disp)
         self._subtask_displays = alive_displays
 
-    def _open_subtask_detail(self, subtask: dict[str, Any]) -> None:
+    def _open_subtask_detail(
+        self,
+        subtask: dict[str, Any],
+        current_index: int = 0,
+        total_count: int = 1,
+    ) -> None:
         SubtaskDetailDialog(
             parent=self,
             subtask=subtask,
             on_save=self._save_subtask_edit,
+            current_index=current_index,
+            total_count=total_count,
         )
 
-    def _save_subtask_edit(self, subtask_id: int, new_title: str) -> None:
+    def _save_subtask_edit(
+        self,
+        subtask_id: int,
+        new_title: str,
+        target_index: Optional[int] = None,
+    ) -> None:
         try:
             task_id = self.db.update_subtask(subtask_id, new_title)
             if task_id is None:
                 return
+            moved = False
+            if target_index is not None:
+                if self.db.move_subtask_to_position(subtask_id, target_index) is not None:
+                    moved = True
             self._render_subtasks(task_id)
-            self._set_status(f"Текст этапа в задаче #{task_id} обновлен.")
+            if moved and target_index is not None:
+                self._set_status(
+                    f"Этап обновлён и перемещён на позицию №{target_index + 1} (задача #{task_id})."
+                )
+            else:
+                self._set_status(f"Текст этапа в задаче #{task_id} обновлен.")
         except ValueError as exc:
             messagebox.showwarning("Этап", str(exc))
 
+    def _move_subtask(self, subtask_id: int, direction: int) -> None:
+        task_id = self.db.move_subtask(subtask_id, direction)
+        if task_id is None:
+            return
+        self._render_subtasks(task_id)
+        arrow_note = "вверх" if direction < 0 else "вниз"
+        self._set_status(f"Этап перемещён {arrow_note} (задача #{task_id}).")
+
+    def _move_subtask_to_index(self, subtask_id: int, target_index: int) -> None:
+        task_id = self.db.move_subtask_to_position(subtask_id, target_index)
+        if task_id is None:
+            return
+        self._render_subtasks(task_id)
+        self._set_status(
+            f"Этап переставлен на позицию №{target_index + 1} (задача #{task_id})."
+        )
+
+    def _reset_subtask_drag_visuals(self) -> None:
+        palette = THEME_PALETTES[self.appearance_mode]
+        for _sid, rf in self._subtask_rows:
+            if rf.winfo_exists():
+                rf.configure(border_width=1, border_color=palette["item_border"])
+
+    def _on_subtask_drag_start(
+        self,
+        event: tk.Event,
+        subtask_id: int,
+        start_idx: int,
+    ) -> None:
+        if len(self._subtask_rows) < 2:
+            return
+        self._drag_subtask_id = subtask_id
+        self._drag_start_index = start_idx
+        self._drag_target_index = start_idx
+        self._drag_start_y = event.y_root
+        self._drag_moved = False
+
+        if 0 <= start_idx < len(self._subtask_rows):
+            rf = self._subtask_rows[start_idx][1]
+            if rf.winfo_exists():
+                rf.configure(border_width=2, border_color="#2563eb")
+
+    def _on_subtask_drag_motion(self, event: tk.Event) -> None:
+        if self._drag_subtask_id is None or len(self._subtask_rows) < 2:
+            return
+        if abs(event.y_root - self._drag_start_y) > 6:
+            self._drag_moved = True
+
+        # Плавная автопрокрутка списка при подведении курсора к верхнему/нижнему краю области
+        scroll_canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
+        if scroll_canvas is not None and scroll_canvas.winfo_exists():
+            cy = scroll_canvas.winfo_rooty()
+            ch = scroll_canvas.winfo_height()
+            if event.y_root < cy + 28:
+                scroll_canvas.yview_scroll(-1, "units")
+            elif event.y_root > cy + ch - 28:
+                scroll_canvas.yview_scroll(1, "units")
+
+        target_idx = len(self._subtask_rows) - 1
+        for i, (_sid, rf) in enumerate(self._subtask_rows):
+            if not rf.winfo_exists():
+                continue
+            if event.y_root <= rf.winfo_rooty() + rf.winfo_height():
+                target_idx = i
+                break
+
+        if not self._drag_moved:
+            return
+
+        self._drag_target_index = target_idx
+        palette = THEME_PALETTES[self.appearance_mode]
+        for i, (_sid, rf) in enumerate(self._subtask_rows):
+            if not rf.winfo_exists():
+                continue
+            if i == target_idx and target_idx != self._drag_start_index:
+                rf.configure(border_width=2, border_color="#16a34a")
+            elif i == self._drag_start_index:
+                rf.configure(border_width=2, border_color="#2563eb")
+            else:
+                rf.configure(border_width=1, border_color=palette["item_border"])
+
+        if target_idx != self._drag_start_index:
+            self._set_status(
+                f"Перемещение этапа №{self._drag_start_index + 1} → на позицию №{target_idx + 1} (отпустите кнопку мыши)"
+            )
+        else:
+            self._set_status(
+                f"Этап №{self._drag_start_index + 1} остаётся на текущей позиции"
+            )
+
+    def _on_subtask_drag_release(self, _event: tk.Event) -> None:
+        sid = self._drag_subtask_id
+        start_idx = self._drag_start_index
+        target_idx = self._drag_target_index
+        moved = self._drag_moved
+
+        self._drag_subtask_id = None
+        self._drag_start_index = -1
+        self._drag_target_index = -1
+        self._drag_moved = False
+
+        self._reset_subtask_drag_visuals()
+        if sid is not None and moved and 0 <= target_idx != start_idx:
+            self._move_subtask_to_index(sid, target_idx)
+
     def _render_subtasks(self, task_id: int) -> None:
         self._subtask_displays.clear()
+        self._subtask_rows.clear()
+        self._drag_subtask_id = None
+        self._drag_start_index = -1
+        self._drag_target_index = -1
+        self._drag_moved = False
+
         for child in self.scroll_subtasks.winfo_children():
             child.destroy()
 
@@ -5106,7 +5308,15 @@ class LegalPlannerApp(ctk.CTk):
             ).grid(row=0, column=0, pady=24, padx=10)
             return
 
+        def _forward_wheel(ev: tk.Event) -> str:
+            if scroll_canvas is not None and scroll_canvas.winfo_exists():
+                delta = int(-1 * (ev.delta / 120)) if ev.delta else 0
+                if delta:
+                    scroll_canvas.yview_scroll(delta, "units")
+            return "break"
+
         for idx, sub in enumerate(subtasks):
+            sub_id = int(sub["id"])
             row_frame = ctk.CTkFrame(
                 self.scroll_subtasks,
                 fg_color=palette["item_bg"],
@@ -5117,8 +5327,34 @@ class LegalPlannerApp(ctk.CTk):
             )
             row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
             row_frame.grid_columnconfigure(0, weight=0)
-            row_frame.grid_columnconfigure(1, weight=1)
-            row_frame.grid_columnconfigure(2, weight=0)
+            row_frame.grid_columnconfigure(1, weight=0)
+            row_frame.grid_columnconfigure(2, weight=1)
+            row_frame.grid_columnconfigure(3, weight=0)
+            self._subtask_rows.append((sub_id, row_frame))
+
+            # Ручка перетаскивания + порядковый номер этапа (⋮ 1, ⋮ 2, ...)
+            drag_handle = ctk.CTkLabel(
+                row_frame,
+                text=f"⋮ {idx + 1}",
+                width=36,
+                height=24,
+                corner_radius=5,
+                fg_color=("#e2e8f0", "#263247"),
+                bg_color=palette["item_bg"],
+                text_color=("#334155", "#cbd5e1"),
+                font=ctk.CTkFont(size=11, weight="bold"),
+                cursor="fleur" if total_cnt > 1 else "arrow",
+            )
+            drag_handle.grid(row=0, column=0, sticky="nw", padx=(7, 4), pady=7)
+            drag_handle.bind("<MouseWheel>", _forward_wheel, add="+")
+            if total_cnt > 1:
+                drag_handle.bind(
+                    "<ButtonPress-1>",
+                    lambda e, sid=sub_id, i=idx: self._on_subtask_drag_start(e, sid, i),
+                    add="+",
+                )
+                drag_handle.bind("<B1-Motion>", self._on_subtask_drag_motion, add="+")
+                drag_handle.bind("<ButtonRelease-1>", self._on_subtask_drag_release, add="+")
 
             var = tk.BooleanVar(value=bool(sub["is_done"]))
             text_color = (
@@ -5140,9 +5376,9 @@ class LegalPlannerApp(ctk.CTk):
                 checkmark_color="#ffffff",
                 variable=var,
                 bg_color=palette["item_bg"],
-                command=lambda sid=sub["id"], v=var: self._toggle_subtask(sid, v.get()),
+                command=lambda sid=sub_id, v=var: self._toggle_subtask(sid, v.get()),
             )
-            cb.grid(row=0, column=0, sticky="nw", padx=(8, 4), pady=8)
+            cb.grid(row=0, column=1, sticky="nw", padx=(2, 4), pady=8)
 
             rt_display = RichTextDisplay(
                 row_frame,
@@ -5151,17 +5387,56 @@ class LegalPlannerApp(ctk.CTk):
                 bg_color=palette["item_bg"],
                 fg_color=text_color,
                 is_done=bool(sub["is_done"]),
-                on_click=lambda s=dict(sub): self._open_subtask_detail(s),
+                on_click=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
                 scroll_canvas=scroll_canvas,
                 font_px=12,
             )
-            rt_display.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=7)
+            rt_display.grid(row=0, column=2, sticky="ew", padx=(2, 6), pady=7)
             self._subtask_displays.append(rt_display)
 
             actions_box = ctk.CTkFrame(
                 row_frame, fg_color=palette["item_bg"], bg_color=palette["item_bg"]
             )
-            actions_box.grid(row=0, column=2, sticky="ne", padx=(0, 6), pady=6)
+            actions_box.grid(row=0, column=3, sticky="ne", padx=(0, 6), pady=6)
+
+            is_first = idx == 0
+            is_last = idx == total_cnt - 1
+
+            btn_up = ctk.CTkButton(
+                actions_box,
+                text="▲",
+                width=24,
+                height=24,
+                border_width=1,
+                border_color=("#cbd5e1", "#2a3548") if is_first else ("#94a3b8", "#475569"),
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=("#f1f5f9", "#1a2230") if is_first else ("#f8fafc", "#263247"),
+                hover_color=("#dbeafe", "#334155"),
+                text_color=("#0f172a", "#f8fafc"),
+                text_color_disabled=("#cbd5e1", "#475569"),
+                bg_color=palette["item_bg"],
+                state="disabled" if is_first else "normal",
+                command=lambda sid=sub_id: self._move_subtask(sid, -1),
+            )
+            btn_up.pack(side="left", padx=(0, 2))
+
+            btn_down = ctk.CTkButton(
+                actions_box,
+                text="▼",
+                width=24,
+                height=24,
+                border_width=1,
+                border_color=("#cbd5e1", "#2a3548") if is_last else ("#94a3b8", "#475569"),
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=("#f1f5f9", "#1a2230") if is_last else ("#f8fafc", "#263247"),
+                hover_color=("#dbeafe", "#334155"),
+                text_color=("#0f172a", "#f8fafc"),
+                text_color_disabled=("#cbd5e1", "#475569"),
+                bg_color=palette["item_bg"],
+                state="disabled" if is_last else "normal",
+                command=lambda sid=sub_id: self._move_subtask(sid, +1),
+            )
+            btn_down.pack(side="left", padx=(0, 4))
 
             btn_view = ctk.CTkButton(
                 actions_box,
@@ -5175,20 +5450,20 @@ class LegalPlannerApp(ctk.CTk):
                 hover_color=("#dbeafe", "#334155"),
                 text_color=("#0f172a", "#f8fafc"),
                 bg_color=palette["item_bg"],
-                command=lambda s=dict(sub): self._open_subtask_detail(s),
+                command=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
             )
             btn_view.pack(side="left", padx=(0, 4))
 
             btn_del = ctk.CTkButton(
                 actions_box,
                 text="✕",
-                width=26,
+                width=24,
                 height=24,
                 fg_color="transparent",
                 bg_color=palette["item_bg"],
                 hover_color=("#fee2e2", "#7f1d1d"),
                 text_color=("#dc2626", "#f87171"),
-                command=lambda sid=sub["id"]: self._delete_subtask(sid),
+                command=lambda sid=sub_id: self._delete_subtask(sid),
             )
             btn_del.pack(side="left")
 

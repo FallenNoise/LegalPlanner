@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.4"
+APP_VERSION: str = "2.5"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -1609,18 +1609,41 @@ class DatabaseManager:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def add_subtask(self, task_id: int, title: str) -> int:
-        """Добавляет новый этап в конец списка этапов задачи и возвращает его ID."""
+    @staticmethod
+    def _normalize_subtask_positions(conn: sqlite3.Connection, task_id: int) -> list[int]:
+        """Выстраивает сквозные позиции 0..N-1 для всех этапов задачи и возвращает их ID по порядку."""
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM subtasks
+            WHERE task_id = ?
+            ORDER BY position ASC, id ASC
+            """,
+            (task_id,),
+        ).fetchall()
+        ordered_ids = [int(r["id"]) for r in rows]
+        for pos, sid in enumerate(ordered_ids):
+            conn.execute("UPDATE subtasks SET position = ? WHERE id = ?", (pos, sid))
+        return ordered_ids
+
+    def add_subtask(
+        self,
+        task_id: int,
+        title: str,
+        insert_index: Optional[int] = None,
+    ) -> int:
+        """
+        Добавляет новый этап задачи и возвращает его ID.
+        При insert_index=None добавляет в конец списка; при указании 0-базового индекса
+        вставляет этап в нужную позицию со сдвигом последующих этапов.
+        """
         clean_title = title.strip()
         if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
 
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(position), -1) AS max_pos FROM subtasks WHERE task_id = ?",
-                (task_id,),
-            ).fetchone()
-            next_pos = int(row["max_pos"]) + 1
+            ordered_ids = self._normalize_subtask_positions(conn, task_id)
+            next_pos = len(ordered_ids)
             cursor = conn.execute(
                 """
                 INSERT INTO subtasks (task_id, title, is_done, position)
@@ -1628,11 +1651,81 @@ class DatabaseManager:
                 """,
                 (task_id, clean_title, next_pos),
             )
+            new_subtask_id = int(cursor.lastrowid)
+
+            if insert_index is not None:
+                clamped = max(0, min(len(ordered_ids), int(insert_index)))
+                ordered_ids.insert(clamped, new_subtask_id)
+                for pos, sid in enumerate(ordered_ids):
+                    conn.execute("UPDATE subtasks SET position = ? WHERE id = ?", (pos, sid))
+
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
                 (now_ru_str(), task_id),
             )
-            return int(cursor.lastrowid)
+            return new_subtask_id
+
+    def move_subtask_to_position(self, subtask_id: int, target_index: int) -> Optional[int]:
+        """
+        Перемещает этап на указанную 0-базовую позицию target_index (0 — первый этап, 1 — второй и т. д.),
+        автоматически сдвигая остальные этапы. Возвращает task_id, если порядок изменился, иначе None.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            task_id = int(row["task_id"])
+            ordered_ids = self._normalize_subtask_positions(conn, task_id)
+            if subtask_id not in ordered_ids or len(ordered_ids) < 2:
+                return None
+
+            current_idx = ordered_ids.index(subtask_id)
+            clamped_target = max(0, min(len(ordered_ids) - 1, int(target_index)))
+            if current_idx == clamped_target:
+                return None
+
+            moved = ordered_ids.pop(current_idx)
+            ordered_ids.insert(clamped_target, moved)
+
+            for pos, sid in enumerate(ordered_ids):
+                conn.execute("UPDATE subtasks SET position = ? WHERE id = ?", (pos, sid))
+
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_str(), task_id),
+            )
+            return task_id
+
+    def move_subtask(self, subtask_id: int, direction: int) -> Optional[int]:
+        """
+        Сдвигает этап на 1 позицию вверх (direction < 0) или вниз (direction > 0).
+        Возвращает task_id, если перемещение выполнено, иначе None.
+        """
+        if direction == 0:
+            return None
+        step = -1 if direction < 0 else 1
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            ordered_ids = self._normalize_subtask_positions(conn, task_id)
+            if subtask_id not in ordered_ids:
+                return None
+            current_idx = ordered_ids.index(subtask_id)
+            target_idx = current_idx + step
+            if target_idx < 0 or target_idx >= len(ordered_ids):
+                return None
+
+        return self.move_subtask_to_position(subtask_id, target_idx)
 
     def update_subtask(self, subtask_id: int, title: str) -> Optional[int]:
         """Обновляет текст промежуточного этапа. Возвращает task_id затронутой задачи."""
@@ -1680,7 +1773,7 @@ class DatabaseManager:
             return task_id
 
     def delete_subtask(self, subtask_id: int) -> Optional[int]:
-        """Удаляет этап. Возвращает task_id затронутой задачи."""
+        """Удаляет этап и выравнивает порядковые позиции оставшихся этапов. Возвращает task_id."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT task_id FROM subtasks WHERE id = ?",
@@ -1690,6 +1783,7 @@ class DatabaseManager:
                 return None
             task_id = int(row["task_id"])
             conn.execute("DELETE FROM subtasks WHERE id = ?", (subtask_id,))
+            self._normalize_subtask_positions(conn, task_id)
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
                 (now_ru_str(), task_id),
@@ -2055,8 +2149,8 @@ class DatabaseManager:
             if task_subs:
                 sub_items = "".join(
                     f'<li class="{"sub-done" if s["is_done"] else ""}">'
-                    f'{"&#9745;" if s["is_done"] else "&#9744;"} {render_rich_text_to_html(s["title"])}</li>'
-                    for s in task_subs
+                    f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> {render_rich_text_to_html(s["title"])}</li>'
+                    for sub_idx, s in enumerate(task_subs, start=1)
                 )
                 details_parts.append(f'<ul class="sub-list">{sub_items}</ul>')
 
