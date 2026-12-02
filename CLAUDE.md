@@ -7,8 +7,8 @@
 ## 1. Общие сведения о проекте
 
 * **Название:** «Юридический планер / Задачник юрисконсульта» (`LegalPlanner`)
-* **Текущая версия:** `2.6`
-* **Следующая версия:** `2.7`
+* **Текущая версия:** `2.7`
+* **Следующая версия:** `2.8`
 * **Платформа:** Windows 10 / 11 (64-bit), разрешение 1920×1080 (стартовый размер окна `1360×820`, `minsize(1100, 680)`)
 * **Автор / Копирайт:** `Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru`
 * **Назначение:** полностью автономное портативное десктопное приложение (режим флешки / локальной папки) для ведения юридических задач, процессуальных сроков, чек-листов этапов, вложенных документов, журнала хода работы, выгрузки отчётов (Excel CSV / печатный HTML), бэкапов и двустороннего переноса на внешний носитель в 1 клик.
@@ -41,7 +41,7 @@
 
 ## 4. Критические архитектурные инварианты (не сломать при доработках!)
 
-За версии `v1.0 – v2.6` был решён ряд специфичных проблем Windows / Tkinter / CustomTkinter. При внесении изменений обязательно сохранять эти механизмы:
+За версии `v1.0 – v2.7` был решён ряд специфичных проблем Windows / Tkinter / CustomTkinter. При внесении изменений обязательно сохранять эти механизмы:
 
 1. **Полная портативность:**
    * `get_base_dir()` возвращает папку рядом с `sys.executable` (при `sys.frozen`) или с `.py`.
@@ -73,10 +73,16 @@
    * Все копирования БД выполняются через `sqlite3.Connection.backup()`.
    * Восстановление из `.zip` проверяет пути на Zip Slip (`_is_safe_zip_member`) и валидирует SQLite.
    * Перед заменой БД/вложений (при восстановлении или синхронизации) автоматически создаётся страховочный бэкап `backups/pre_restore_safety_*.zip` или `backups/pre_sync_safety_*.zip`, а замена `attachments/` поддерживает откат при блокировке файлов Windows.
+10. **Прокрутка списков (v2.7):**
+   * На Windows `CustomTkinter` задаёт `yscrollincrement = 1`, поэтому **нельзя** использовать `canvas.yview_scroll(±1, "units")` — это всего 1 пиксель (именно так прокрутка этапов была «очень медленной» до v2.7). Колесо мыши и автопрокрутка работают только в пикселях через `smooth_wheel_scroll()`, `canvas_scroll_pixels()`, `canvas_scroll_offset()`, `canvas_scroll_to_offset()` (константы `WHEEL_STEP_PX`, `WHEEL_COALESCE_MS`, `DRAG_AUTOSCROLL_MS`).
+   * Все прокручиваемые списки правой панели (`form_scroll`, `scroll_subtasks`, `scroll_docs`, `scroll_logs`) — `SmoothScrollableFrame` (переопределяет `_mouse_wheel_all`); `RichTextDisplay` пересылает колесо через `smooth_wheel_scroll()` и возвращает `"break"`.
+   * `RichTextDisplay.update_height()` пересчитывает высоту только при смене ширины и пропускает виджеты шириной менее 30 px (скрытая вкладка), иначе число строк и высота получаются огромными.
+   * `_render_subtasks(task_id, keep_scroll=True)` сохраняет позицию списка при действиях над этапом (чекбокс, `▲▼`, комментарий, правка, удаление); при открытии другой задачи (`keep_scroll=False`) список начинается сверху. Позиция возвращается поэтапно (`_restore_subtask_scroll` с номером поколения), т.к. высоты длинных текстов устаканиваются за несколько проходов.
+   * Автопрокрутка при Drag & Drop этапов идёт по таймеру (`_drag_autoscroll_tick`), подсветка рамок меняется только при смене целевой позиции (`_refresh_drag_target`).
 
 ---
 
-## 5. Структура файлов проекта (v2.6)
+## 5. Структура файлов проекта (v2.7)
 
 | Файл | Назначение |
 | --- | --- |
@@ -84,7 +90,7 @@
 | `main.py` | GUI-приложение `LegalPlannerApp` + диалоги `DatePickerDialog`, `SubtaskDetailDialog`, `DatabaseSettingsDialog`, `PortableSyncDialog`, виджет `DashboardCard`. |
 | `app_icon.ico` | Многоразмерная юридическая иконка «Весы правосудия». |
 | `build_exe.bat` | Автоматический сборщик `dist/LegalPlanner.exe` + копирование `dist/LegalPlanner_Guide.html`. |
-| `LegalPlanner_Guide.html` | Автономное руководство пользователя, инструкция по развёртыванию (ПК / флешка / HDD) и полная история версий `v1.0 – v2.6`. |
+| `LegalPlanner_Guide.html` | Автономное руководство пользователя, инструкция по развёртыванию (ПК / флешка / HDD) и полная история версий `v1.0 – v2.7`. |
 | `README.md` | Главная страница репозитория GitHub. |
 | `CHANGELOG.md` | История версий в формате Markdown. |
 | `requirements.txt` | `customtkinter>=5.2.0`, `pyinstaller>=6.0.0`. |
@@ -115,6 +121,7 @@
   * Отчёты, бэкапы, очистка и синхронизация: `export_to_csv`, `export_to_html`, `create_backup`, `get_backup_cleanup_settings`, `save_backup_cleanup_settings`, `list_backups`, `get_backups_summary`, `delete_backup_files`, `cleanup_old_backups`, `run_auto_backup_cleanup`, `migrate_database_to`, `inspect_backup`, `restore_from_backup`, `export_portable_to_folder`, `import_data_from_folder`.
 
 ### `main.py`
+* Утилиты прокрутки (`smooth_wheel_scroll`, `canvas_scroll_pixels`, `canvas_scroll_offset`, `canvas_scroll_to_offset`) и `SmoothScrollableFrame` — быстрая пиксельная прокрутка списков колесом мыши.
 * `DatePickerDialog` — встроенный календарь на базе stdlib `calendar`.
 * `SubtaskDetailDialog` — просмотр, форматирование, редактирование текста, комментария и точной позиции этапа.
 * `SubtaskCommentDialog` — быстрый ввод и редактирование комментария к выполнению этапа.
@@ -126,7 +133,7 @@
 
 ---
 
-## 8. Краткая история версий (`v1.0 – v2.6`)
+## 8. Краткая история версий (`v1.0 – v2.7`)
 
 * **v1.0:** базовый релиз (SQLite, Master-Detail UI, дашборд, календарь, RU-хоткеи, CSV/HTML, `.zip`-бэкапы, `build_exe.bat`).
 * **v1.1:** исправление тёмного фона подписей в светлой теме `CustomTkinter`.
@@ -147,3 +154,4 @@
 * **v2.4:** исправление огрехов светлой темы: `create_bordered_option_menu` с 1px рамкой и белым фоном для всех выпадающих списков, контрастные неактивные вкладки (`#475569`), явные границы для чекбоксов, свитча, полей ввода и вспомогательных кнопок (плюс фикс кортежа `'transparent'`).
 * **v2.5:** изменение порядка этапов (`move_subtask`, `move_subtask_to_position`, нормализация позиций в `database.py`): сквозная нумерация и Drag & Drop за ручку `⋮ №`, кнопки `▲`/`▼`, выбор точной позиции в `SubtaskDetailDialog`, нумерация этапов в HTML-отчёте.
 * **v2.6:** менеджер резервных копий с ручной и автоматической очисткой `backups/` (`BackupManagerDialog`, `list_backups`, `delete_backup_files`, `cleanup_old_backups`, `run_auto_backup_cleanup`, настройки в `settings`, доступ с верхней панели, из `DatabaseSettingsDialog` и `PortableSyncDialog`); комментарии к выполнению этапов (`subtasks.comment` с автомиграцией, `update_subtask_comment`, `SubtaskCommentDialog`, полноширинные карточки этапов с янтарным блоком комментария, поиск и вывод в HTML-отчёте).
+* **v2.7:** быстрая пиксельная прокрутка списков (`SmoothScrollableFrame`, `smooth_wheel_scroll`, `canvas_scroll_pixels`; устранён шаг в 1 пиксель из-за `yscrollincrement = 1`), сохранение позиции списка этапов после действий над этапом (`_render_subtasks(..., keep_scroll=True)`), плавная таймерная автопрокрутка при Drag & Drop этапов, кеш ширины в `RichTextDisplay.update_height()`.

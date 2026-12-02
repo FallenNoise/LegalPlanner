@@ -688,6 +688,137 @@ class RichTextToolbar(ctk.CTkFrame):
         )
 
 
+# =============================================================================
+# Быстрая пиксельная прокрутка колесом мыши и автопрокрутка (v2.7)
+# =============================================================================
+# Причина прежней «очень медленной» прокрутки: на Windows CustomTkinter задаёт
+# canvas.yscrollincrement = 1, поэтому yview_scroll(±1, "units") сдвигал список
+# всего на 1 пиксель за щелчок колеса, а при наведении на текст этапа колесо
+# обрабатывалось именно так. Теперь вся прокрутка идёт в пикселях и склеивается
+# в один сдвиг за кадр, независимо от yscrollincrement.
+
+WHEEL_STEP_PX: int = 96       # пикселей на один щелчок колеса (delta = 120)
+WHEEL_COALESCE_MS: int = 8    # окно склейки быстрых событий колеса в один сдвиг
+DRAG_AUTOSCROLL_MS: int = 20  # период автопрокрутки при перетаскивании этапа
+
+
+def _wheel_steps(event: tk.Event) -> float:
+    """Возвращает число «щелчков» колеса в событии (вверх > 0, вниз < 0)."""
+    delta = getattr(event, "delta", 0) or 0
+    if delta:
+        if sys.platform == "darwin":
+            return float(delta) / 4.0
+        return float(delta) / 120.0
+    num = getattr(event, "num", 0)
+    if num == 4:
+        return 1.0
+    if num == 5:
+        return -1.0
+    return 0.0
+
+
+def canvas_scroll_offset(canvas: Any) -> float:
+    """Текущее вертикальное смещение tk.Canvas в пикселях (0, если содержимое помещается)."""
+    try:
+        first, last = canvas.yview()
+        span = float(last) - float(first)
+        if span <= 0.0 or span >= 1.0:
+            return 0.0
+        return float(first) * (float(canvas.winfo_height()) / span)
+    except (tk.TclError, ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def canvas_scroll_to_offset(canvas: Any, offset: float) -> bool:
+    """Прокручивает tk.Canvas к смещению offset (пикселей) с ограничением по границам."""
+    try:
+        first, last = canvas.yview()
+        span = float(last) - float(first)
+        if span <= 0.0 or span >= 1.0:
+            return False
+        view_h = float(canvas.winfo_height())
+        total = view_h / span
+        current = float(first) * total
+        target = min(max(float(offset), 0.0), total - view_h)
+        if abs(target - current) < 0.5:
+            return False
+        canvas.yview_moveto(target / total)
+        return True
+    except (tk.TclError, ValueError, ZeroDivisionError):
+        return False
+
+
+def canvas_scroll_pixels(canvas: Any, dy: float) -> bool:
+    """Сдвигает tk.Canvas по вертикали на dy пикселей (dy > 0 — вниз). True, если позиция изменилась."""
+    return canvas_scroll_to_offset(canvas, canvas_scroll_offset(canvas) + float(dy))
+
+
+def _flush_wheel_scroll(canvas: Any) -> None:
+    setattr(canvas, "_lp_wheel_after", None)
+    dy = float(getattr(canvas, "_lp_wheel_pending", 0.0))
+    setattr(canvas, "_lp_wheel_pending", 0.0)
+    if not dy:
+        return
+    try:
+        if not canvas.winfo_exists():
+            return
+    except tk.TclError:
+        return
+    canvas_scroll_pixels(canvas, dy)
+
+
+def smooth_wheel_scroll(canvas: Any, event: tk.Event) -> None:
+    """
+    Быстрая прокрутка списка колесом мыши: события колеса накапливаются на несколько
+    миллисекунд и применяются одним сдвигом, поэтому перерисовка тяжёлого списка
+    с длинными текстами выполняется один раз за кадр, а не на каждый щелчок.
+    """
+    if canvas is None:
+        return
+    steps = _wheel_steps(event)
+    if not steps:
+        return
+    pending = float(getattr(canvas, "_lp_wheel_pending", 0.0)) - steps * WHEEL_STEP_PX
+    setattr(canvas, "_lp_wheel_pending", pending)
+    if getattr(canvas, "_lp_wheel_after", None) is None:
+        try:
+            after_id = canvas.after(WHEEL_COALESCE_MS, lambda c=canvas: _flush_wheel_scroll(c))
+        except tk.TclError:
+            return
+        setattr(canvas, "_lp_wheel_after", after_id)
+
+
+class SmoothScrollableFrame(ctk.CTkScrollableFrame):
+    """
+    CTkScrollableFrame с быстрой и одинаковой пиксельной прокруткой колесом мыши
+    над любым дочерним элементом (карточки, кнопки, подписи и текст этапов).
+    """
+
+    def _is_event_inside(self, widget: Any) -> bool:
+        checker = getattr(self, "check_if_master_is_canvas", None)
+        if callable(checker):
+            try:
+                return bool(checker(widget))
+            except Exception:
+                pass
+        own = str(self)
+        path = str(widget)
+        return path == own or path.startswith(own + ".")
+
+    def _mouse_wheel_all(self, event: tk.Event) -> None:  # type: ignore[override]
+        canvas = getattr(self, "_parent_canvas", None)
+        if canvas is None:
+            return
+        if not self._is_event_inside(event.widget):
+            return
+        if getattr(self, "_shift_pressed", False):
+            base_handler = getattr(super(), "_mouse_wheel_all", None)
+            if callable(base_handler):
+                base_handler(event)
+            return
+        smooth_wheel_scroll(canvas, event)
+
+
 class RichTextDisplay(tk.Text):
     """
     Виджет отображения форматированного текста (жирный, курсив, подчеркивание, маркеры)
@@ -729,6 +860,7 @@ class RichTextDisplay(tk.Text):
         self._on_click = on_click
         self._current_lines = 1
         self._resize_after_id: Optional[str] = None
+        self._last_layout_width: int = -1
 
         load_rich_text_into_widget(
             self,
@@ -753,13 +885,19 @@ class RichTextDisplay(tk.Text):
         return "break"
 
     def _on_mousewheel(self, event: tk.Event) -> str:
-        if self._scroll_canvas is not None and self._scroll_canvas.winfo_exists():
-            delta = int(-1 * (event.delta / 120)) if event.delta else 0
-            if delta:
-                self._scroll_canvas.yview_scroll(delta, "units")
+        # Колесо над текстом этапа/записи листает родительский список быстро (в пикселях)
+        if self._scroll_canvas is not None:
+            try:
+                if self._scroll_canvas.winfo_exists():
+                    smooth_wheel_scroll(self._scroll_canvas, event)
+            except tk.TclError:
+                pass
         return "break"
 
-    def _schedule_height_update(self, _event: Optional[tk.Event] = None) -> None:
+    def _schedule_height_update(self, event: Optional[tk.Event] = None) -> None:
+        # <Configure> приходит и при смене высоты; пересчёт нужен только при смене ширины
+        if event is not None and getattr(event, "width", None) == self._last_layout_width:
+            return
         if self._resize_after_id is not None:
             try:
                 self.after_cancel(self._resize_after_id)
@@ -771,6 +909,15 @@ class RichTextDisplay(tk.Text):
         self._resize_after_id = None
         if not self.winfo_exists():
             return
+        try:
+            width = int(self.winfo_width())
+        except tk.TclError:
+            return
+        # Виджет ещё не показан (например, скрытая вкладка): при ширине в пару пикселей
+        # число строк огромно, поэтому расчёт откладывается до реального <Configure>.
+        if width < 30 or width == self._last_layout_width:
+            return
+        self._last_layout_width = width
         try:
             cnt = self.count("1.0", "end", "displaylines")
             if isinstance(cnt, tuple) and cnt and cnt[0]:
@@ -4036,6 +4183,11 @@ class LegalPlannerApp(ctk.CTk):
         self._drag_target_index: int = -1
         self._drag_start_y: int = 0
         self._drag_moved: bool = False
+        self._drag_last_y_root: int = 0
+        self._drag_highlight_index: int = -1
+        self._drag_autoscroll_speed: float = 0.0
+        self._drag_autoscroll_after_id: Optional[str] = None
+        self._subtask_scroll_restore_gen: int = 0
         self._log_displays: list[RichTextDisplay] = []
         self._subtask_wrap_after_id: Optional[str] = None
         self._subtask_input_resize_after_id: Optional[str] = None
@@ -4867,7 +5019,7 @@ class LegalPlannerApp(ctk.CTk):
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(0, weight=1)
 
-        self.form_scroll = ctk.CTkScrollableFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.form_scroll = SmoothScrollableFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
         self.form_scroll.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 6))
         self.form_scroll.grid_columnconfigure(0, weight=1)
         self.form_scroll.grid_columnconfigure(1, weight=1)
@@ -5212,7 +5364,7 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.lbl_subtask_hint.grid(row=2, column=0, sticky="ew", padx=4)
 
-        self.scroll_subtasks = ctk.CTkScrollableFrame(
+        self.scroll_subtasks = SmoothScrollableFrame(
             tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
         )
         self.scroll_subtasks.grid(row=3, column=0, sticky="nsew", padx=4, pady=(4, 4))
@@ -5262,7 +5414,7 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.lbl_docs_hint.grid(row=1, column=0, sticky="ew", padx=4)
 
-        self.scroll_docs = ctk.CTkScrollableFrame(
+        self.scroll_docs = SmoothScrollableFrame(
             tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
         )
         self.scroll_docs.grid(row=2, column=0, sticky="nsew", padx=4, pady=(4, 4))
@@ -5328,7 +5480,7 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.lbl_logs_hint.grid(row=2, column=0, sticky="ew", padx=4)
 
-        self.scroll_logs = ctk.CTkScrollableFrame(
+        self.scroll_logs = SmoothScrollableFrame(
             tab, corner_radius=8, fg_color=SCROLL_BG, bg_color=SCROLL_BG
         )
         self.scroll_logs.grid(row=3, column=0, sticky="nsew", padx=4, pady=(4, 4))
@@ -6194,7 +6346,7 @@ class LegalPlannerApp(ctk.CTk):
         task_id = self.db.update_subtask_comment(subtask_id, new_comment)
         if task_id is None:
             return
-        self._render_subtasks(task_id)
+        self._render_subtasks(task_id, keep_scroll=True)
         if strip_rich_markup(new_comment).strip():
             self._set_status(f"Комментарий к этапу сохранён (задача #{task_id}).")
         else:
@@ -6215,7 +6367,7 @@ class LegalPlannerApp(ctk.CTk):
             if target_index is not None:
                 if self.db.move_subtask_to_position(subtask_id, target_index) is not None:
                     moved = True
-            self._render_subtasks(task_id)
+            self._render_subtasks(task_id, keep_scroll=True)
             if moved and target_index is not None:
                 self._set_status(
                     f"Этап обновлён и перемещён на позицию №{target_index + 1} (задача #{task_id})."
@@ -6229,7 +6381,7 @@ class LegalPlannerApp(ctk.CTk):
         task_id = self.db.move_subtask(subtask_id, direction)
         if task_id is None:
             return
-        self._render_subtasks(task_id)
+        self._render_subtasks(task_id, keep_scroll=True)
         arrow_note = "вверх" if direction < 0 else "вниз"
         self._set_status(f"Этап перемещён {arrow_note} (задача #{task_id}).")
 
@@ -6237,7 +6389,7 @@ class LegalPlannerApp(ctk.CTk):
         task_id = self.db.move_subtask_to_position(subtask_id, target_index)
         if task_id is None:
             return
-        self._render_subtasks(task_id)
+        self._render_subtasks(task_id, keep_scroll=True)
         self._set_status(
             f"Этап переставлен на позицию №{target_index + 1} (задача #{task_id})."
         )
@@ -6248,6 +6400,48 @@ class LegalPlannerApp(ctk.CTk):
             if rf.winfo_exists():
                 rf.configure(border_width=1, border_color=palette["item_border"])
 
+    def _stop_drag_autoscroll(self) -> None:
+        self._drag_autoscroll_speed = 0.0
+        if self._drag_autoscroll_after_id is not None:
+            try:
+                self.after_cancel(self._drag_autoscroll_after_id)
+            except (tk.TclError, ValueError):
+                pass
+            self._drag_autoscroll_after_id = None
+
+    def _update_drag_autoscroll(self, y_root: int) -> None:
+        """Плавная автопрокрутка при подведении курсора к верхнему/нижнему краю списка этапов."""
+        canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
+        if canvas is None or not canvas.winfo_exists():
+            return
+        zone = 44
+        top = canvas.winfo_rooty()
+        bottom = top + canvas.winfo_height()
+        if y_root < top + zone:
+            speed = -min(26.0, 4.0 + (top + zone - y_root) * 0.45)
+        elif y_root > bottom - zone:
+            speed = min(26.0, 4.0 + (y_root - (bottom - zone)) * 0.45)
+        else:
+            speed = 0.0
+        self._drag_autoscroll_speed = speed
+        if speed and self._drag_autoscroll_after_id is None:
+            self._drag_autoscroll_after_id = self.after(
+                DRAG_AUTOSCROLL_MS, self._drag_autoscroll_tick
+            )
+
+    def _drag_autoscroll_tick(self) -> None:
+        self._drag_autoscroll_after_id = None
+        if self._drag_subtask_id is None or not self._drag_autoscroll_speed:
+            return
+        canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
+        if canvas is None or not canvas.winfo_exists():
+            return
+        if canvas_scroll_pixels(canvas, self._drag_autoscroll_speed):
+            self._refresh_drag_target(self._drag_last_y_root)
+        self._drag_autoscroll_after_id = self.after(
+            DRAG_AUTOSCROLL_MS, self._drag_autoscroll_tick
+        )
+
     def _on_subtask_drag_start(
         self,
         event: tk.Event,
@@ -6256,10 +6450,13 @@ class LegalPlannerApp(ctk.CTk):
     ) -> None:
         if len(self._subtask_rows) < 2:
             return
+        self._stop_drag_autoscroll()
         self._drag_subtask_id = subtask_id
         self._drag_start_index = start_idx
         self._drag_target_index = start_idx
+        self._drag_highlight_index = start_idx
         self._drag_start_y = event.y_root
+        self._drag_last_y_root = event.y_root
         self._drag_moved = False
 
         if 0 <= start_idx < len(self._subtask_rows):
@@ -6267,34 +6464,24 @@ class LegalPlannerApp(ctk.CTk):
             if rf.winfo_exists():
                 rf.configure(border_width=2, border_color="#2563eb")
 
-    def _on_subtask_drag_motion(self, event: tk.Event) -> None:
-        if self._drag_subtask_id is None or len(self._subtask_rows) < 2:
+    def _refresh_drag_target(self, y_root: int) -> None:
+        """Определяет целевую позицию под курсором и подсвечивает рамки (только при смене цели)."""
+        if self._drag_subtask_id is None or not self._drag_moved:
             return
-        if abs(event.y_root - self._drag_start_y) > 6:
-            self._drag_moved = True
-
-        # Плавная автопрокрутка списка при подведении курсора к верхнему/нижнему краю области
-        scroll_canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
-        if scroll_canvas is not None and scroll_canvas.winfo_exists():
-            cy = scroll_canvas.winfo_rooty()
-            ch = scroll_canvas.winfo_height()
-            if event.y_root < cy + 28:
-                scroll_canvas.yview_scroll(-1, "units")
-            elif event.y_root > cy + ch - 28:
-                scroll_canvas.yview_scroll(1, "units")
 
         target_idx = len(self._subtask_rows) - 1
         for i, (_sid, rf) in enumerate(self._subtask_rows):
             if not rf.winfo_exists():
                 continue
-            if event.y_root <= rf.winfo_rooty() + rf.winfo_height():
+            if y_root <= rf.winfo_rooty() + rf.winfo_height():
                 target_idx = i
                 break
 
-        if not self._drag_moved:
-            return
-
         self._drag_target_index = target_idx
+        if target_idx == self._drag_highlight_index:
+            return
+        self._drag_highlight_index = target_idx
+
         palette = THEME_PALETTES[self.appearance_mode]
         for i, (_sid, rf) in enumerate(self._subtask_rows):
             if not rf.winfo_exists():
@@ -6315,7 +6502,20 @@ class LegalPlannerApp(ctk.CTk):
                 f"Этап №{self._drag_start_index + 1} остаётся на текущей позиции"
             )
 
+    def _on_subtask_drag_motion(self, event: tk.Event) -> None:
+        if self._drag_subtask_id is None or len(self._subtask_rows) < 2:
+            return
+        self._drag_last_y_root = event.y_root
+        if abs(event.y_root - self._drag_start_y) > 6:
+            self._drag_moved = True
+        if not self._drag_moved:
+            return
+
+        self._update_drag_autoscroll(event.y_root)
+        self._refresh_drag_target(event.y_root)
+
     def _on_subtask_drag_release(self, _event: tk.Event) -> None:
+        self._stop_drag_autoscroll()
         sid = self._drag_subtask_id
         start_idx = self._drag_start_index
         target_idx = self._drag_target_index
@@ -6324,18 +6524,42 @@ class LegalPlannerApp(ctk.CTk):
         self._drag_subtask_id = None
         self._drag_start_index = -1
         self._drag_target_index = -1
+        self._drag_highlight_index = -1
         self._drag_moved = False
 
         self._reset_subtask_drag_visuals()
         if sid is not None and moved and 0 <= target_idx != start_idx:
             self._move_subtask_to_index(sid, target_idx)
 
-    def _render_subtasks(self, task_id: int) -> None:
+    def _restore_subtask_scroll(self, offset: float, generation: int) -> None:
+        if generation != self._subtask_scroll_restore_gen:
+            return
+        canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
+        if canvas is None:
+            return
+        try:
+            if canvas.winfo_exists():
+                canvas_scroll_to_offset(canvas, offset)
+        except tk.TclError:
+            pass
+
+    def _render_subtasks(self, task_id: int, keep_scroll: bool = False) -> None:
+        # Запоминаем позицию прокрутки до пересоздания карточек (чекбокс, комментарий, ▲▼ и т.п.)
+        self._subtask_scroll_restore_gen += 1
+        restore_gen = self._subtask_scroll_restore_gen
+        saved_offset = 0.0
+        if keep_scroll:
+            saved_canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
+            if saved_canvas is not None:
+                saved_offset = canvas_scroll_offset(saved_canvas)
+
+        self._stop_drag_autoscroll()
         self._subtask_displays.clear()
         self._subtask_rows.clear()
         self._drag_subtask_id = None
         self._drag_start_index = -1
         self._drag_target_index = -1
+        self._drag_highlight_index = -1
         self._drag_moved = False
 
         for child in self.scroll_subtasks.winfo_children():
@@ -6363,10 +6587,8 @@ class LegalPlannerApp(ctk.CTk):
             return
 
         def _forward_wheel(ev: tk.Event) -> str:
-            if scroll_canvas is not None and scroll_canvas.winfo_exists():
-                delta = int(-1 * (ev.delta / 120)) if ev.delta else 0
-                if delta:
-                    scroll_canvas.yview_scroll(delta, "units")
+            if scroll_canvas is not None:
+                smooth_wheel_scroll(scroll_canvas, ev)
             return "break"
 
         for idx, sub in enumerate(subtasks):
@@ -6610,6 +6832,14 @@ class LegalPlannerApp(ctk.CTk):
 
         self.after(60, self._update_subtask_wraplengths)
 
+        if keep_scroll and saved_offset > 0:
+            # Высоты длинных текстов устаканиваются за 2–3 прохода, поэтому позицию возвращаем поэтапно
+            for delay_ms in (20, 110, 240, 420):
+                self.after(
+                    delay_ms,
+                    lambda off=saved_offset, gen=restore_gen: self._restore_subtask_scroll(off, gen),
+                )
+
     def _update_subtasks_progress_widgets(self, done_cnt: int, total_cnt: int) -> None:
         ratio = (done_cnt / total_cnt) if total_cnt > 0 else 0.0
         pct = int(round(ratio * 100))
@@ -6761,14 +6991,14 @@ class LegalPlannerApp(ctk.CTk):
         task_id = self.db.toggle_subtask(subtask_id, is_done)
         if task_id is None:
             return
-        self._render_subtasks(task_id)
+        self._render_subtasks(task_id, keep_scroll=True)
         self._sync_tree_subtasks_cell(task_id)
 
     def _delete_subtask(self, subtask_id: int) -> None:
         task_id = self.db.delete_subtask(subtask_id)
         if task_id is None:
             return
-        self._render_subtasks(task_id)
+        self._render_subtasks(task_id, keep_scroll=True)
         self._sync_tree_subtasks_cell(task_id)
 
     # -------------------------------------------------------------------------

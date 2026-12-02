@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.6"
+set "APP_VERSION=2.7"
 
 echo ========================================================
 echo   Сборка LegalPlanner v%APP_VERSION% - Юридический планер
