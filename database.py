@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.7"
+APP_VERSION: str = "2.8"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -2578,6 +2578,407 @@ class DatabaseManager:
                 {table_body}
             </tbody>
         </table>
+        <div class="footer">
+            <span>Юридический планер v{html.escape(APP_VERSION)}</span>
+            <span>&copy; Разработчик: {html.escape(DEVELOPER_COPYRIGHT)}</span>
+        </div>
+    </div>
+</body>
+</html>
+"""
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, mode="w", encoding="utf-8") as f:
+            f.write(document_html)
+
+        return os.path.abspath(output_path)
+
+    def export_task_to_html(
+        self,
+        output_path: str,
+        task_id: int,
+        report_title: str = "Карточка задачи",
+    ) -> str:
+        """
+        Формирует печатную карточку одной задачи для доклада руководству (HTML, A4 портрет).
+        Включает все реквизиты карточки (номер, категорию, приоритет, статус, дедлайн,
+        объект/дело, даты), описание и правовую позицию, полный список этапов с
+        комментариями, перечень вложений и всю историю журнала хода работы.
+        Дизайн и цветовая логика соответствуют общему реестру задач (export_to_html).
+        """
+        task = self.get_task_by_id(task_id)
+        if task is None:
+            raise ValueError(f"Задача с ID {task_id} не найдена.")
+
+        subtasks = self.get_subtasks(task_id)
+        attachments = self.get_attachments(task_id)
+        logs_newest_first = self.get_logs(task_id)
+        logs_chrono = list(reversed(logs_newest_first))
+        generated_at = now_ru_str()
+
+        done_cnt = sum(1 for s in subtasks if s.get("is_done"))
+        total_cnt = len(subtasks)
+
+        # Метка дедлайна — по тем же правилам, что и в общем реестре задач
+        badge_deadline = ""
+        if task.get("is_completed"):
+            badge_deadline = '<span class="tag tag-neutral">Выполнена</span>'
+        elif task.get("is_overdue"):
+            badge_deadline = (
+                f'<span class="tag tag-danger">Просрочено: {abs(task["days_left"])} дн.</span>'
+            )
+        elif task.get("is_burning"):
+            if task["days_left"] == 0:
+                badge_deadline = '<span class="tag tag-warn">Сегодня</span>'
+            else:
+                badge_deadline = f'<span class="tag tag-warn">Осталось: {task["days_left"]} дн.</span>'
+
+        prio_cls = "tag-crit" if task["priority"] == PRIORITY_PROCEDURAL else "tag-neutral"
+
+        # --- Таблица реквизитов карточки ---
+        info_pairs: list[tuple[str, str]] = [
+            ("Номер (ID)", f'<strong>#{task["id"]}</strong>'),
+            ("Категория", html.escape(task["category"])),
+            (
+                "Приоритет",
+                f'<span class="tag {prio_cls}">{html.escape(task["priority"])}</span>',
+            ),
+            ("Статус", f'<strong>{html.escape(task["status"])}</strong>'),
+            (
+                "Дедлайн",
+                (
+                    f'<strong>{html.escape(task.get("deadline_ru") or "—")}</strong>'
+                    + (f' {badge_deadline}' if badge_deadline else "")
+                ),
+            ),
+            ("Объект / Дело / Контрагент", html.escape(task.get("entity_ref") or "")),
+            ("Создана", html.escape(task.get("created_at") or "—")),
+            ("Обновлена", html.escape(task.get("updated_at") or "—")),
+            (
+                "Этапы",
+                (
+                    f"Выполнено {done_cnt} из {total_cnt}"
+                    if total_cnt
+                    else "Этапы не заведены"
+                ),
+            ),
+            ("Вложений", str(len(attachments))),
+        ]
+        info_table = "".join(
+            f'<tr><th class="info-label">{lbl}</th><td>{val}</td></tr>'
+            for lbl, val in info_pairs
+            if val
+        )
+
+        # --- Описание / правовая позиция ---
+        desc_html = render_rich_text_to_html(task.get("description") or "")
+        description_block = (
+            f'<div class="section"><h2>Описание / Правовая позиция</h2>'
+            f'<div class="desc-text">{desc_html}</div></div>'
+            if desc_html
+            else ""
+        )
+
+        # --- Этапы с комментариями ---
+        sub_parts: list[str] = []
+        for sub_idx, s in enumerate(subtasks, start=1):
+            comment_html = ""
+            if (s.get("comment") or "").strip():
+                comment_html = (
+                    '<div class="sub-comment"><strong>Комментарий к выполнению:</strong> '
+                    f'{render_rich_text_to_html(s["comment"])}</div>'
+                )
+            sub_parts.append(
+                f'<li class="{"sub-done" if s["is_done"] else ""}">'
+                f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> '
+                f'{render_rich_text_to_html(s["title"])}{comment_html}</li>'
+            )
+        subtasks_block = (
+            f'<div class="section"><h2>Этапы выполнения ({done_cnt} из {total_cnt})</h2>'
+            f'<ul class="sub-list">{"".join(sub_parts)}</ul></div>'
+            if subtasks
+            else ""
+        )
+
+        # --- Вложения ---
+        att_parts: list[str] = [
+            f'<li>{html.escape(a["filename"])}'
+            f'<span class="muted"> — добавлен {html.escape(a.get("added_at") or "")}</span></li>'
+            for a in attachments
+        ]
+        attachments_block = (
+            f'<div class="section"><h2>Прикрепленные документы ({len(attachments)})</h2>'
+            f'<ul class="file-list">{"".join(att_parts)}</ul></div>'
+            if attachments
+            else ""
+        )
+
+        # --- Журнал хода работы (в хронологическом порядке) ---
+        log_parts: list[str] = [
+            f'<div class="log-entry">'
+            f'<div class="log-date">{html.escape(l["created_at"])}</div>'
+            f'<div class="log-note">{render_rich_text_to_html(l["note"])}</div>'
+            f"</div>"
+            for l in logs_chrono
+        ]
+        logs_block = (
+            f'<div class="section"><h2>Журнал хода работы ({len(logs_chrono)})</h2>'
+            f'<div class="log-list">{"".join(log_parts)}</div></div>'
+            if logs_chrono
+            else ""
+        )
+
+        document_html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{html.escape(report_title)} №{task["id"]} — {html.escape(generated_at)}</title>
+    <style>
+        @page {{
+            size: A4 portrait;
+            margin: 14mm;
+        }}
+        * {{
+            box-sizing: border-box;
+        }}
+        body {{
+            font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+            font-size: 12px;
+            color: #0f172a;
+            background: #f1f5f9;
+            margin: 0;
+            padding: 20px;
+            line-height: 1.45;
+        }}
+        .sheet {{
+            max-width: 900px;
+            margin: 0 auto;
+            background: #ffffff;
+            border: 1px solid #dbe2ea;
+            border-radius: 12px;
+            padding: 22px 26px;
+            box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+        }}
+        .header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            border-bottom: 2px solid #0f172a;
+            padding-bottom: 14px;
+            margin-bottom: 14px;
+        }}
+        .brand-row {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }}
+        .brand-badge {{
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #0f172a, #1e3a5f);
+            border: 1.5px solid #d4af37;
+            color: #fbbf24;
+            font-size: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }}
+        .header h1 {{
+            margin: 0 0 3px 0;
+            font-size: 19px;
+            font-weight: 700;
+            color: #0f172a;
+            letter-spacing: -0.2px;
+        }}
+        .meta {{
+            color: #475569;
+            font-size: 11.5px;
+        }}
+        .header-actions {{
+            flex-shrink: 0;
+        }}
+        .print-btn {{
+            background: linear-gradient(135deg, #2563eb, #1d4ed8);
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 9px 16px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+        }}
+        .print-btn:hover {{
+            background: linear-gradient(135deg, #1d4ed8, #1e40af);
+        }}
+        .task-heading {{
+            font-size: 16px;
+            font-weight: 700;
+            color: #0f172a;
+            margin: 0 0 4px 0;
+            line-height: 1.35;
+        }}
+        .task-entity {{
+            font-size: 12.5px;
+            color: #1d4ed8;
+            font-weight: 600;
+            margin-bottom: 12px;
+        }}
+        table.info-table {{
+            width: 100%;
+            border-collapse: collapse;
+            border-radius: 8px;
+            overflow: hidden;
+            margin-bottom: 14px;
+        }}
+        .info-table td {{
+            padding: 6px 10px;
+            border: 1px solid #dbe2ea;
+            vertical-align: middle;
+        }}
+        .info-label {{
+            width: 218px;
+            background: #eef3fa;
+            color: #1e293b;
+            text-align: left;
+            padding: 6px 10px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.25px;
+            border: 1px solid #dbe2ea;
+            vertical-align: middle;
+        }}
+        .section {{
+            margin-top: 14px;
+        }}
+        .section h2 {{
+            font-size: 13px;
+            font-weight: 700;
+            color: #142238;
+            margin: 0 0 6px 0;
+            padding: 4px 10px;
+            background: #eef3fa;
+            border-left: 4px solid #2563eb;
+            border-radius: 0 5px 5px 0;
+        }}
+        .desc-text {{
+            line-height: 1.45;
+            padding: 2px 2px 0 2px;
+        }}
+        .sub-list {{
+            margin: 0;
+            padding-left: 16px;
+            list-style: none;
+        }}
+        .sub-list li {{
+            margin-bottom: 5px;
+        }}
+        .sub-done {{
+            color: #64748b;
+            text-decoration: line-through;
+        }}
+        .sub-comment {{
+            margin: 4px 0 6px 18px;
+            padding: 5px 9px;
+            font-size: 11.5px;
+            color: #78350f;
+            background: #fffbeb;
+            border-left: 3px solid #f59e0b;
+            border-radius: 0 4px 4px 0;
+            text-decoration: none;
+            display: block;
+        }}
+        .file-list {{
+            margin: 0;
+            padding-left: 18px;
+        }}
+        .file-list li {{
+            margin-bottom: 3px;
+        }}
+        .log-list {{
+            margin-top: 2px;
+        }}
+        .log-entry {{
+            padding: 6px 10px;
+            border-left: 3px solid #2563eb;
+            background: #f6f9fd;
+            border-radius: 0 5px 5px 0;
+            margin-bottom: 6px;
+        }}
+        .log-date {{
+            font-size: 11px;
+            font-weight: 700;
+            color: #1d4ed8;
+            margin-bottom: 2px;
+        }}
+        .log-note {{
+            font-size: 12px;
+        }}
+        .tag {{
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: 700;
+        }}
+        .tag-danger {{ background: #fee2e2; color: #991b1b; }}
+        .tag-warn {{ background: #fef3c7; color: #92400e; }}
+        .tag-crit {{ background: #ede9fe; color: #5b21b6; }}
+        .tag-neutral {{ background: #e2e8f0; color: #334155; }}
+        .muted {{ color: #64748b; font-size: 11px; }}
+        .footer {{
+            margin-top: 16px;
+            padding-top: 10px;
+            border-top: 1px solid #dbe2ea;
+            display: flex;
+            justify-content: space-between;
+            font-size: 10.5px;
+            color: #64748b;
+        }}
+        @media print {{
+            body {{ background: #ffffff; padding: 0; }}
+            .sheet {{ border: none; border-radius: 0; padding: 0; box-shadow: none; max-width: none; }}
+            .print-btn {{ display: none; }}
+            .brand-badge, .section h2, .tag, .info-label, .sub-comment, .log-entry {{
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }}
+            .section {{ page-break-inside: avoid; }}
+            .log-entry, .sub-list li {{ page-break-inside: avoid; }}
+        }}
+    </style>
+</head>
+<body>
+    <div class="sheet">
+        <div class="header">
+            <div class="brand-row">
+                <div class="brand-badge">&#9878;</div>
+                <div>
+                    <h1>{html.escape(report_title)} — задача #{task["id"]}</h1>
+                    <div class="meta">Юридический планер v{html.escape(APP_VERSION)} &nbsp;|&nbsp; Сформировано: {html.escape(generated_at)}</div>
+                </div>
+            </div>
+            <div class="header-actions">
+                <button class="print-btn" onclick="window.print()">Печать / Сохранить в PDF</button>
+            </div>
+        </div>
+
+        <div class="task-heading">{html.escape(task["title"])}</div>
+        {f'<div class="task-entity">Объект / Дело: {html.escape(task["entity_ref"])}</div>' if task.get("entity_ref") else ''}
+
+        <table class="info-table">
+            {info_table}
+        </table>
+
+        {description_block}
+        {subtasks_block}
+        {attachments_block}
+        {logs_block}
+
         <div class="footer">
             <span>Юридический планер v{html.escape(APP_VERSION)}</span>
             <span>&copy; Разработчик: {html.escape(DEVELOPER_COPYRIGHT)}</span>

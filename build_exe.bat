@@ -3,7 +3,10 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "APP_VERSION=2.7"
+rem Версия читается автоматически из database.py (APP_VERSION) - править вручную больше не нужно
+set "APP_VERSION="
+for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
+if not defined APP_VERSION set "APP_VERSION=2.8"
 
 echo ========================================================
 echo   Сборка LegalPlanner v%APP_VERSION% - Юридический планер
@@ -93,7 +96,7 @@ pause
 exit /b 1
 
 :err_pip
-echo [ОШИБКА] Не удалось установить библиотеки. Проверьте подключение к интернету.
+echo [ОШИБКА] Ошибка при установке библиотек. Проверьте подключение к интернету.
 echo.
 pause
 exit /b 1

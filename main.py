@@ -5275,6 +5275,18 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
+        self.btn_print_card = ctk.CTkButton(
+            card_actions,
+            text="🖨 Печать карточки",
+            width=150,
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#7c3aed", "#6d28d9"),
+            hover_color=("#6d28d9", "#7c3aed"),
+            command=self._print_task_card,
+        )
+        self.btn_print_card.grid(row=0, column=1, padx=(0, 6))
+
         self.btn_delete_task = ctk.CTkButton(
             card_actions,
             text="Удалить задачу",
@@ -5284,7 +5296,7 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#b91c1c", "#991b1b"),
             command=self._delete_current_task,
         )
-        self.btn_delete_task.grid(row=0, column=1)
+        self.btn_delete_task.grid(row=0, column=2)
 
     def _build_tab_subtasks(self) -> None:
         tab = self.tab_subtasks
@@ -5992,6 +6004,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_save_task.configure(text="Создать задачу")
         self.btn_delete_task.configure(state="disabled")
+        self.btn_print_card.configure(state="disabled")
 
         self._set_secondary_tabs_enabled(False)
         self.tabview.set("Карточка")
@@ -6040,6 +6053,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_save_task.configure(text="Сохранить изменения")
         self.btn_delete_task.configure(state="normal")
+        self.btn_print_card.configure(state="normal")
 
         self._set_secondary_tabs_enabled(True)
         self._render_subtasks(task_id)
@@ -7386,6 +7400,44 @@ class LegalPlannerApp(ctk.CTk):
             )
         except Exception as exc:
             messagebox.showerror("Ошибка формирования отчета", str(exc))
+
+    def _print_task_card(self) -> None:
+        """Печатная карточка текущей задачи: все реквизиты, этапы, вложения и журнал (для доклада руководству)."""
+        if self.current_task_id is None:
+            messagebox.showinfo(
+                "Печать карточки",
+                "Сначала выберите задачу в списке или сохраните новую на вкладке «Карточка».",
+            )
+            return
+        try:
+            reports_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_PrintReports")
+            os.makedirs(reports_dir, exist_ok=True)
+
+            card_name = (
+                f"legal_task_card_{self.current_task_id}_"
+                f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
+            )
+            temp_html_path = os.path.join(reports_dir, card_name)
+
+            saved_path = self.db.export_task_to_html(
+                temp_html_path,
+                task_id=self.current_task_id,
+            )
+
+            opened = False
+            try:
+                opened = webbrowser.open(Path(saved_path).as_uri(), new=2)
+            except Exception:
+                opened = False
+
+            if not opened:
+                open_path_in_os(saved_path)
+
+            self._set_status(
+                f"Печатная карточка задачи #{self.current_task_id} открыта в браузере."
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка формирования карточки", str(exc))
 
     def _create_backup(self) -> None:
         BackupManagerDialog(self)
