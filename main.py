@@ -24,9 +24,10 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 try:
-    from PIL import Image as _PILImage
+    from PIL import Image as _PILImage, ImageDraw as _PILImageDraw
 except ImportError:
     _PILImage = None
+    _PILImageDraw = None
 
 from database import (
     APP_ICON_FILENAME,
@@ -38,6 +39,7 @@ from database import (
     HIGHLIGHT_COLORS,
     PRIORITIES,
     PRIORITY_WEIGHTS,
+    STATUS_COMPLETED,
     STATUSES,
     DatabaseManager,
     format_file_size,
@@ -1207,6 +1209,86 @@ def create_brand_emblem_image(display_size: int = 42) -> tuple[Any, bool]:
         return tk.PhotoImage(data=_BRAND_EMBLEM_PNG_42_B64), False
     except Exception:
         return None, False
+
+def _render_tab_icon_pil(
+    kind: str,
+    color: tuple[int, int, int, int] = (255, 255, 255, 255),
+) -> Any:
+    """
+    Генерирует сглаженную монохромную векторную иконку вкладки (4x supersampling -> 40x36 HiDPI)
+    с одинаковым оптическим размером и единой толщиной штриха.
+    """
+    if _PILImage is None or _PILImageDraw is None:
+        return None
+
+    scale = 4
+    w, h = 20 * scale, 18 * scale  # 80x72 -> 40x36 HiDPI (display 20x18, 2px правого воздуха до текста)
+    img = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = _PILImageDraw.Draw(img)
+    sw = 6  # ~1.5px логической толщины линии
+
+    if kind == "card":
+        # Карточка дела: скругленный бланк с шапкой и двумя строками реквизитов
+        d.rounded_rectangle((8, 10, 64, 62), radius=10, outline=color, width=sw)
+        d.line((10, 25, 62, 25), fill=color, width=sw)
+        d.line((18, 38, 54, 38), fill=color, width=sw)
+        d.line((18, 50, 44, 50), fill=color, width=sw)
+    elif kind == "subtasks":
+        # Этапы: чек-лист (галочка + строка сверху, чекбокс + строка снизу)
+        d.line((9, 23, 16, 30, 28, 15), fill=color, width=sw, joint="curve")
+        d.line((35, 23, 63, 23), fill=color, width=sw)
+        d.rounded_rectangle((10, 40, 26, 56), radius=4, outline=color, width=sw)
+        d.line((35, 48, 63, 48), fill=color, width=sw)
+    elif kind == "docs":
+        # Документы: цельный контур папки с ярлычком сверху слева
+        mask_outer = _PILImage.new("L", (w, h), 0)
+        do = _PILImageDraw.Draw(mask_outer)
+        do.rounded_rectangle((8, 12, 33, 30), radius=6, fill=255)
+        do.polygon([(27, 12), (39, 22), (27, 26)], fill=255)
+        do.rounded_rectangle((8, 21, 64, 60), radius=9, fill=255)
+
+        mask_inner = _PILImage.new("L", (w, h), 0)
+        di = _PILImageDraw.Draw(mask_inner)
+        di.rounded_rectangle((8 + sw, 12 + sw, 33 - sw + 2, 30), radius=3, fill=255)
+        di.polygon([(26, 12 + sw), (36, 21 + sw), (26, 28)], fill=255)
+        di.rounded_rectangle((8 + sw, 21 + sw, 64 - sw, 60 - sw), radius=5, fill=255)
+
+        opx = mask_outer.load()
+        ipx = mask_inner.load()
+        out_px = img.load()
+        for yy in range(h):
+            for xx in range(w):
+                alpha = max(0, opx[xx, yy] - ipx[xx, yy])
+                if alpha:
+                    out_px[xx, yy] = (color[0], color[1], color[2], alpha)
+    elif kind == "logs":
+        # Ход работы: часы / хронология событий
+        d.ellipse((9, 9, 63, 63), outline=color, width=sw)
+        d.line((36, 20, 36, 37, 50, 44), fill=color, width=sw, joint="curve")
+        d.ellipse((32, 33, 40, 41), fill=color)
+
+    resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+    return img.resize((40, 36), resample)
+
+
+def create_tab_icons() -> dict[str, Any]:
+    """Создает словарь HiDPI CTkImage-иконок единого размера для 4 вкладок карточки задачи."""
+    icons: dict[str, Any] = {}
+    if _PILImage is None or _PILImageDraw is None:
+        return icons
+    for kind in ("card", "subtasks", "docs", "logs"):
+        try:
+            pil_img = _render_tab_icon_pil(kind)
+            if pil_img is not None:
+                icons[kind] = ctk.CTkImage(
+                    light_image=pil_img,
+                    dark_image=pil_img,
+                    size=(20, 18),
+                )
+        except Exception:
+            continue
+    return icons
+
 
 
 # =============================================================================
@@ -4119,6 +4201,11 @@ class DashboardCard(ctk.CTkFrame):
 class LegalPlannerApp(ctk.CTk):
     """Главное окно Master-Detail задачника юрисконсульта."""
 
+    TAB_CARD: str = "Карточка"
+    TAB_SUBTASKS: str = "Этапы"
+    TAB_DOCS: str = "Документы"
+    TAB_LOGS: str = "Ход работы"
+
     TREE_COLUMNS: tuple[tuple[str, str, int, str], ...] = (
         ("id", "ID", 44, "center"),
         ("created_at", "Создана", 84, "center"),
@@ -4162,6 +4249,7 @@ class LegalPlannerApp(ctk.CTk):
         self.current_task_id: Optional[int] = None
         self.is_creating_new: bool = False
         self.active_dashboard_filter: str = "all"
+        self.task_view_mode: str = "Активные"
         self.sort_column: str = "id"
         self.sort_reverse: bool = False
         self.displayed_tasks: list[dict[str, Any]] = []
@@ -4677,18 +4765,17 @@ class LegalPlannerApp(ctk.CTk):
         self._option_menu_wrappers.append(wrap_fprio)
         self._tonal_option_menus.append(self.opt_filter_prio)
 
-        self.var_hide_done = tk.BooleanVar(value=False)
-        self.sw_hide_done = ctk.CTkSwitch(
+        self.var_view_mode = tk.StringVar(value="Активные")
+        self.seg_view_mode = ctk.CTkSegmentedButton(
             filter_bar,
-            text="Скрыть выполненные",
-            variable=self.var_hide_done,
-            fg_color=("#cbd5e1", "#334155"),
-            progress_color="#2563eb",
-            button_color=("#334155", "#cbd5e1"),
-            button_hover_color=("#1e293b", "#f8fafc"),
-            command=self._refresh_task_list,
+            values=["Активные", "Выполненные"],
+            variable=self.var_view_mode,
+            command=self._on_view_mode_changed,
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            corner_radius=8,
         )
-        self.sw_hide_done.grid(row=0, column=4, padx=(0, 10), pady=(9, 7))
+        self.seg_view_mode.grid(row=0, column=4, padx=(0, 10), pady=(9, 7))
 
         ctk.CTkButton(
             filter_bar,
@@ -4983,17 +5070,45 @@ class LegalPlannerApp(ctk.CTk):
 
         self.tabview = ctk.CTkTabview(
             right_frame,
-            corner_radius=10,
+            corner_radius=12,
             border_width=1,
             border_color=SURFACE_BORDER,
             fg_color=SCROLL_BG,
         )
         self.tabview.grid(row=1, column=0, sticky="nsew", padx=10, pady=(2, 10))
 
-        self.tab_card = self.tabview.add("Карточка")
-        self.tab_subtasks = self.tabview.add("Этапы")
-        self.tab_docs = self.tabview.add("Документы")
-        self.tab_logs = self.tabview.add("Ход работы")
+        self.tab_card = self.tabview.add(self.TAB_CARD)
+        self.tab_subtasks = self.tabview.add(self.TAB_SUBTASKS)
+        self.tab_docs = self.tabview.add(self.TAB_DOCS)
+        self.tab_logs = self.tabview.add(self.TAB_LOGS)
+
+        # Укрупненные скругленные кнопки-капсулы с едиными четкими векторными иконками
+        self._tab_icons: dict[str, Any] = create_tab_icons()
+        seg_btn = getattr(self.tabview, "_segmented_button", None)
+        if seg_btn is not None:
+            seg_btn.configure(
+                height=42,
+                font=ctk.CTkFont(size=13, weight="bold"),
+                corner_radius=18,
+                border_width=4,
+            )
+            buttons_dict = getattr(seg_btn, "_buttons_dict", None)
+            if isinstance(buttons_dict, dict):
+                for tab_name, icon_key in (
+                    (self.TAB_CARD, "card"),
+                    (self.TAB_SUBTASKS, "subtasks"),
+                    (self.TAB_DOCS, "docs"),
+                    (self.TAB_LOGS, "logs"),
+                ):
+                    btn = buttons_dict.get(tab_name)
+                    icon_img = self._tab_icons.get(icon_key)
+                    if btn is not None and icon_img is not None:
+                        btn.configure(image=icon_img, compound="left")
+                        img_lbl = getattr(btn, "_image_label", None)
+                        if img_lbl is not None and not img_lbl.bind("<Button-1>"):
+                            bind_fn = getattr(btn, "_create_bindings", None)
+                            if callable(bind_fn):
+                                bind_fn()
 
         self._build_tab_card()
         self._build_tab_subtasks()
@@ -5674,6 +5789,19 @@ class LegalPlannerApp(ctk.CTk):
             segmented_button_unselected_hover_color=palette["tab_unsel_hover"],
             text_color=palette["tab_text"],
         )
+        tab_seg = getattr(self.tabview, "_segmented_button", None)
+        if tab_seg is not None and tab_seg.winfo_exists():
+            tab_seg.configure(corner_radius=18, border_width=4)
+
+        if hasattr(self, "seg_view_mode") and self.seg_view_mode.winfo_exists():
+            self.seg_view_mode.configure(
+                fg_color=palette["tab_seg_bg"],
+                selected_color=palette["tab_sel_bg"],
+                selected_hover_color=palette["tab_sel_hover"],
+                unselected_color=palette["tab_unsel_bg"],
+                unselected_hover_color=palette["tab_unsel_hover"],
+                text_color=palette["tab_text"],
+            )
 
         for sf in (self.form_scroll, self.scroll_subtasks, self.scroll_docs, self.scroll_logs):
             sf.configure(fg_color=scroll_bg, bg_color=scroll_bg)
@@ -5720,13 +5848,36 @@ class LegalPlannerApp(ctk.CTk):
             if key in self.dashboard_cards:
                 self.dashboard_cards[key].set_count(stats.get(key, 0))
 
+    def _on_view_mode_changed(self, value: str) -> None:
+        self.task_view_mode = value
+        if value == "Выполненные":
+            self.active_dashboard_filter = "completed"
+        elif self.active_dashboard_filter == "completed":
+            self.active_dashboard_filter = "all"
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        for key, card in self.dashboard_cards.items():
+            card.set_active(
+                key == self.active_dashboard_filter,
+                palette,
+                theme_mode=self.appearance_mode,
+            )
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+
     def _on_dashboard_card_click(self, filter_key: str) -> None:
         if self.active_dashboard_filter == filter_key:
             self.active_dashboard_filter = "all"
+            if filter_key == "completed":
+                self.task_view_mode = "Активные"
+                self.seg_view_mode.set("Активные")
         else:
             self.active_dashboard_filter = filter_key
-            if filter_key == "completed" and self.var_hide_done.get():
-                self.var_hide_done.set(False)
+            if filter_key == "completed":
+                self.task_view_mode = "Выполненные"
+                self.seg_view_mode.set("Выполненные")
+            elif self.task_view_mode == "Выполненные":
+                self.task_view_mode = "Активные"
+                self.seg_view_mode.set("Активные")
 
         palette = THEME_PALETTES[self.appearance_mode]
         for key, card in self.dashboard_cards.items():
@@ -5814,7 +5965,8 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
-        self.var_hide_done.set(False)
+        self.task_view_mode = "Активные"
+        self.seg_view_mode.set("Активные")
         self.var_created_from.set("")
         self.var_created_to.set("")
         self.active_dashboard_filter = "all"
@@ -5867,13 +6019,15 @@ class LegalPlannerApp(ctk.CTk):
 
     def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
         created_from_iso, created_to_iso = self._parse_created_date_filters()
+        in_completed_view = self.task_view_mode == "Выполненные"
+        dashboard_filter = "completed" if in_completed_view else self.active_dashboard_filter
         self.displayed_tasks = self.db.get_tasks(
             search_query=self.var_search.get(),
             category=self.var_filter_cat.get(),
             status=self.var_filter_status.get(),
             priority=self.var_filter_prio.get(),
-            hide_completed=self.var_hide_done.get(),
-            dashboard_filter=self.active_dashboard_filter,
+            hide_completed=not in_completed_view,
+            dashboard_filter=dashboard_filter,
             created_from=created_from_iso,
             created_to=created_to_iso,
         )
@@ -5930,18 +6084,21 @@ class LegalPlannerApp(ctk.CTk):
                     tags=(row_tag,),
                 )
 
-            self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
-
-            slice_names = {
-                "all": "",
-                "active": "Срез: Все в работе",
-                "burning": "Срез: Горит (<= 3 дн.)",
-                "overdue": "Срез: Просрочено",
-                "procedural": "Срез: Процессуальный срок",
-                "approval": "Срез: На согласовании",
-                "completed": "Срез: Выполнено",
-            }
-            self.lbl_active_slice.configure(text=slice_names.get(self.active_dashboard_filter, ""))
+            if self.task_view_mode == "Выполненные":
+                self.lbl_table_header.configure(text=f"Выполненные ({len(self.displayed_tasks)})")
+                self.lbl_active_slice.configure(text="Раздел: Выполненные")
+            else:
+                self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
+                slice_names = {
+                    "all": "",
+                    "active": "Срез: Все в работе",
+                    "burning": "Срез: Горит (<= 3 дн.)",
+                    "overdue": "Срез: Просрочено",
+                    "procedural": "Срез: Процессуальный срок",
+                    "approval": "Срез: На согласовании",
+                    "completed": "Срез: Выполнено",
+                }
+                self.lbl_active_slice.configure(text=slice_names.get(self.active_dashboard_filter, ""))
 
             if keep_selection_id is not None and self.tree.exists(str(keep_selection_id)):
                 self.tree.selection_set(str(keep_selection_id))
@@ -6007,7 +6164,7 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_print_card.configure(state="disabled")
 
         self._set_secondary_tabs_enabled(False)
-        self.tabview.set("Карточка")
+        self.tabview.set(self.TAB_CARD)
         self.entry_title.focus_set()
 
     def _load_task_into_detail(self, task_id: int) -> None:
@@ -6059,6 +6216,7 @@ class LegalPlannerApp(ctk.CTk):
         self._render_subtasks(task_id)
         self._render_attachments(task_id)
         self._render_logs(task_id)
+        self.tabview.set(self.TAB_CARD)
 
     def _set_secondary_tabs_enabled(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
@@ -6186,7 +6344,12 @@ class LegalPlannerApp(ctk.CTk):
                 )
                 self._refresh_all(keep_selection_id=new_id)
                 self._load_task_into_detail(new_id)
-                self._set_status(f"Создана новая задача #{new_id}.")
+                if status == STATUS_COMPLETED:
+                    self._set_status(
+                        f"Создана задача #{new_id} со статусом «{STATUS_COMPLETED}» (помещена в раздел «Выполненные»)."
+                    )
+                else:
+                    self._set_status(f"Создана новая задача #{new_id}.")
             else:
                 requested_id = self._parse_task_id_field(allow_empty=False)
                 assert requested_id is not None
@@ -6221,6 +6384,7 @@ class LegalPlannerApp(ctk.CTk):
                     self.current_task_id = target_id
                     id_changed = True
 
+                old_status = (self.db.get_task_by_id(target_id) or {}).get("status", "")
                 self.db.update_task(
                     task_id=target_id,
                     title=title,
@@ -6233,7 +6397,25 @@ class LegalPlannerApp(ctk.CTk):
                 )
                 self._refresh_all(keep_selection_id=target_id)
                 self._load_task_into_detail(target_id)
-                if id_changed:
+                if status == STATUS_COMPLETED and old_status != STATUS_COMPLETED:
+                    if id_changed:
+                        self._set_status(
+                            f"Сохранено (#{old_id} -> #{target_id}). Задача #{target_id} выполнена и перемещена в раздел «Выполненные»."
+                        )
+                    else:
+                        self._set_status(
+                            f"Задача #{target_id} выполнена и перемещена в раздел «Выполненные»."
+                        )
+                elif old_status == STATUS_COMPLETED and status != STATUS_COMPLETED:
+                    if id_changed:
+                        self._set_status(
+                            f"Сохранено (#{old_id} -> #{target_id}). Задача #{target_id} возвращена в раздел «Активные»."
+                        )
+                    else:
+                        self._set_status(
+                            f"Задача #{target_id} возвращена в раздел «Активные» (статус: «{status}»)."
+                        )
+                elif id_changed:
                     self._set_status(f"Сохранено. Номер задачи изменен: #{old_id} -> #{target_id}.")
                 else:
                     self._set_status(f"Изменения по задаче #{target_id} сохранены.")
@@ -7307,16 +7489,18 @@ class LegalPlannerApp(ctk.CTk):
             "approval": "На согласовании",
             "completed": "Выполнено",
         }
-        if self.active_dashboard_filter in slice_labels:
+        if self.task_view_mode == "Выполненные":
+            parts.append("Раздел: Выполненные")
+        elif self.active_dashboard_filter in slice_labels:
             parts.append(slice_labels[self.active_dashboard_filter])
+        else:
+            parts.append("Раздел: Активные")
         if self.var_filter_cat.get() != "Все":
             parts.append(f"Категория: {self.var_filter_cat.get()}")
         if self.var_filter_status.get() != "Все":
             parts.append(f"Статус: {self.var_filter_status.get()}")
         if self.var_filter_prio.get() != "Все":
             parts.append(f"Приоритет: {self.var_filter_prio.get()}")
-        if self.var_hide_done.get():
-            parts.append("Без выполненных")
         c_from_iso, c_to_iso = self._parse_created_date_filters()
         if c_from_iso and c_to_iso:
             parts.append(
@@ -7470,7 +7654,8 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
-        self.var_hide_done.set(False)
+        self.task_view_mode = "Активные"
+        self.seg_view_mode.set("Активные")
         self.var_created_from.set("")
         self.var_created_to.set("")
         self.active_dashboard_filter = "all"
