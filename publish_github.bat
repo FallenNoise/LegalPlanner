@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.0"
+if not defined APP_VERSION set "APP_VERSION=3.1"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,8 +87,18 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v31_msg
+echo Release v3.1: fix subtask input auto-expand and enlarge header version badge> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.1:>> "%COMMIT_MSG_FILE%"
+echo - fix(subtasks): fix auto-expanding new-subtask input height (count 1.0..end displaylines + ypixels DPI scaling, min 56px up to 210px, prevent top line clipping)>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): enlarge and restyle header version badge to match main title and brand emblem proportions, make clickable to open guide>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.1, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v30_msg

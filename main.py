@@ -709,6 +709,8 @@ class RichTextToolbar(ctk.CTkFrame):
 # обрабатывалось именно так. Теперь вся прокрутка идёт в пикселях и склеивается
 # в один сдвиг за кадр, независимо от yscrollincrement.
 
+SUBTASK_INPUT_MIN_HEIGHT: int = 56   # комфортная стартовая высота поля нового этапа (~2 строки)
+SUBTASK_INPUT_MAX_HEIGHT: int = 210  # максимальная высота авторасширения (~8 строк)
 WHEEL_STEP_PX: int = 96       # пикселей на один щелчок колеса (delta = 120)
 WHEEL_COALESCE_MS: int = 8    # окно склейки быстрых событий колеса в один сдвиг
 DRAG_AUTOSCROLL_MS: int = 20  # период автопрокрутки при перетаскивании этапа
@@ -5240,7 +5242,8 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._subtask_placeholder_active: bool = False
         self._subtask_input_enabled: bool = True
-        self._last_subtask_input_height: int = 38
+        self._last_subtask_input_height: int = SUBTASK_INPUT_MIN_HEIGHT
+        self._last_subtask_input_width: int = -1
 
         self.title(f"Юридический планер v{APP_VERSION} — Задачник юрисконсульта")
         self.geometry("1360x820")
@@ -5370,10 +5373,18 @@ class LegalPlannerApp(ctk.CTk):
             widget.event_generate("<<Copy>>")
             return "break"
         if keycode == 86:  # V -> Paste
+            sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            if sub_inner is not None and widget is sub_inner:
+                self._hide_subtask_placeholder()
             widget.event_generate("<<Paste>>")
+            if sub_inner is not None and widget is sub_inner:
+                self.after(15, self._update_subtask_input_height)
             return "break"
         if keycode == 88:  # X -> Cut
             widget.event_generate("<<Cut>>")
+            sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            if sub_inner is not None and widget is sub_inner:
+                self.after(15, self._update_subtask_input_height)
             return "break"
 
         return None
@@ -5408,6 +5419,9 @@ class LegalPlannerApp(ctk.CTk):
         widget.focus_set()
         if action == "cut":
             widget.event_generate("<<Cut>>")
+            sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            if sub_inner is not None and widget is sub_inner:
+                self.after(15, self._update_subtask_input_height)
         elif action == "copy":
             widget.event_generate("<<Copy>>")
         elif action == "paste":
@@ -5493,16 +5507,29 @@ class LegalPlannerApp(ctk.CTk):
             text_color=LABEL_TEXT_COLOR,
         ).pack(side="left")
 
-        ver_pill = ctk.CTkLabel(
+        self._ver_pill_frame = ctk.CTkFrame(
             title_top_line,
-            text=f"  v{APP_VERSION}  ",
-            font=ctk.CTkFont(size=10, weight="bold"),
+            corner_radius=9,
+            border_width=1,
+            height=28,
             fg_color=("#dbeafe", "#1e3a5f"),
-            text_color=("#1d4ed8", "#93c5fd"),
-            corner_radius=6,
-            height=20,
+            border_color=("#60a5fa", "#3b82f6"),
+            cursor="hand2",
         )
-        ver_pill.pack(side="left", padx=(8, 0))
+        self._ver_pill_frame.pack(side="left", padx=(10, 0), pady=(1, 0))
+
+        self._ver_pill_lbl = ctk.CTkLabel(
+            self._ver_pill_frame,
+            text=f"v{APP_VERSION}",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="transparent",
+            text_color=("#1d4ed8", "#93c5fd"),
+            height=24,
+            cursor="hand2",
+        )
+        self._ver_pill_lbl.pack(padx=11, pady=1)
+        self._ver_pill_frame.bind("<Button-1>", lambda _e: self._open_user_guide())
+        self._ver_pill_lbl.bind("<Button-1>", lambda _e: self._open_user_guide())
 
         ctk.CTkLabel(
             title_text_col,
@@ -6434,13 +6461,13 @@ class LegalPlannerApp(ctk.CTk):
 
         self.txt_new_subtask = ctk.CTkTextbox(
             add_row,
-            height=38,
+            height=SUBTASK_INPUT_MIN_HEIGHT,
             wrap="word",
             corner_radius=8,
             border_width=1,
             fg_color=INPUT_BG,
             border_color=INPUT_BORDER,
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=13),
         )
         self.txt_new_subtask.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._bind_context_menu(self.txt_new_subtask)
@@ -6450,17 +6477,19 @@ class LegalPlannerApp(ctk.CTk):
         sub_inner.bind("<FocusIn>", self._on_subtask_input_focus_in, add="+")
         sub_inner.bind("<FocusOut>", self._on_subtask_input_focus_out, add="+")
         sub_inner.bind("<KeyRelease>", self._schedule_subtask_input_resize, add="+")
-        sub_inner.bind("<Configure>", self._schedule_subtask_input_resize, add="+")
+        sub_inner.bind("<Configure>", self._on_subtask_input_configure, add="+")
         sub_inner.bind("<<Paste>>", self._on_subtask_input_paste, add="+")
+        sub_inner.bind("<<Cut>>", self._schedule_subtask_input_resize, add="+")
         sub_inner.bind("<Return>", self._on_subtask_input_return)
         sub_inner.bind("<Control-Return>", self._on_subtask_ctrl_return)
 
         self.btn_add_subtask = ctk.CTkButton(
             add_row,
             text="+",
-            width=38,
-            height=38,
-            font=ctk.CTkFont(size=16, weight="bold"),
+            width=44,
+            height=SUBTASK_INPUT_MIN_HEIGHT,
+            corner_radius=8,
+            font=ctk.CTkFont(size=18, weight="bold"),
             command=self._add_subtask,
         )
         self.btn_add_subtask.grid(row=0, column=1, sticky="n")
@@ -6698,6 +6727,14 @@ class LegalPlannerApp(ctk.CTk):
 
         if hasattr(self, "_fallback_emblem_lbl") and self._fallback_emblem_lbl.winfo_exists():
             self._fallback_emblem_lbl.configure(bg=palette["surface_bg"])
+
+        if hasattr(self, "_ver_pill_frame") and self._ver_pill_frame.winfo_exists():
+            if self.appearance_mode == "Light":
+                self._ver_pill_frame.configure(fg_color="#dbeafe", border_color="#60a5fa")
+                self._ver_pill_lbl.configure(text_color="#1d4ed8")
+            else:
+                self._ver_pill_frame.configure(fg_color="#1e3a5f", border_color="#3b82f6")
+                self._ver_pill_lbl.configure(text_color="#93c5fd")
 
         for div in self._divider_frames:
             if div.winfo_exists():
@@ -8232,8 +8269,12 @@ class LegalPlannerApp(ctk.CTk):
         self.txt_new_subtask.insert("1.0", self._subtask_placeholder_text)
         self._subtask_placeholder_active = True
         self._refresh_subtask_input_colors()
-        self._last_subtask_input_height = 38
-        self.txt_new_subtask.configure(height=38)
+        self._last_subtask_input_height = SUBTASK_INPUT_MIN_HEIGHT
+        self.txt_new_subtask.configure(height=SUBTASK_INPUT_MIN_HEIGHT)
+        try:
+            self.txt_new_subtask._textbox.yview_moveto(0.0)
+        except tk.TclError:
+            pass
         if not self._subtask_input_enabled:
             self.txt_new_subtask.configure(state="disabled")
 
@@ -8252,6 +8293,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _on_subtask_input_focus_in(self, _event: tk.Event) -> None:
         self._hide_subtask_placeholder()
+        self._schedule_subtask_input_resize()
 
     def _on_subtask_input_focus_out(self, _event: tk.Event) -> None:
         if not self._get_new_subtask_text():
@@ -8260,6 +8302,13 @@ class LegalPlannerApp(ctk.CTk):
     def _on_subtask_input_paste(self, _event: tk.Event) -> None:
         self._hide_subtask_placeholder()
         self.after(15, self._update_subtask_input_height)
+
+    def _on_subtask_input_configure(self, event: tk.Event) -> None:
+        width = int(getattr(event, "width", 0) or 0)
+        if width < 40 or width == self._last_subtask_input_width:
+            return
+        self._last_subtask_input_width = width
+        self._schedule_subtask_input_resize()
 
     def _on_subtask_input_return(self, event: tk.Event) -> Optional[str]:
         # Shift+Enter — перенос строки внутри поля; обычный Enter — добавление этапа
@@ -8276,42 +8325,90 @@ class LegalPlannerApp(ctk.CTk):
     def _schedule_subtask_input_resize(self, _event: Optional[tk.Event] = None) -> None:
         if self._subtask_input_resize_after_id is not None:
             self.after_cancel(self._subtask_input_resize_after_id)
-        self._subtask_input_resize_after_id = self.after(20, self._update_subtask_input_height)
+        self._subtask_input_resize_after_id = self.after(12, self._update_subtask_input_height)
 
     def _update_subtask_input_height(self) -> None:
         self._subtask_input_resize_after_id = None
         if not hasattr(self, "txt_new_subtask") or not self.txt_new_subtask.winfo_exists():
             return
 
+        inner = self.txt_new_subtask._textbox
         if self._subtask_placeholder_active:
-            target_height = 38
+            target_height = SUBTASK_INPUT_MIN_HEIGHT
         else:
-            inner = self.txt_new_subtask._textbox
             raw_text = inner.get("1.0", "end-1c")
             if not raw_text:
-                target_height = 38
+                target_height = SUBTASK_INPUT_MIN_HEIGHT
             else:
-                display_lines = 1
+                display_lines = 0
+                ypix_logical = 0.0
+                scaling = 1.0
                 try:
-                    cnt = inner.count("1.0", "end-1c", "displaylines")
+                    get_sc = getattr(self.txt_new_subtask, "_get_widget_scaling", None)
+                    if callable(get_sc):
+                        sc_val = float(get_sc())
+                        if sc_val > 0:
+                            scaling = sc_val
+                except Exception:
+                    scaling = 1.0
+
+                try:
+                    # "1.0" -> "end" включает финальный перенос строки tk.Text,
+                    # поэтому для 2 перенесённых строк возвращает 2 (а не 1, как с "end-1c").
+                    cnt = inner.count("1.0", "end", "displaylines")
                     if isinstance(cnt, tuple) and cnt and cnt[0]:
                         display_lines = int(cnt[0])
                     elif isinstance(cnt, int) and cnt > 0:
                         display_lines = cnt
-                    if raw_text.endswith("\n"):
-                        display_lines += 1
                 except Exception:
+                    display_lines = 0
+
+                try:
+                    yp = inner.count("1.0", "end", "ypixels")
+                    yp_val = int(yp[0]) if (isinstance(yp, tuple) and yp and yp[0]) else (
+                        int(yp) if isinstance(yp, int) else 0
+                    )
+                    if yp_val > 0:
+                        ypix_logical = yp_val / scaling
+                except Exception:
+                    ypix_logical = 0.0
+
+                if display_lines <= 0:
                     width_px = max(180, inner.winfo_width())
-                    cpl = max(20, width_px // 8)
+                    try:
+                        fnt = tkfont.Font(font=inner.cget("font"))
+                        avg_char_px = max(6.0, fnt.measure("абвгдежзий") / 10.0)
+                    except Exception:
+                        avg_char_px = 8.0
+                    cpl = max(18, int((width_px - 12) / avg_char_px))
                     display_lines = sum(
                         max(1, (len(line) + cpl - 1) // cpl) for line in raw_text.split("\n")
                     )
+
                 display_lines = max(1, display_lines)
-                target_height = min(150, max(38, 18 + display_lines * 20))
+                height_by_lines = 26 + display_lines * 22
+                height_by_px = int(round(ypix_logical)) + 26 if ypix_logical > 0 else 0
+                target_height = min(
+                    SUBTASK_INPUT_MAX_HEIGHT,
+                    max(SUBTASK_INPUT_MIN_HEIGHT, height_by_lines, height_by_px),
+                )
 
         if target_height != self._last_subtask_input_height:
             self._last_subtask_input_height = target_height
             self.txt_new_subtask.configure(height=target_height)
+
+        def _sync_subtask_view(th: int = target_height) -> None:
+            if not hasattr(self, "txt_new_subtask") or not self.txt_new_subtask.winfo_exists():
+                return
+            try:
+                if th < SUBTASK_INPUT_MAX_HEIGHT:
+                    self.txt_new_subtask._textbox.yview_moveto(0.0)
+                else:
+                    self.txt_new_subtask._textbox.see("insert")
+            except tk.TclError:
+                pass
+
+        self.after_idle(_sync_subtask_view)
 
     def _add_subtask(self) -> None:
         if self.current_task_id is None:
@@ -8323,8 +8420,8 @@ class LegalPlannerApp(ctk.CTk):
             self.db.add_subtask(self.current_task_id, text)
             self.txt_new_subtask.delete("1.0", "end")
             self._subtask_placeholder_active = False
-            self._last_subtask_input_height = 38
-            self.txt_new_subtask.configure(height=38)
+            self._last_subtask_input_height = SUBTASK_INPUT_MIN_HEIGHT
+            self.txt_new_subtask.configure(height=SUBTASK_INPUT_MIN_HEIGHT)
             self._refresh_subtask_input_colors()
             self._render_subtasks(self.current_task_id)
             self._sync_tree_subtasks_cell(self.current_task_id)
