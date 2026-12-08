@@ -10,6 +10,7 @@ import base64
 import calendar
 import io
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,8 @@ from database import (
     STATUSES,
     YANDEX_DISK_DEFAULT_FOLDER,
     DatabaseManager,
+    SyncCancelledError,
+    abort_sync_cancel,
     format_file_size,
     get_base_dir,
     get_default_db_path,
@@ -3374,12 +3377,12 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
 
 class PortableSyncDialog(ctk.CTkToplevel):
     """
-    Окно переноса программы и актуальных данных в 1 клик с прогресс-баром
-    и фоновым выполнением (без зависания интерфейса Windows):
+    Окно переноса программы и актуальных данных в 1 клик с прогресс-баром,
+    кнопкой отмены и безопасным фоновым выполнением (без вызовов Tk из рабочих потоков):
       - Вкладка 1: Флешка / внешний диск / другой ПК / локальная папка облака
         (автопоиск Яндекс.Диска, Облака Mail.ru, OneDrive, Google Диска, Dropbox);
-      - Вкладка 2: Прямой перенос на Яндекс.Диск по сети (HTTPS REST API)
-        без необходимости устанавливать клиент Яндекс.Диска на ПК.
+      - Вкладка 2: Быстрый инкрементальный перенос на Яндекс.Диск по сети (HTTPS REST API)
+        в 3 параллельных потока с докачкой и передачей только изменённых файлов.
     """
 
     TAB_LOCAL: str = "Диск / Папка / Облако (ПК)"
@@ -3388,15 +3391,27 @@ class PortableSyncDialog(ctk.CTkToplevel):
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
         self.parent_app = parent
+        self.parent_app._active_sync_dialog = self
+
         self._drives_map: dict[str, str] = {}
         self._sync_in_progress: bool = False
         self._sync_controls: list[Any] = []
         self._ya_token_visible: bool = False
         self._ya_last_remote_info: Optional[dict[str, Any]] = None
+        self._child_dialog_open: bool = False
+
+        # Потокобезопасный обмен с фоновым потоком (никаких self.after() из воркера!)
+        self._progress_lock = threading.Lock()
+        self._pending_progress: Optional[tuple[float, str]] = None
+        self._result_queue: queue.Queue[tuple[str, Any, Optional[Exception]]] = queue.Queue()
+        self._cancel_event: threading.Event = threading.Event()
+        self._poll_after_id: Optional[str] = None
+        self._parent_unmap_bind: Optional[str] = None
+        self._parent_map_bind: Optional[str] = None
 
         self.title("Перенос данных: Носитель / ПК / Облако")
-        self.geometry("740x710")
-        self.minsize(680, 660)
+        self.geometry("740x715")
+        self.minsize(680, 665)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -3406,6 +3421,10 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
         self.bind("<Escape>", lambda _e: self._on_close_request())
 
+        # Корректная синхронизация сворачивания/разворачивания главного окна в Windows
+        self._parent_unmap_bind = parent.bind("<Unmap>", self._on_parent_unmap, add="+")
+        self._parent_map_bind = parent.bind("<Map>", self._on_parent_map, add="+")
+
         self._build_ui()
         self._load_drives_and_initial_target()
         self._refresh_comparison()
@@ -3413,15 +3432,110 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._center_near_parent(parent)
         self.after(25, self.focus_force)
 
+    def _cleanup_and_destroy(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        if self.parent_app.winfo_exists():
+            if self._parent_unmap_bind:
+                try:
+                    self.parent_app.unbind("<Unmap>", self._parent_unmap_bind)
+                except Exception:
+                    pass
+                self._parent_unmap_bind = None
+            if self._parent_map_bind:
+                try:
+                    self.parent_app.unbind("<Map>", self._parent_map_bind)
+                except Exception:
+                    pass
+                self._parent_map_bind = None
+        if getattr(self.parent_app, "_active_sync_dialog", None) is self:
+            self.parent_app._active_sync_dialog = None
+        if self.winfo_exists():
+            self.destroy()
+
+    def _on_parent_unmap(self, event: tk.Event) -> None:
+        """При сворачивании главного окна снимаем grab и скрываем диалог, чтобы Windows не блокировала разворачивание."""
+        if event.widget is not self.parent_app or not self.winfo_exists():
+            return
+        try:
+            if self.parent_app.wm_state() == "iconic":
+                self.grab_release()
+                self.withdraw()
+        except tk.TclError:
+            pass
+
+    def _on_parent_map(self, event: tk.Event) -> None:
+        """При разворачивании главного окна с панели задач возвращаем окно переноса наверх."""
+        if event.widget is not self.parent_app or not self.winfo_exists():
+            return
+        try:
+            if self.parent_app.wm_state() != "iconic":
+                self.deiconify()
+                self.lift()
+                if not self._sync_in_progress and not self._child_dialog_open:
+                    self.after(40, self._safe_regrab)
+        except tk.TclError:
+            pass
+
+    def _safe_regrab(self) -> None:
+        if (
+            not self.winfo_exists()
+            or self._sync_in_progress
+            or self._child_dialog_open
+        ):
+            return
+        try:
+            if self.parent_app.wm_state() != "iconic" and self.wm_state() == "normal":
+                self.lift()
+                self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _ensure_visible_for_messagebox(self) -> None:
+        """Разворачивает приложение перед показом системного messagebox, чтобы он не завис за свёрнутым окном."""
+        try:
+            if self.parent_app.winfo_exists() and self.parent_app.wm_state() == "iconic":
+                self.parent_app.deiconify()
+                self.parent_app.update_idletasks()
+            if self.winfo_exists():
+                self.deiconify()
+                self.lift()
+                self.focus_force()
+        except tk.TclError:
+            pass
+
     def _on_close_request(self) -> None:
         if self._sync_in_progress:
-            messagebox.showinfo(
+            want_cancel = messagebox.askyesno(
                 "Идет перенос данных",
-                "Дождитесь завершения переноса, чтобы не повредить базу данных и файлы.",
+                "Сейчас выполняется перенос данных.\n\n"
+                "Вы можете свернуть главное окно планера (прогресс продолжится в фоне) "
+                "или безопасно остановить перенос.\n\n"
+                "Остановить текущий перенос?",
                 parent=self,
             )
+            if want_cancel:
+                self._request_cancel_sync()
             return
-        self.destroy()
+        self._cleanup_and_destroy()
+
+    def _request_cancel_sync(self) -> None:
+        if not self._sync_in_progress:
+            return
+        abort_sync_cancel(self._cancel_event)
+        self.btn_cancel_sync.configure(state="disabled", text="Отмена...")
+        self._update_progress_ui(
+            self.progress_sync.get(),
+            "Остановка переноса и разрыв активных соединений...",
+        )
 
     def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         if event.state & 0x20000:
@@ -3450,7 +3564,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
         width = 740
-        height = 710
+        height = 715
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -3485,7 +3599,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
 
-        # Вкладки режимов переноса: локальный (диск/папка/облачный клиент) и прямой Яндекс.Диск
+        # Вкладки режимов переноса
         self.sync_tabs = ctk.CTkTabview(
             container,
             corner_radius=10,
@@ -3554,7 +3668,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.progress_sync.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
         self.progress_sync.set(0.0)
 
-        # Нижняя строка: гарантия безопасности + кнопка Закрыть
+        # Нижняя строка: гарантия безопасности + Отмена + Закрыть
         footer_row = ctk.CTkFrame(container, fg_color="transparent")
         footer_row.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 10))
         footer_row.grid_columnconfigure(0, weight=1)
@@ -3567,10 +3681,25 @@ class PortableSyncDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
+        self.btn_cancel_sync = ctk.CTkButton(
+            footer_row,
+            text="Отмена",
+            width=96,
+            height=30,
+            fg_color=("#fef2f2", "#3b1720"),
+            border_width=1,
+            border_color=("#dc2626", "#991b1b"),
+            text_color=("#b91c1c", "#fecdd3"),
+            hover_color=("#fee2e2", "#7f1d1d"),
+            state="disabled",
+            command=self._request_cancel_sync,
+        )
+        self.btn_cancel_sync.grid(row=0, column=1, sticky="e", padx=(0, 6))
+
         self.btn_close_sync = ctk.CTkButton(
             footer_row,
             text="Закрыть",
-            width=110,
+            width=100,
             height=30,
             fg_color="transparent",
             border_width=1,
@@ -3579,7 +3708,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             hover_color=("#e2e8f0", "#334155"),
             command=self._on_close_request,
         )
-        self.btn_close_sync.grid(row=0, column=1, sticky="e")
+        self.btn_close_sync.grid(row=0, column=2, sticky="e")
         self._sync_controls.append(self.btn_close_sync)
 
     # -------------------------------------------------------------------------
@@ -3837,7 +3966,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_pull.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
     # -------------------------------------------------------------------------
-    # Вкладка 2: Прямой перенос на Яндекс.Диск по сети (REST API)
+    # Вкладка 2: Прямой перенос на Яндекс.Диск по сети (инкрементальный REST API)
     # -------------------------------------------------------------------------
 
     def _build_yandex_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
@@ -3846,8 +3975,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
         ctk.CTkLabel(
             tab,
             text=(
-                "Прямой перенос базы данных и всех вложений (в стандартном .zip формате) непосредственно на ваш Яндекс.Диск "
-                "по защищённому соединению HTTPS — работает на любом компьютере даже без установленной программы Яндекс.Диска."
+                "Умный перенос базы данных и вложений напрямую на ваш Яндекс.Диск по HTTPS (в 3 потока, с докачкой). "
+                "Повторные отправки передают только базу и новые/изменённые файлы за несколько секунд — без установки клиента Яндекс.Диска."
             ),
             font=ctk.CTkFont(size=12),
             text_color=palette["muted_text"],
@@ -3856,7 +3985,6 @@ class PortableSyncDialog(ctk.CTkToplevel):
             wraplength=670,
         ).grid(row=0, column=0, sticky="ew", padx=8, pady=(4, 8))
 
-        # OAuth-токен Яндекс.Диска
         tok_head = ctk.CTkFrame(tab, fg_color="transparent")
         tok_head.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 3))
         tok_head.grid_columnconfigure(0, weight=1)
@@ -3930,7 +4058,6 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.chk_ya_remember.grid(row=3, column=0, sticky="w", padx=8, pady=(0, 7))
         self._sync_controls.append(self.chk_ya_remember)
 
-        # Папка на Яндекс.Диске
         ctk.CTkLabel(
             tab,
             text="Папка в облаке Яндекс.Диска:",
@@ -3967,7 +4094,6 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_ya_check.grid(row=0, column=1)
         self._sync_controls.append(self.btn_ya_check)
 
-        # Панель сравнения: Локальный ПК vs Яндекс.Диск
         ya_cmp_frame = ctk.CTkFrame(
             tab,
             corner_radius=8,
@@ -4021,7 +4147,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.lbl_ya_verdict = ctk.CTkLabel(
             ya_cmp_frame,
-            text="Облачная копия совместима со стандартным .zip-бэкапом (БД + вложения).",
+            text="Повторные переносы отправляют только изменённые файлы и БД.",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=palette["muted_text"],
             anchor="w",
@@ -4030,7 +4156,6 @@ class PortableSyncDialog(ctk.CTkToplevel):
         )
         self.lbl_ya_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
 
-        # Кнопки обмена с Яндекс.Диском
         ya_actions = ctk.CTkFrame(tab, fg_color="transparent")
         ya_actions.grid(row=7, column=0, sticky="ew", padx=8, pady=(2, 4))
         ya_actions.grid_columnconfigure(0, weight=1, uniform="ya_btns")
@@ -4061,10 +4186,10 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._sync_controls.append(self.btn_ya_pull)
 
     # -------------------------------------------------------------------------
-    # Общие утилиты состояния и прогресса
+    # Потокобезопасный polling прогресса и управление состоянием busy
     # -------------------------------------------------------------------------
 
-    def _set_sync_busy(self, busy: bool) -> None:
+    def _set_sync_busy(self, busy: bool, cancellable: bool = True) -> None:
         self._sync_in_progress = busy
         state = "disabled" if busy else "normal"
         for ctrl in self._sync_controls:
@@ -4074,22 +4199,104 @@ class PortableSyncDialog(ctk.CTkToplevel):
                 pass
         if busy:
             self.btn_pull.configure(state="disabled")
+            self.btn_cancel_sync.configure(
+                text="Отмена",
+                state="normal" if cancellable else "disabled",
+            )
+            # Снимаем modal grab на время фонового переноса, чтобы главное окно
+            # свободно сворачивалось и разворачивалось с панели задач Windows
+            try:
+                self.grab_release()
+            except tk.TclError:
+                pass
+        else:
+            self.btn_cancel_sync.configure(text="Отмена", state="disabled")
+            self._safe_regrab()
 
     def _update_progress_ui(self, ratio: float, message: str) -> None:
         if not self.winfo_exists():
             return
         clamped = max(0.0, min(1.0, float(ratio)))
         pct = int(round(clamped * 100))
-        short_msg = message if len(message) <= 78 else (message[:75] + "...")
+        short_msg = message if len(message) <= 84 else (message[:81] + "...")
         self.progress_sync.set(clamped)
         self.lbl_sync_progress.configure(text=short_msg)
         self.lbl_sync_percent.configure(text=f"{pct}%")
 
     def _threadsafe_progress(self, ratio: float, message: str) -> None:
+        """Вызывается из фонового потока: пишет только в память под Lock (0 вызовов Tk!)."""
+        with self._progress_lock:
+            self._pending_progress = (float(ratio), str(message))
+
+    def _start_worker(
+        self,
+        kind: str,
+        fn: Callable[[], Any],
+        cancellable: bool = True,
+    ) -> None:
+        self._cancel_event.clear()
+        with self._progress_lock:
+            self._pending_progress = None
+        while not self._result_queue.empty():
+            try:
+                self._result_queue.get_nowait()
+            except queue.Empty:
+                break
+
+        self._set_sync_busy(True, cancellable=cancellable)
+
+        def _runner() -> None:
+            try:
+                res = fn()
+                self._result_queue.put((kind, res, None))
+            except Exception as exc:
+                self._result_queue.put((kind, None, exc))
+
+        threading.Thread(target=_runner, daemon=True).start()
+        self._schedule_worker_poll()
+
+    def _schedule_worker_poll(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+        if self.winfo_exists():
+            self._poll_after_id = self.after(70, self._poll_worker)
+
+    def _poll_worker(self) -> None:
+        self._poll_after_id = None
+        if not self.winfo_exists():
+            return
+
+        # 1. Применяем последнее обновление прогресса (не чаще 14 раз/сек, в главном потоке)
+        prog: Optional[tuple[float, str]] = None
+        with self._progress_lock:
+            if self._pending_progress is not None:
+                prog = self._pending_progress
+                self._pending_progress = None
+        if prog is not None:
+            self._update_progress_ui(prog[0], prog[1])
+
+        # 2. Проверяем завершение фоновой задачи
         try:
-            self.after(0, self._update_progress_ui, ratio, message)
-        except Exception:
-            pass
+            kind, res, err = self._result_queue.get_nowait()
+        except queue.Empty:
+            if self._sync_in_progress:
+                self._schedule_worker_poll()
+            return
+
+        if kind == "local_push":
+            self._on_push_finished(res, err)
+        elif kind == "local_pull":
+            source_folder, payload = res if isinstance(res, tuple) else ("", res)
+            self._on_pull_finished(source_folder, payload, err)
+        elif kind == "ya_check":
+            self._on_yandex_check_finished(res if isinstance(res, dict) else {"error": str(err)})
+        elif kind == "ya_push":
+            self._on_yandex_push_finished(res, err)
+        elif kind == "ya_pull":
+            self._on_yandex_pull_finished(res, err)
 
     # -------------------------------------------------------------------------
     # Логика Вкладки 1 (Локальные диски + автопоиск облачных папок)
@@ -4121,7 +4328,6 @@ class PortableSyncDialog(ctk.CTkToplevel):
             self.entry_target.insert(0, saved_target)
             return
 
-        # Если папка еще не задавалась — подставляем первый найденный съемный носитель или облако
         for drv in list_available_drives():
             if drv["is_removable"] and not drv["is_current"]:
                 self.var_drive.set(drv["display"])
@@ -4148,7 +4354,13 @@ class PortableSyncDialog(ctk.CTkToplevel):
     def _open_backups_cleanup(self) -> None:
         if self._sync_in_progress:
             return
-        BackupManagerDialog(self.parent_app, on_changed=self._refresh_comparison, owner=self)
+        self._child_dialog_open = True
+        dlg = BackupManagerDialog(self.parent_app, on_changed=self._refresh_comparison, owner=self)
+        dlg.bind("<Destroy>", lambda _e: self._on_child_dialog_closed(), add="+")
+
+    def _on_child_dialog_closed(self) -> None:
+        self._child_dialog_open = False
+        self.after(30, self._safe_regrab)
 
     def _browse_target_dir(self) -> None:
         if self._sync_in_progress:
@@ -4299,24 +4511,19 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         include_program = bool(self.var_include_program.get())
         include_backups = bool(self.var_include_backups.get())
-
-        self._set_sync_busy(True)
         self._update_progress_ui(0.01, "Запуск переноса данных...")
-
-        def _worker() -> None:
-            try:
-                res = self.parent_app.db.export_portable_to_folder(
-                    target_dir=target_dir,
-                    include_program=include_program,
-                    include_backups=include_backups,
-                    create_safety_backup=True,
-                    progress_callback=self._threadsafe_progress,
-                )
-                self.after(0, self._on_push_finished, res, None)
-            except Exception as exc:
-                self.after(0, self._on_push_finished, None, exc)
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(
+            "local_push",
+            lambda: self.parent_app.db.export_portable_to_folder(
+                target_dir=target_dir,
+                include_program=include_program,
+                include_backups=include_backups,
+                create_safety_backup=True,
+                progress_callback=self._threadsafe_progress,
+                cancel_event=self._cancel_event,
+            ),
+            cancellable=True,
+        )
 
     def _on_push_finished(
         self,
@@ -4326,6 +4533,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not self.winfo_exists():
             return
         self._set_sync_busy(False)
+        self._ensure_visible_for_messagebox()
+
+        if isinstance(error, SyncCancelledError):
+            self._update_progress_ui(0.0, "Перенос отменён пользователем.")
+            self._refresh_comparison()
+            messagebox.showinfo(
+                "Перенос отменён",
+                "Перенос остановлен по вашему запросу. Прежние файлы не повреждены.",
+                parent=self,
+            )
+            return
+
         if error is not None or res is None:
             self._update_progress_ui(0.0, "Перенос прерван из-за ошибки.")
             self._refresh_comparison()
@@ -4412,21 +4631,20 @@ class PortableSyncDialog(ctk.CTkToplevel):
             return
 
         source_folder = remote_info["folder"]
-        self._set_sync_busy(True)
         self._update_progress_ui(0.01, "Запуск загрузки данных...")
-
-        def _worker() -> None:
-            try:
-                res = self.parent_app.db.import_data_from_folder(
+        self._start_worker(
+            "local_pull",
+            lambda: (
+                source_folder,
+                self.parent_app.db.import_data_from_folder(
                     source_folder,
                     create_safety_backup=True,
                     progress_callback=self._threadsafe_progress,
-                )
-                self.after(0, self._on_pull_finished, source_folder, res, None)
-            except Exception as exc:
-                self.after(0, self._on_pull_finished, source_folder, None, exc)
-
-        threading.Thread(target=_worker, daemon=True).start()
+                    cancel_event=self._cancel_event,
+                ),
+            ),
+            cancellable=True,
+        )
 
     def _on_pull_finished(
         self,
@@ -4437,6 +4655,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not self.winfo_exists():
             return
         self._set_sync_busy(False)
+        self._ensure_visible_for_messagebox()
+
+        if isinstance(error, SyncCancelledError):
+            self._update_progress_ui(0.0, "Загрузка отменена пользователем.")
+            self._refresh_comparison()
+            messagebox.showinfo(
+                "Загрузка отменена",
+                "Загрузка остановлена по вашему запросу. Текущая база на этом ПК не изменена.",
+                parent=self,
+            )
+            return
+
         if error is not None or res is None:
             self._update_progress_ui(0.0, "Загрузка прервана из-за ошибки.")
             self._refresh_comparison()
@@ -4466,10 +4696,10 @@ class PortableSyncDialog(ctk.CTkToplevel):
             f"{safety_note}",
             parent=self,
         )
-        self.destroy()
+        self._cleanup_and_destroy()
 
     # -------------------------------------------------------------------------
-    # Логика Вкладки 2 (Прямой перенос на Яндекс.Диск по REST API)
+    # Логика Вкладки 2 (Прямой инкрементальный перенос на Яндекс.Диск)
     # -------------------------------------------------------------------------
 
     def _load_yandex_initial_config(self) -> None:
@@ -4529,14 +4759,12 @@ class PortableSyncDialog(ctk.CTkToplevel):
             return
 
         save_yandex_disk_config(token, folder, remember_token=bool(self.var_ya_remember.get()))
-        self._set_sync_busy(True)
         self._update_progress_ui(0.15, "Проверка подключения к Яндекс.Диску...")
-
-        def _worker() -> None:
-            info = yandex_disk_inspect_folder(token, folder)
-            self.after(0, self._on_yandex_check_finished, info)
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(
+            "ya_check",
+            lambda: yandex_disk_inspect_folder(token, folder),
+            cancellable=False,
+        )
 
     def _on_yandex_check_finished(self, info: dict[str, Any]) -> None:
         if not self.winfo_exists():
@@ -4631,30 +4859,27 @@ class PortableSyncDialog(ctk.CTkToplevel):
         confirmed = messagebox.askyesno(
             "Отправка данных на Яндекс.Диск",
             f"{warn_newer}"
-            f"Упаковать актуальную базу данных и вложения и отправить на Яндекс.Диск?\n\n"
+            f"Синхронизировать актуальную базу данных и вложения с Яндекс.Диском?\n\n"
             f"Папка в облаке: {folder}\n"
-            f"Будет отправлено: задач — {local_info['tasks_count']}, этапов — {local_info['subtasks_count']}, файлов вложений — {local_info['attachments_count']}.",
+            f"Всего в базе: задач — {local_info['tasks_count']}, этапов — {local_info['subtasks_count']}, вложений — {local_info['attachments_count']}.\n"
+            "Уже загруженные неизменившиеся файлы будут пропущены автоматически.",
             icon=icon_name,
             parent=self,
         )
         if not confirmed:
             return
 
-        self._set_sync_busy(True)
         self._update_progress_ui(0.01, "Подготовка к отправке на Яндекс.Диск...")
-
-        def _worker() -> None:
-            try:
-                res = self.parent_app.db.export_to_yandex_disk(
-                    token=token,
-                    remote_folder=folder,
-                    progress_callback=self._threadsafe_progress,
-                )
-                self.after(0, self._on_yandex_push_finished, res, None)
-            except Exception as exc:
-                self.after(0, self._on_yandex_push_finished, None, exc)
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(
+            "ya_push",
+            lambda: self.parent_app.db.export_to_yandex_disk(
+                token=token,
+                remote_folder=folder,
+                progress_callback=self._threadsafe_progress,
+                cancel_event=self._cancel_event,
+            ),
+            cancellable=True,
+        )
 
     def _on_yandex_push_finished(
         self,
@@ -4664,6 +4889,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not self.winfo_exists():
             return
         self._set_sync_busy(False)
+        self._ensure_visible_for_messagebox()
+
+        if isinstance(error, SyncCancelledError):
+            self._update_progress_ui(0.0, "Отправка на Яндекс.Диск отменена (прогресс сохранён для докачки).")
+            messagebox.showinfo(
+                "Отправка отменена",
+                "Отправка на Яндекс.Диск остановлена по вашему запросу.\n\n"
+                "Уже загруженные файлы сохранены в облаке — при повторном запуске они будут пропущены автоматически.",
+                parent=self,
+            )
+            return
+
         if error is not None or res is None:
             self._update_progress_ui(0.0, "Отправка на Яндекс.Диск прервана из-за ошибки.")
             messagebox.showerror(
@@ -4673,16 +4910,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
             )
             return
 
-        self._update_progress_ui(1.0, "Данные успешно отправлены на Яндекс.Диск.")
+        self._update_progress_ui(1.0, f"Данные отправлены на Яндекс.Диск за {res.get('elapsed_sec', 0)} сек.")
         self.parent_app._set_status(
-            f"Данные отправлены на Яндекс.Диск ({res['remote_zip_path']}, {res['zip_size_label']})."
+            f"Яндекс.Диск обновлён: передано {res.get('uploaded_bytes_label', res['zip_size_label'])} "
+            f"(новых файлов: {res.get('uploaded_files', 0)}, пропущено без изменений: {res.get('skipped_files', 0)})."
         )
         messagebox.showinfo(
             "Отправка в облако завершена",
-            f"Актуальная копия успешно загружена на Яндекс.Диск!\n\n"
-            f"Путь в облаке: {res['remote_zip_path']}\n"
-            f"Размер архива: {res['zip_size_label']}\n"
-            f"Задач: {res['tasks_count']}, этапов: {res['subtasks_count']}, файлов вложений: {res['attachments_count']}.\n\n"
+            f"Актуальная копия успешно синхронизирована с Яндекс.Диском!\n\n"
+            f"Папка в облаке: {res['remote_folder']}\n"
+            f"Передано по сети: {res.get('uploaded_bytes_label', res['zip_size_label'])} за {res.get('elapsed_sec', 0)} сек.\n"
+            f"Загружено новых/изменённых файлов: {res.get('uploaded_files', 0)}  |  Пропущено без изменений: {res.get('skipped_files', 0)}\n"
+            f"Всего в облаке: задач — {res['tasks_count']}, этапов — {res['subtasks_count']}, вложений — {res['attachments_count']}.\n\n"
             "На другом компьютере откройте «Перенос / Облако → Яндекс.Диск (по сети)» и нажмите «← Забрать данные из Яндекс.Диска».",
             parent=self,
         )
@@ -4722,7 +4961,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
         confirmed = messagebox.askyesno(
             "Загрузка данных с Яндекс.Диска",
             f"{warn_older}"
-            f"Скачать облачную копию из «{folder}» и заменить текущую базу данных и вложения на этом компьютере?\n\n"
+            f"Скачать облачную копию из «{folder}» и обновить базу данных и вложения на этом компьютере?\n\n"
+            "Уже совпадающие локальные вложения будут использованы повторно без лишнего скачивания.\n"
             "Перед заменой программа автоматически сохранит страховочный .zip бэкап текущего состояния в папку backups/.",
             icon=icon_name,
             parent=self,
@@ -4730,22 +4970,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not confirmed:
             return
 
-        self._set_sync_busy(True)
         self._update_progress_ui(0.01, "Подключение к Яндекс.Диску для скачивания...")
-
-        def _worker() -> None:
-            try:
-                res = self.parent_app.db.import_from_yandex_disk(
-                    token=token,
-                    remote_folder=folder,
-                    create_safety_backup=True,
-                    progress_callback=self._threadsafe_progress,
-                )
-                self.after(0, self._on_yandex_pull_finished, res, None)
-            except Exception as exc:
-                self.after(0, self._on_yandex_pull_finished, None, exc)
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(
+            "ya_pull",
+            lambda: self.parent_app.db.import_from_yandex_disk(
+                token=token,
+                remote_folder=folder,
+                create_safety_backup=True,
+                progress_callback=self._threadsafe_progress,
+                cancel_event=self._cancel_event,
+            ),
+            cancellable=True,
+        )
 
     def _on_yandex_pull_finished(
         self,
@@ -4755,6 +4991,17 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not self.winfo_exists():
             return
         self._set_sync_busy(False)
+        self._ensure_visible_for_messagebox()
+
+        if isinstance(error, SyncCancelledError):
+            self._update_progress_ui(0.0, "Загрузка с Яндекс.Диска отменена пользователем.")
+            messagebox.showinfo(
+                "Загрузка отменена",
+                "Загрузка с Яндекс.Диска остановлена. Текущая база на этом ПК не изменена.",
+                parent=self,
+            )
+            return
+
         if error is not None or res is None:
             self._update_progress_ui(0.0, "Загрузка с Яндекс.Диска прервана из-за ошибки.")
             messagebox.showerror(
@@ -4768,6 +5015,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.parent_app._reload_ui_after_db_change(
             f"Данные загружены с Яндекс.Диска ({res['remote_folder']})"
         )
+        reused_note = (
+            f"\nСкачано с Яндекс.Диска файлов: {res['downloaded_files']}  |  Уже актуальны на ПК: {res['reused_files']}"
+            if "downloaded_files" in res
+            else ""
+        )
         safety_note = (
             f"\n\nСтраховочный бэкап прежнего состояния сохранен:\n{res['safety_backup_path']}"
             if res.get("safety_backup_path")
@@ -4777,10 +5029,11 @@ class PortableSyncDialog(ctk.CTkToplevel):
             "Данные обновлены из облака",
             f"Актуальные данные успешно загружены с Яндекс.Диска!\n\n"
             f"Загружено: задач — {res['restored_tasks']}, этапов — {res['restored_subtasks']}, файлов вложений — {res['restored_files']}."
+            f"{reused_note}"
             f"{safety_note}",
             parent=self,
         )
-        self.destroy()
+        self._cleanup_and_destroy()
 
 
 # =============================================================================
@@ -4952,6 +5205,7 @@ class LegalPlannerApp(ctk.CTk):
         self._date_preset_buttons: dict[Optional[int], ctk.CTkButton] = {}
         self._suppress_date_trace: bool = False
         self._focus_icons: dict[str, Any] = {}
+        self._active_sync_dialog: Optional[PortableSyncDialog] = None
         self.sort_column: str = "id"
         self.sort_reverse: bool = False
         self.displayed_tasks: list[dict[str, Any]] = []
@@ -6393,6 +6647,15 @@ class LegalPlannerApp(ctk.CTk):
 
     def _on_close(self) -> None:
         """Сохраняет текущую тему оформления и сбрасывает WAL-журнал перед закрытием окна."""
+        dlg = getattr(self, "_active_sync_dialog", None)
+        if dlg is not None and dlg.winfo_exists() and dlg._sync_in_progress:
+            dlg._ensure_visible_for_messagebox()
+            messagebox.showinfo(
+                "Идет перенос данных",
+                "Дождитесь завершения переноса или нажмите кнопку «Отмена» в окне переноса.",
+                parent=dlg,
+            )
+            return
         try:
             self.db.set_setting("appearance_mode", self.appearance_mode)
         except Exception:
@@ -8517,6 +8780,10 @@ class LegalPlannerApp(ctk.CTk):
         BackupManagerDialog(self)
 
     def _open_portable_sync(self) -> None:
+        dlg = getattr(self, "_active_sync_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg._ensure_visible_for_messagebox()
+            return
         try:
             PortableSyncDialog(self)
         except Exception as exc:
@@ -8526,6 +8793,10 @@ class LegalPlannerApp(ctk.CTk):
             )
 
     def _open_database_settings(self) -> None:
+        dlg = getattr(self, "_active_sync_dialog", None)
+        if dlg is not None and dlg.winfo_exists() and dlg._sync_in_progress:
+            dlg._ensure_visible_for_messagebox()
+            return
         DatabaseSettingsDialog(self)
 
     def _reload_ui_after_db_change(self, status_message: str) -> None:

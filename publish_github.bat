@@ -3,194 +3,199 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-rem Версия читается автоматически из database.py (APP_VERSION) - править вручную больше не нужно
+rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=2.8"
-set "TAG_NAME=v%APP_VERSION%"
-set "DEFAULT_REPO=https://github.com/FallenNoise/LegalPlanner.git"
-set "DEFAULT_MSG=feat: release v%APP_VERSION% - printable individual task card for management reporting with stages, comments, attachments and full work journal"
+if not defined APP_VERSION set "APP_VERSION=3.0"
 
-echo ========================================================
-echo   Публикация LegalPlanner %TAG_NAME% на GitHub
-echo ========================================================
+set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
+set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
+set "TAG_NAME=v%APP_VERSION%"
+set "TAG_EXISTED=0"
+set "COMMIT_MSG_FILE=%TEMP%\lp_commit_msg_%RANDOM%.txt"
+set "TAG_MSG_FILE=%TEMP%\lp_tag_msg_%RANDOM%.txt"
+
+echo ======================================================================
+echo   Публикация / обновление релиза LegalPlanner %TAG_NAME% на GitHub
+echo ======================================================================
 echo.
 
+echo [1/6] Проверка Git и ключевых файлов проекта...
 where git >nul 2>&1
 if errorlevel 1 goto :no_git
-
+if not exist "main.py" goto :no_files
+if not exist "database.py" goto :no_files
 if not exist ".gitignore" goto :no_gitignore
-if not exist "main.py" goto :no_sources
-if not exist "database.py" goto :no_sources
+if exist "dist\LegalPlanner.exe" goto :step2
+echo [ВНИМАНИЕ] Файл dist\LegalPlanner.exe не найден.
+echo Если нужно заменить .exe в релизе, сначала запустите build_exe.bat.
+echo.
 
-git config --global core.quotepath false >nul 2>&1
-
-if exist ".git" goto :git_ready
-
-echo [1/6] Инициализация Git в текущей папке и привязка к репозиторию...
-git init -b main
+:step2
+echo [2/6] Синхронизация репозитория с origin/main и тегами...
+if exist ".git" goto :git_exists
+echo Локальная папка .git не найдена - привязываем папку поверх истории origin/main...
+git init
 if errorlevel 1 goto :err_git
-
-set "REPO_URL="
-set /p "REPO_URL=Вставьте HTTPS-ссылку репозитория или нажмите Enter для %DEFAULT_REPO%: "
-if not defined REPO_URL set "REPO_URL=%DEFAULT_REPO%"
-
+git branch -M main
 git remote add origin "%REPO_URL%"
+git fetch origin --tags --force
+if errorlevel 1 goto :err_fetch
+git reset --soft origin/main
 if errorlevel 1 goto :err_git
-goto :sync_remote_history
+goto :git_ready
+
+:git_exists
+git remote get-url origin >nul 2>&1
+if errorlevel 1 git remote add origin "%REPO_URL%"
+git fetch origin --tags --force
+if errorlevel 1 goto :err_fetch
 
 :git_ready
-echo [1/6] Найден существующий Git-репозиторий.
-git remote get-url origin >nul 2>&1
-if not errorlevel 1 goto :sync_remote_history
+rem Страховка: убираем из индекса пользовательские и временные файлы, если попадали ранее
+git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec >nul 2>&1
 
-set "REPO_URL="
-set /p "REPO_URL=Remote origin не задан. Вставьте ссылку репозитория или нажмите Enter для %DEFAULT_REPO%: "
-if not defined REPO_URL set "REPO_URL=%DEFAULT_REPO%"
-git remote add origin "%REPO_URL%"
+echo.
+echo [3/6] Подготовка изменений и проверка безопасности коммита...
+git add -A
 if errorlevel 1 goto :err_git
-
-:sync_remote_history
-echo [2/6] Синхронизация истории с GitHub origin/main...
-git fetch origin main >nul 2>&1
-if errorlevel 1 goto :stage_files
-git rev-parse --verify origin/main >nul 2>&1
-if errorlevel 1 goto :stage_files
-echo Подтягиваем базу коммитов origin/main с сохранением всех новых локальных файлов...
-git reset --soft origin/main
-if errorlevel 1 goto :stage_files
-
-:stage_files
-echo [3/6] Подготовка файлов к коммиту с учетом .gitignore...
-git add .
 echo.
-echo Список файлов к отправке:
-git status -s
+echo --- Файлы в коммите (git status --short) ---
+git status --short
+echo --------------------------------------------
+echo ПРОВЕРЬТЕ: в списке НЕ должно быть *.db, attachments/, backups/, planner_config.json, *.exe!
 echo.
-echo ПРОВЕРЬТЕ: среди файлов НЕ должно быть .db, attachments, backups и .exe.
+
+git rev-parse -q --verify "refs/tags/%TAG_NAME%" >nul 2>&1
+if not errorlevel 1 set "TAG_EXISTED=1"
+if "%TAG_EXISTED%"=="1" goto :tag_replace_notice
+echo [РЕЖИМ] Будет создан новый тег и релиз %TAG_NAME%.
+goto :ask_confirm
+
+:tag_replace_notice
+echo [РЕЖИМ ЗАМЕНЫ РЕЛИЗА] Тег %TAG_NAME% уже существует на GitHub.
+echo Он будет перенесён на свежий коммит со всеми исправлениями (--force).
+
+:ask_confirm
+echo.
 set "CONFIRM="
-set /p "CONFIRM=Продолжить публикацию %TAG_NAME% на GitHub? [Y/n]: "
-if /i "%CONFIRM%"=="n" goto :cancelled
-if /i "%CONFIRM%"=="no" goto :cancelled
-if /i "%CONFIRM%"=="н" goto :cancelled
-if /i "%CONFIRM%"=="нет" goto :cancelled
-
-set "COMMIT_MSG="
-set /p "COMMIT_MSG=Текст коммита или Enter для стандартного: "
-if not defined COMMIT_MSG set "COMMIT_MSG=%DEFAULT_MSG%"
+set /p "CONFIRM=Продолжить публикацию %TAG_NAME% на GitHub? (Y/N): "
+if /i not "%CONFIRM%"=="Y" goto :cancelled
 
 echo.
-echo [4/6] Создание коммита...
+echo [4/6] Формирование коммита со всеми изменениями и исправлениями...
 git diff --cached --quiet
-if errorlevel 1 goto :do_commit
-echo Изменений для нового коммита нет - переходим к тегу и отправке.
-goto :do_tag
+if not errorlevel 1 goto :no_new_changes
+
+if "%APP_VERSION%"=="3.0" goto :write_v30_msg
+echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v30_msg
+echo Release v3.0: cloud sync, focus mode, date presets and all Yandex Disk fixes> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Включены все изменения и прошедшие коммиты исправлений релиза v3.0:>> "%COMMIT_MSG_FILE%"
+echo - feat(cloud): auto-detect cloud folders (Yandex Disk, Mail.ru, OneDrive, Google Drive, Dropbox) and direct Yandex Disk REST API sync>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): Concentration mode ("В работе"), 1/3/6/12m created-date presets (1m default), Completed section, rounded HiDPI tabs>> "%COMMIT_MSG_FILE%"
+echo - perf(sync): incremental SHA-256 manifest sync, 3-thread parallel transfer, ZIP_STORED for precompressed files>> "%COMMIT_MSG_FILE%"
+echo - fix(ui): thread-safe Lock+Queue polling and modal grab release to fix Windows minimize/restore deadlock during sync>> "%COMMIT_MSG_FILE%"
+echo - fix(yandex-sync): fix 90%% upload stall (Connection: close, 128KB SO_SNDBUF/TCP_NODELAY, 3x auto-retries, instant socket abort via abort_sync_cancel)>> "%COMMIT_MSG_FILE%"
+echo - fix(yandex-sync): split attachments over 8MB into parallel 8MB chunks with SHA-256 verification, chunk-level resume and obsolete chunk cleanup>> "%COMMIT_MSG_FILE%"
+echo - chore(build,docs): python -m pip in build_exe.bat, force tag update in publish_github.bat, updated CHANGELOG, README and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 
 :do_commit
-git commit -m "%COMMIT_MSG%"
-if errorlevel 1 goto :err_git
+git commit -F "%COMMIT_MSG_FILE%"
+if errorlevel 1 goto :err_commit
+if exist "%COMMIT_MSG_FILE%" del /f /q "%COMMIT_MSG_FILE%" >nul 2>&1
+goto :step5
 
-:do_tag
-echo [5/6] Установка тега %TAG_NAME%...
-git tag -f -a "%TAG_NAME%" -m "Release %TAG_NAME%"
-if errorlevel 1 goto :err_git
+:no_new_changes
+echo [ИНФО] Новых незакоммиченных файлов нет - используем текущий коммит HEAD.
 
-echo [6/6] Отправка ветки main и тега %TAG_NAME% на GitHub...
+:step5
+echo.
+echo [5/6] Отправка ветки main и обновление тега %TAG_NAME% на GitHub...
 git push -u origin main
 if errorlevel 1 goto :err_push
+
+echo LegalPlanner %TAG_NAME% - Юридический планер (сборный релиз со всеми исправлениями)> "%TAG_MSG_FILE%"
+git tag -f -a "%TAG_NAME%" -F "%TAG_MSG_FILE%"
+if errorlevel 1 goto :err_tag
+if exist "%TAG_MSG_FILE%" del /f /q "%TAG_MSG_FILE%" >nul 2>&1
+
 git push origin "%TAG_NAME%" --force
-if errorlevel 1 goto :err_push
+if errorlevel 1 goto :err_tag_push
 
 echo.
-echo ========================================================
-echo   ГОТОВО! Версия %TAG_NAME% опубликована на GitHub.
-echo ========================================================
+echo [6/6] ГОТОВО! Код и тег %TAG_NAME% обновлены на GitHub.
+if "%TAG_EXISTED%"=="1" goto :open_edit_release
+echo Открываю страницу создания релиза %TAG_NAME%...
+start "" "%REPO_WEB%/releases/new?tag=%TAG_NAME%&title=LegalPlanner+%TAG_NAME%"
+goto :open_dist
+
+:open_edit_release
+echo Открываю страницу редактирования релиза %TAG_NAME% на GitHub...
+echo В браузере:
+echo   1. Удалите старый LegalPlanner.exe (крестик справа от файла).
+echo   2. Перетащите новый dist\LegalPlanner.exe (и LegalPlanner_Guide.html).
+echo   3. Обновите описание релиза и нажмите Update release.
+start "" "%REPO_WEB%/releases/edit/%TAG_NAME%"
+
+:open_dist
+if exist "dist" explorer "%~dp0dist"
 echo.
+pause
+exit /b 0
 
-where gh >nul 2>&1
-if errorlevel 1 goto :open_release_web
-if not exist "dist\LegalPlanner.exe" goto :open_release_web
-
-set "DO_GH_REL="
-set /p "DO_GH_REL=Найден GitHub CLI и dist\LegalPlanner.exe. Опубликовать Release с .exe сейчас? [Y/n]: "
-if /i "%DO_GH_REL%"=="n" goto :done
-if /i "%DO_GH_REL%"=="н" goto :done
-
-gh release view "%TAG_NAME%" >nul 2>&1
-if not errorlevel 1 goto :gh_upload_existing
-if exist "dist\LegalPlanner_Guide.html" goto :gh_with_guide
-gh release create "%TAG_NAME%" "dist\LegalPlanner.exe" --title "LegalPlanner %TAG_NAME%" --notes "Релиз LegalPlanner %TAG_NAME%: печать карточки отдельной задачи для доклада руководству (полная карточка: реквизиты, этапы с комментариями, вложения, полный журнал хода работы). Подробности в CHANGELOG.md"
-if errorlevel 1 goto :open_release_web
-goto :done
-
-:gh_with_guide
-gh release create "%TAG_NAME%" "dist\LegalPlanner.exe" "dist\LegalPlanner_Guide.html" --title "LegalPlanner %TAG_NAME%" --notes "Релиз LegalPlanner %TAG_NAME%: печать карточки отдельной задачи для доклада руководству (полная карточка: реквизиты, этапы с комментариями, вложения, полный журнал хода работы). Подробности в CHANGELOG.md"
-if errorlevel 1 goto :open_release_web
-goto :done
-
-:gh_upload_existing
-echo Релиз %TAG_NAME% уже существует на GitHub - обновляем прикрепленные файлы...
-if exist "dist\LegalPlanner_Guide.html" goto :gh_upload_both
-gh release upload "%TAG_NAME%" "dist\LegalPlanner.exe" --clobber
-if errorlevel 1 goto :open_release_web
-goto :done
-
-:gh_upload_both
-gh release upload "%TAG_NAME%" "dist\LegalPlanner.exe" "dist\LegalPlanner_Guide.html" --clobber
-if errorlevel 1 goto :open_release_web
-goto :done
-
-:open_release_web
-echo Чтобы прикрепить готовый dist\LegalPlanner.exe к релизу %TAG_NAME%,
-echo откройте страницу создания релиза на GitHub в браузере.
-set "OPEN_WEB="
-set /p "OPEN_WEB=Открыть страницу нового релиза %TAG_NAME% в браузере? [Y/n]: "
-if /i "%OPEN_WEB%"=="n" goto :done
-if /i "%OPEN_WEB%"=="н" goto :done
-start "" "https://github.com/FallenNoise/LegalPlanner/releases/new?tag=%TAG_NAME%"
-
-:done
-echo.
+:cancelled
+echo Публикация отменена пользователем.
 pause
 exit /b 0
 
 :no_git
-echo [ОШИБКА] Git не найден в системе!
-echo Установите Git с https://git-scm.com/downloads/win и повторите запуск.
-echo.
+echo [ОШИБКА] Git не найден в системе! Установите Git for Windows: https://git-scm.com/
+pause
+exit /b 1
+
+:no_files
+echo [ОШИБКА] В текущей папке не найдены main.py или database.py!
 pause
 exit /b 1
 
 :no_gitignore
-echo [ОШИБКА] В папке отсутствует файл .gitignore!
-echo Для защиты рабочих баз .db и вложений публикация без .gitignore заблокирована.
-echo.
+echo [ОШИБКА] Не найден файл .gitignore! Публикация остановлена ради безопасности вашей базы данных.
 pause
 exit /b 1
 
-:no_sources
-echo [ОШИБКА] В папке не найдены main.py или database.py!
-echo.
-pause
-exit /b 1
-
-:cancelled
-echo Публикация отменена пользователем.
-echo.
-pause
-exit /b 0
-
-:err_push
-echo.
-echo [ОШИБКА] Не удалось отправить изменения на GitHub.
-echo Проверьте интернет, авторизацию в окне Git Credential Manager и адрес origin.
-echo.
+:err_fetch
+echo [ОШИБКА] Не удалось связаться с GitHub (git fetch). Проверьте интернет и авторизацию Git.
 pause
 exit /b 1
 
 :err_git
-echo.
-echo [ОШИБКА] Сбой при выполнении команды Git.
-echo.
+echo [ОШИБКА] Ошибка выполнения команды Git.
+pause
+exit /b 1
+
+:err_commit
+if exist "%COMMIT_MSG_FILE%" del /f /q "%COMMIT_MSG_FILE%" >nul 2>&1
+echo [ОШИБКА] Не удалось создать коммит. Проверьте user.name и user.email в настройках Git.
+pause
+exit /b 1
+
+:err_push
+echo [ОШИБКА] Не удалось отправить ветку main на GitHub (git push).
+echo Если на GitHub есть коммиты, которых нет локально, выполните: git pull --rebase origin main
+pause
+exit /b 1
+
+:err_tag
+if exist "%TAG_MSG_FILE%" del /f /q "%TAG_MSG_FILE%" >nul 2>&1
+echo [ОШИБКА] Не удалось создать или обновить тег %TAG_NAME%.
+pause
+exit /b 1
+
+:err_tag_push
+echo [ОШИБКА] Не удалось отправить тег %TAG_NAME% на GitHub.
 pause
 exit /b 1

@@ -6,16 +6,21 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import csv
+import hashlib
 import html
 import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -474,10 +479,192 @@ def save_sync_target_dir(folder_path: str) -> None:
     data["sync_target_dir"] = os.path.abspath(cleaned) if cleaned else ""
     _save_local_config(data)
 
+class SyncCancelledError(RuntimeError):
+    """Исключение для корректной остановки переноса по запросу пользователя."""
+
+
+_ACTIVE_CONNS_LOCK = threading.Lock()
+_ACTIVE_CONNS_BY_EVENT: dict[int, set[Any]] = {}
+
+
+def _register_active_conn(cancel_event: Optional[threading.Event], conn: Any) -> None:
+    if cancel_event is None or conn is None:
+        return
+    key = id(cancel_event)
+    with _ACTIVE_CONNS_LOCK:
+        _ACTIVE_CONNS_BY_EVENT.setdefault(key, set()).add(conn)
+    if cancel_event.is_set():
+        _force_close_conn(conn)
+
+
+def _unregister_active_conn(cancel_event: Optional[threading.Event], conn: Any) -> None:
+    if cancel_event is None or conn is None:
+        return
+    key = id(cancel_event)
+    with _ACTIVE_CONNS_LOCK:
+        bucket = _ACTIVE_CONNS_BY_EVENT.get(key)
+        if bucket is not None:
+            bucket.discard(conn)
+            if not bucket:
+                _ACTIVE_CONNS_BY_EVENT.pop(key, None)
+
+
+def _force_close_conn(conn: Any) -> None:
+    """Принудительно закрывает активное TCP/TLS соединение, мгновенно прерывая send/getresponse."""
+    try:
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+    except Exception:
+        pass
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def abort_sync_cancel(cancel_event: Optional[threading.Event]) -> None:
+    """Устанавливает флаг отмены и мгновенно обрывает все активные сетевые соединения этой операции."""
+    if cancel_event is None:
+        return
+    cancel_event.set()
+    key = id(cancel_event)
+    with _ACTIVE_CONNS_LOCK:
+        conns = list(_ACTIVE_CONNS_BY_EVENT.get(key, ()))
+    for conn in conns:
+        _force_close_conn(conn)
+
+
+# Форматы файлов, которые уже сжаты — в ZIP-бэкапах кладём их без повторного сжатия
+# (стандартный ZIP_STORED): 100% совместимость с любым архиватором и в 3–5 раз быстрее.
+_PRECOMPRESSED_ZIP_EXTS: frozenset[str] = frozenset(
+    {
+        ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic",
+        ".zip", ".rar", ".7z", ".gz", ".bz2", ".xz",
+        ".mp4", ".mov", ".avi", ".mkv", ".mp3", ".ogg", ".flac", ".m4a",
+    }
+)
+
+
+def _zip_compress_type_for_file(file_path: str) -> int:
+    """Выбирает ZIP_STORED для уже сжатых файлов и ZIP_DEFLATED для БД/текстов."""
+    ext = os.path.splitext(file_path)[1].lower()
+    return zipfile.ZIP_STORED if ext in _PRECOMPRESSED_ZIP_EXTS else zipfile.ZIP_DEFLATED
+
+
+def _check_sync_cancel(cancel_event: Optional[threading.Event]) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise SyncCancelledError("Операция переноса отменена пользователем.")
+
+
+def _sha256_file(
+    file_path: str,
+    cancel_event: Optional[threading.Event] = None,
+    chunk_size: int = 512 * 1024,
+) -> str:
+    """Вычисляет SHA-256 файла поточным чтением."""
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            _check_sync_cancel(cancel_event)
+            buf = f.read(chunk_size)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def _build_attachments_manifest(
+    attachments_dir: str,
+    base_dir: str,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, dict[str, Any]]:
+    """
+    Строит карту всех файлов папки attachments/:
+      rel_path_posix -> {"size": int, "sha256": str, "abs_path": str}
+    """
+    manifest: dict[str, dict[str, Any]] = {}
+    if not os.path.isdir(attachments_dir):
+        return manifest
+    for root, _dirs, files in os.walk(attachments_dir):
+        for fname in sorted(files):
+            _check_sync_cancel(cancel_event)
+            full_p = os.path.join(root, fname)
+            if not os.path.isfile(full_p):
+                continue
+            rel_posix = os.path.relpath(full_p, base_dir).replace("\\", "/")
+            try:
+                sz = int(os.path.getsize(full_p))
+                digest = _sha256_file(full_p, cancel_event=cancel_event)
+            except OSError:
+                continue
+            manifest[rel_posix] = {
+                "size": sz,
+                "sha256": digest,
+                "abs_path": full_p,
+            }
+    return manifest
+
+
 YANDEX_DISK_API_BASE: str = "https://cloud-api.yandex.net/v1/disk"
 YANDEX_DISK_DEFAULT_FOLDER: str = "disk:/LegalPlanner"
 YANDEX_DISK_CLOUD_ZIP: str = "legal_planner_cloud.zip"
+YANDEX_DISK_DB_ZIP: str = "legal_planner_db.zip"
 YANDEX_DISK_META_JSON: str = "legal_planner_cloud_meta.json"
+YANDEX_DISK_PARTIAL_JSON: str = "legal_planner_cloud_partial.json"
+YANDEX_DISK_CHUNKS_DIR: str = "_chunks"
+YANDEX_DISK_CHUNK_SIZE_BYTES: int = 8 * 1024 * 1024  # 8 МБ на часть (быстрое подтверждение без зависаний)
+YANDEX_DISK_MAX_WORKERS: int = 3
+
+
+def _compute_file_chunks(
+    file_path: str,
+    file_sha256: str,
+    chunk_size: int = YANDEX_DISK_CHUNK_SIZE_BYTES,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[dict[str, Any]]:
+    """Разбивает крупный файл (> 8 МБ) на список метаданных частей с offset, size и sha256."""
+    chunks: list[dict[str, Any]] = []
+    chunk_folder = f"{YANDEX_DISK_CHUNKS_DIR}/{file_sha256[:16]}"
+    offset = 0
+    idx = 0
+    with open(file_path, "rb") as f:
+        while True:
+            _check_sync_cancel(cancel_event)
+            h = hashlib.sha256()
+            remaining = chunk_size
+            read_total = 0
+            while remaining > 0:
+                _check_sync_cancel(cancel_event)
+                buf = f.read(min(512 * 1024, remaining))
+                if not buf:
+                    break
+                h.update(buf)
+                n = len(buf)
+                read_total += n
+                remaining -= n
+            if read_total == 0:
+                break
+            chunks.append(
+                {
+                    "index": idx,
+                    "offset": offset,
+                    "size": read_total,
+                    "sha256": h.hexdigest(),
+                    "path": f"{chunk_folder}/part_{idx:04d}.bin",
+                }
+            )
+            offset += read_total
+            idx += 1
+    return chunks
 
 
 def normalize_yandex_disk_folder(remote_folder: str) -> str:
@@ -561,31 +748,25 @@ def list_cloud_folders() -> list[dict[str, Any]]:
     home = os.path.expanduser("~")
     candidates: list[tuple[str, str]] = []
 
-    # 1. Яндекс.Диск (реестр + стандартные папки + смонтированный виртуальный диск)
     for reg_path in _detect_yandex_disk_registry_paths():
         candidates.append(("Яндекс.Диск", reg_path))
     for sub in ("YandexDisk", "Яндекс.Диск", "Yandex.Disk", "YandexDisk2"):
         candidates.append(("Яндекс.Диск", os.path.join(home, sub)))
 
-    # 2. Облако Mail.ru
     for sub in ("Cloud Mail.ru", "Облако Mail.ru", "Mail.ru Cloud"):
         candidates.append(("Облако Mail.ru", os.path.join(home, sub)))
 
-    # 3. OneDrive
     for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         env_val = (os.environ.get(env_key) or "").strip()
         if env_val:
             candidates.append(("OneDrive", env_val))
     candidates.append(("OneDrive", os.path.join(home, "OneDrive")))
 
-    # 4. Google Диск
     for sub in ("Google Drive", "Google Диск", "Мой диск"):
         candidates.append(("Google Диск", os.path.join(home, sub)))
 
-    # 5. Dropbox
     candidates.append(("Dropbox", os.path.join(home, "Dropbox")))
 
-    # Также проверяем смонтированные диски Windows с облачными метками тома (Яндекс.Диск / Google)
     for drv in list_available_drives():
         lbl_low = (drv.get("label") or "").lower()
         if "yandex" in lbl_low or "яндекс" in lbl_low:
@@ -642,7 +823,7 @@ def _yandex_api_request(
     token: str,
     headers: Optional[dict[str, str]] = None,
     data: Optional[bytes] = None,
-    timeout: int = 25,
+    timeout: int = 30,
 ) -> tuple[int, bytes]:
     """Выполняет авторизованный запрос к REST API Яндекс.Диска с понятной обработкой ошибок."""
     clean_token = (token or "").strip()
@@ -712,54 +893,124 @@ def _parse_iso_datetime_to_local_ts(iso_str: Optional[str]) -> tuple[float, str]
         return 0.0, raw
 
 
+def _is_retryable_yandex_error(exc: Exception) -> bool:
+    """Определяет временные сетевые/серверные ошибки Яндекс.Диска, подлежащие автоповтору."""
+    if isinstance(exc, (SyncCancelledError, ValueError, FileNotFoundError)):
+        return False
+    if isinstance(exc, (TimeoutError, socket.timeout, http.client.HTTPException, OSError, urllib.error.URLError)):
+        return True
+    msg = str(exc)
+    for transient_code in ("HTTP 408", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "timed out", "Сетевая ошибка", "подключиться"):
+        if transient_code in msg:
+            return True
+    return False
+
+
 def _yandex_upload_file_stream(
     upload_href: str,
     local_file_path: str,
     on_chunk: Optional[Callable[[int, int], None]] = None,
+    on_waiting_response: Optional[Callable[[], None]] = None,
     chunk_size: int = 128 * 1024,
+    cancel_event: Optional[threading.Event] = None,
+    offset: int = 0,
+    length: Optional[int] = None,
 ) -> None:
-    """Потоково загружает файл по pre-signed URL Яндекс.Диска с побайтовым прогрессом."""
-    file_size = os.path.getsize(local_file_path)
+    """
+    Потоково загружает файл (или его часть offset..offset+length) по pre-signed URL Яндекс.Диска:
+      - Отправляет Connection: close (исключает зависание на keep-alive в resp.read);
+      - Ограничивает SO_SNDBUF (128 КБ), чтобы прогресс отражал реальную отправку в сеть;
+      - Поддерживает мгновенный разрыв сокета при отмене и таймаут ожидания ответа сервера.
+    """
+    total_file_size = os.path.getsize(local_file_path)
+    file_size = total_file_size - offset if length is None else min(int(length), max(0, total_file_size - offset))
     parsed = urllib.parse.urlsplit(upload_href)
     if parsed.scheme.lower() == "https":
         conn: http.client.HTTPConnection = http.client.HTTPSConnection(
             parsed.hostname or "",
             parsed.port or 443,
-            timeout=90,
+            timeout=45,
         )
     else:
         conn = http.client.HTTPConnection(
             parsed.hostname or "",
             parsed.port or 80,
-            timeout=90,
+            timeout=45,
         )
 
     target_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
     sent = 0
+    _register_active_conn(cancel_event, conn)
     try:
+        _check_sync_cancel(cancel_event)
+        conn.connect()
+        if conn.sock is not None:
+            try:
+                conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
+            except OSError:
+                pass
+            try:
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
         conn.putrequest("PUT", target_path)
         conn.putheader("Content-Length", str(file_size))
         conn.putheader("Content-Type", "application/octet-stream")
+        conn.putheader("Connection", "close")
         conn.endheaders()
 
         with open(local_file_path, "rb") as f:
-            while True:
-                buf = f.read(chunk_size)
+            if offset > 0:
+                f.seek(offset)
+            remaining = file_size
+            while remaining > 0:
+                _check_sync_cancel(cancel_event)
+                buf = f.read(min(chunk_size, remaining))
                 if not buf:
                     break
                 conn.send(buf)
-                sent += len(buf)
+                n = len(buf)
+                sent += n
+                remaining -= n
                 if on_chunk is not None:
                     on_chunk(sent, max(1, file_size))
 
+        _check_sync_cancel(cancel_event)
+        if on_waiting_response is not None:
+            on_waiting_response()
+
+        # Таймаут ожидания ответа сервера (для частей <= 8 МБ хватает 40 сек)
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(40)
+            except OSError:
+                pass
+
         resp = conn.getresponse()
-        resp_body = resp.read()
+        resp_body = b""
         if resp.status not in (200, 201, 202, 204):
+            try:
+                resp_body = resp.read(2048)
+            except Exception:
+                resp_body = b""
             raise RuntimeError(
                 f"Ошибка загрузки файла на Яндекс.Диск (HTTP {resp.status}): "
                 f"{resp_body.decode('utf-8', errors='replace')[:200]}"
             )
+        # Для 201/202/204 читаем только если есть явный небольшой Content-Length
+        cl_hdr = resp.getheader("Content-Length")
+        if cl_hdr and cl_hdr.isdigit() and 0 < int(cl_hdr) <= 4096:
+            try:
+                resp.read(int(cl_hdr))
+            except Exception:
+                pass
+    except Exception:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Операция переноса отменена пользователем.")
+        raise
     finally:
+        _unregister_active_conn(cancel_event, conn)
         conn.close()
 
 
@@ -767,29 +1018,49 @@ def _yandex_download_file_stream(
     download_href: str,
     dest_file_path: str,
     on_chunk: Optional[Callable[[int, int], None]] = None,
-    chunk_size: int = 128 * 1024,
+    chunk_size: int = 256 * 1024,
+    cancel_event: Optional[threading.Event] = None,
 ) -> int:
-    """Потоково скачивает файл по временной ссылке Яндекс.Диска с побайтовым прогрессом."""
-    req = urllib.request.Request(download_href, method="GET")
+    """Потоково скачивает файл по временной ссылке Яндекс.Диска с прогрессом и отменой."""
+    _check_sync_cancel(cancel_event)
+    req = urllib.request.Request(
+        download_href,
+        headers={"Connection": "close"},
+        method="GET",
+    )
     downloaded = 0
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        total_raw = resp.headers.get("Content-Length")
-        total = int(total_raw) if (total_raw and total_raw.isdigit()) else 0
-        os.makedirs(os.path.dirname(os.path.abspath(dest_file_path)), exist_ok=True)
-        with open(dest_file_path, "wb") as dst_f:
-            while True:
-                buf = resp.read(chunk_size)
-                if not buf:
-                    break
-                dst_f.write(buf)
-                downloaded += len(buf)
-                if on_chunk is not None:
-                    on_chunk(downloaded, total)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            _register_active_conn(cancel_event, resp)
+            try:
+                total_raw = resp.headers.get("Content-Length")
+                total = int(total_raw) if (total_raw and total_raw.isdigit()) else 0
+                os.makedirs(os.path.dirname(os.path.abspath(dest_file_path)), exist_ok=True)
+                with open(dest_file_path, "wb") as dst_f:
+                    while True:
+                        _check_sync_cancel(cancel_event)
+                        buf = resp.read(chunk_size)
+                        if not buf:
+                            break
+                        dst_f.write(buf)
+                        downloaded += len(buf)
+                        if on_chunk is not None:
+                            on_chunk(downloaded, total)
+            finally:
+                _unregister_active_conn(cancel_event, resp)
+    except Exception:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Операция переноса отменена пользователем.")
+        raise
     return downloaded
 
 
-def _yandex_ensure_remote_folder(token: str, remote_folder: str) -> str:
-    """Создает цепочку папок на Яндекс.Диске, если они еще не существуют."""
+def _yandex_ensure_remote_folder(
+    token: str,
+    remote_folder: str,
+    created_cache: Optional[set[str]] = None,
+) -> str:
+    """Создает цепочку папок на Яндекс.Диске, кэшируя уже созданные пути."""
     norm = normalize_yandex_disk_folder(remote_folder)
     prefix = "app:/" if norm.startswith("app:/") else "disk:/"
     rel = norm[len(prefix):].strip("/")
@@ -799,13 +1070,172 @@ def _yandex_ensure_remote_folder(token: str, remote_folder: str) -> str:
     current = prefix.rstrip("/")
     for part in rel.split("/"):
         current = f"{current}/{part}"
+        if created_cache is not None and current in created_cache:
+            continue
         q = urllib.parse.urlencode({"path": current})
         status, _body = _yandex_api_request(
             "PUT", f"{YANDEX_DISK_API_BASE}/resources?{q}", token
         )
         if status not in (201, 200, 409):
             raise RuntimeError(f"Не удалось создать папку на Яндекс.Диске: {current} (HTTP {status}).")
+        if created_cache is not None:
+            created_cache.add(current)
     return norm
+
+
+def _yandex_upload_local_file(
+    token: str,
+    remote_path: str,
+    local_file_path: str,
+    on_chunk: Optional[Callable[[int, int], None]] = None,
+    on_waiting_response: Optional[Callable[[], None]] = None,
+    on_retry: Optional[Callable[[int, int, Exception], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+    max_attempts: int = 3,
+    offset: int = 0,
+    length: Optional[int] = None,
+) -> None:
+    """
+    Запрашивает pre-signed upload URL и загружает локальный файл на Яндекс.Диск
+    с автоматическими повторами при обрыве, таймауте или временной ошибке сервера.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        _check_sync_cancel(cancel_event)
+        try:
+            q_up = urllib.parse.urlencode({"path": remote_path, "overwrite": "true"})
+            status, body = _yandex_api_request(
+                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_up}", token
+            )
+            if status != 200:
+                raise RuntimeError(
+                    f"Яндекс.Диск не выдал ссылку для загрузки «{os.path.basename(remote_path)}» (HTTP {status})."
+                )
+            upload_href = str(json.loads(body.decode("utf-8")).get("href") or "")
+            if not upload_href:
+                raise RuntimeError("Яндекс.Диск вернул пустой URL для загрузки.")
+            _yandex_upload_file_stream(
+                upload_href,
+                local_file_path,
+                on_chunk=on_chunk,
+                on_waiting_response=on_waiting_response,
+                cancel_event=cancel_event,
+                offset=offset,
+                length=length,
+            )
+            return
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+            last_exc = exc
+            if attempt >= max_attempts or not _is_retryable_yandex_error(exc):
+                raise
+            if on_retry is not None:
+                on_retry(attempt + 1, max_attempts, exc)
+            delay = 1.5 * attempt
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+            else:
+                time.sleep(delay)
+
+    if last_exc is not None:
+        raise last_exc
+
+
+def _yandex_download_remote_file(
+    token: str,
+    remote_path: str,
+    dest_file_path: str,
+    on_chunk: Optional[Callable[[int, int], None]] = None,
+    on_retry: Optional[Callable[[int, int, Exception], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+    max_attempts: int = 3,
+) -> int:
+    """Запрашивает ссылку скачивания и сохраняет файл с Яндекс.Диска с автоповторами."""
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        _check_sync_cancel(cancel_event)
+        try:
+            q_dl = urllib.parse.urlencode({"path": remote_path})
+            status, body = _yandex_api_request(
+                "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_dl}", token
+            )
+            if status == 404:
+                raise FileNotFoundError(f"Файл не найден на Яндекс.Диске: {remote_path}")
+            if status != 200:
+                raise RuntimeError(
+                    f"Яндекс.Диск не выдал ссылку для скачивания «{os.path.basename(remote_path)}» (HTTP {status})."
+                )
+            download_href = str(json.loads(body.decode("utf-8")).get("href") or "")
+            if not download_href:
+                raise RuntimeError("Яндекс.Диск вернул пустой URL для скачивания.")
+            return _yandex_download_file_stream(
+                download_href,
+                dest_file_path,
+                on_chunk=on_chunk,
+                cancel_event=cancel_event,
+            )
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+            last_exc = exc
+            if attempt >= max_attempts or not _is_retryable_yandex_error(exc):
+                raise
+            if on_retry is not None:
+                on_retry(attempt + 1, max_attempts, exc)
+            delay = 1.5 * attempt
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+            else:
+                time.sleep(delay)
+
+    if last_exc is not None:
+        raise last_exc
+    return 0
+
+
+def _yandex_read_json(token: str, remote_path: str) -> Optional[dict[str, Any]]:
+    """Читает JSON-файл с Яндекс.Диска; возвращает None, если файл не существует."""
+    q = urllib.parse.urlencode({"path": remote_path})
+    status, body = _yandex_api_request(
+        "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q}", token
+    )
+    if status != 200:
+        return None
+    href = str(json.loads(body.decode("utf-8")).get("href") or "")
+    if not href:
+        return None
+    try:
+        with urllib.request.urlopen(href, timeout=20) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _yandex_write_json(
+    token: str,
+    remote_path: str,
+    payload: dict[str, Any],
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
+    """Записывает компактный JSON-файл на Яндекс.Диск."""
+    with tempfile.TemporaryDirectory() as tmp_d:
+        tmp_f = os.path.join(tmp_d, "meta.json")
+        with open(tmp_f, "w", encoding="utf-8") as mf:
+            json.dump(payload, mf, ensure_ascii=False, indent=2)
+        _yandex_upload_local_file(token, remote_path, tmp_f, cancel_event=cancel_event)
+
+
+def _yandex_delete_resource(token: str, remote_path: str) -> None:
+    """Удаляет устаревший файл на Яндекс.Диске (best-effort, ошибки не критичны)."""
+    try:
+        q = urllib.parse.urlencode({"path": remote_path, "permanently": "true"})
+        _yandex_api_request("DELETE", f"{YANDEX_DISK_API_BASE}/resources?{q}", token, timeout=15)
+    except Exception:
+        pass
 
 
 def yandex_disk_get_info(token: str) -> dict[str, Any]:
@@ -832,15 +1262,18 @@ def yandex_disk_get_info(token: str) -> dict[str, Any]:
 def yandex_disk_inspect_folder(token: str, remote_folder: str) -> dict[str, Any]:
     """
     Проверяет подключение к Яндекс.Диску и состояние облачной копии LegalPlanner
-    в указанной папке (наличие архива, размер, дата обновления, число задач/этапов/файлов).
+    в указанной папке (поддерживает и быструю инкрементальную копию incremental_v2,
+    и классический монолитный legal_planner_cloud.zip).
     """
     norm_folder = normalize_yandex_disk_folder(remote_folder)
+    base_prefix = norm_folder.rstrip("/")
     result: dict[str, Any] = {
         "connected": False,
         "user_name": "",
         "free_space_label": "—",
         "remote_folder": norm_folder,
-        "remote_zip_path": f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}",
+        "remote_zip_path": f"{base_prefix}/{YANDEX_DISK_CLOUD_ZIP}",
+        "sync_format": "",
         "has_backup": False,
         "zip_size_bytes": 0,
         "zip_size_label": "—",
@@ -859,7 +1292,40 @@ def yandex_disk_inspect_folder(token: str, remote_folder: str) -> dict[str, Any]
         result["user_name"] = disk_info["user_name"]
         result["free_space_label"] = disk_info["free_space_label"]
 
-        zip_path = result["remote_zip_path"]
+        meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_META_JSON}")
+        if meta and meta.get("format") == "incremental_v2":
+            db_zip_path = f"{base_prefix}/{YANDEX_DISK_DB_ZIP}"
+            q_db = urllib.parse.urlencode({"path": db_zip_path})
+            st_db, body_db = _yandex_api_request(
+                "GET", f"{YANDEX_DISK_API_BASE}/resources?{q_db}", token
+            )
+            if st_db == 200:
+                res_db = json.loads(body_db.decode("utf-8"))
+                mod_ts, mod_str = _parse_iso_datetime_to_local_ts(res_db.get("modified"))
+                total_sz = int(meta.get("total_size_bytes") or res_db.get("size") or 0)
+                result["has_backup"] = True
+                result["sync_format"] = "incremental_v2"
+                result["remote_zip_path"] = db_zip_path
+                result["zip_size_bytes"] = total_sz
+                result["zip_size_label"] = format_file_size(total_sz)
+                result["tasks_count"] = meta.get("tasks_count")
+                result["subtasks_count"] = meta.get("subtasks_count")
+                result["attachments_count"] = meta.get("attachments_count")
+                result["app_version"] = str(meta.get("app_version") or "")
+                meta_ts = float(meta.get("updated_at_ts") or 0.0)
+                if meta_ts >= mod_ts and meta_ts > 0:
+                    result["last_updated_ts"] = meta_ts
+                    result["last_updated_str"] = str(
+                        meta.get("updated_at_str")
+                        or datetime.fromtimestamp(meta_ts).strftime("%d.%m.%Y %H:%M:%S")
+                    )
+                else:
+                    result["last_updated_ts"] = mod_ts
+                    result["last_updated_str"] = mod_str
+                return result
+
+        # Fallback: проверка классического монолитного архива legal_planner_cloud.zip
+        zip_path = f"{base_prefix}/{YANDEX_DISK_CLOUD_ZIP}"
         q = urllib.parse.urlencode({"path": zip_path})
         status, body = _yandex_api_request("GET", f"{YANDEX_DISK_API_BASE}/resources?{q}", token)
         if status == 404:
@@ -873,47 +1339,33 @@ def yandex_disk_inspect_folder(token: str, remote_folder: str) -> dict[str, Any]
         mod_ts, mod_str = _parse_iso_datetime_to_local_ts(res_data.get("modified"))
 
         result["has_backup"] = True
+        result["sync_format"] = "legacy_zip"
         result["zip_size_bytes"] = size_b
         result["zip_size_label"] = format_file_size(size_b)
         result["last_updated_ts"] = mod_ts
         result["last_updated_str"] = mod_str
 
-        # Пробуем прочитать метаданные (число задач/этапов/файлов), если файл метаданных есть
-        meta_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_META_JSON}"
-        q_meta = urllib.parse.urlencode({"path": meta_path})
-        m_status, m_body = _yandex_api_request(
-            "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_meta}", token
-        )
-        if m_status == 200:
-            href = str(json.loads(m_body.decode("utf-8")).get("href") or "")
-            if href:
-                try:
-                    with urllib.request.urlopen(href, timeout=15) as m_resp:
-                        meta = json.loads(m_resp.read().decode("utf-8"))
-                    if isinstance(meta, dict):
-                        if "tasks_count" in meta:
-                            result["tasks_count"] = int(meta["tasks_count"])
-                        if "subtasks_count" in meta:
-                            result["subtasks_count"] = int(meta["subtasks_count"])
-                        if "attachments_count" in meta:
-                            result["attachments_count"] = int(meta["attachments_count"])
-                        if meta.get("app_version"):
-                            result["app_version"] = str(meta["app_version"])
-                        if meta.get("updated_at_ts"):
-                            meta_ts = float(meta["updated_at_ts"])
-                            if meta_ts > result["last_updated_ts"]:
-                                result["last_updated_ts"] = meta_ts
-                                result["last_updated_str"] = str(
-                                    meta.get("updated_at_str")
-                                    or datetime.fromtimestamp(meta_ts).strftime("%d.%m.%Y %H:%M:%S")
-                                )
-                except Exception:
-                    pass
+        if meta:
+            if "tasks_count" in meta:
+                result["tasks_count"] = int(meta["tasks_count"])
+            if "subtasks_count" in meta:
+                result["subtasks_count"] = int(meta["subtasks_count"])
+            if "attachments_count" in meta:
+                result["attachments_count"] = int(meta["attachments_count"])
+            if meta.get("app_version"):
+                result["app_version"] = str(meta["app_version"])
+            if meta.get("updated_at_ts"):
+                meta_ts = float(meta["updated_at_ts"])
+                if meta_ts > result["last_updated_ts"]:
+                    result["last_updated_ts"] = meta_ts
+                    result["last_updated_str"] = str(
+                        meta.get("updated_at_str")
+                        or datetime.fromtimestamp(meta_ts).strftime("%d.%m.%Y %H:%M:%S")
+                    )
     except Exception as exc:
         result["error"] = str(exc)
 
     return result
-
 
 
 def _is_nested_or_same_path(path_a: str, path_b: str) -> bool:
@@ -3471,14 +3923,18 @@ class DatabaseManager:
                 src_conn.close()
 
             with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.write(snapshot_db_path, arcname=self.db_filename)
+                zf.write(snapshot_db_path, arcname=self.db_filename, compress_type=zipfile.ZIP_DEFLATED)
 
                 if os.path.isdir(self.attachments_dir):
                     for root, _dirs, files in os.walk(self.attachments_dir):
                         for filename in files:
                             full_file_path = os.path.join(root, filename)
                             arc_path = os.path.relpath(full_file_path, self.base_dir).replace("\\", "/")
-                            zf.write(full_file_path, arcname=arc_path)
+                            zf.write(
+                                full_file_path,
+                                arcname=arc_path,
+                                compress_type=_zip_compress_type_for_file(full_file_path),
+                            )
 
         # Автоматическая очистка старых архивов в backups/, если включена пользователем
         if _same_path(os.path.dirname(zip_path), self.backups_dir):
@@ -3999,13 +4455,16 @@ class DatabaseManager:
         src_path: str,
         dst_path: str,
         on_chunk: Optional[Callable[[int], None]] = None,
-        chunk_size: int = 256 * 1024,
+        chunk_size: int = 512 * 1024,
+        cancel_event: Optional[threading.Event] = None,
     ) -> int:
-        """Копирует файл блоками с сохранением метаданных и уведомлением о прогрессе (в байтах)."""
+        """Копирует файл блоками с сохранением метаданных, прогрессом и поддержкой отмены."""
+        _check_sync_cancel(cancel_event)
         os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
         total_written = 0
         with open(src_path, "rb") as src_f, open(dst_path, "wb") as dst_f:
             while True:
+                _check_sync_cancel(cancel_event)
                 buf = src_f.read(chunk_size)
                 if not buf:
                     break
@@ -4079,14 +4538,14 @@ class DatabaseManager:
                 shutil.copy2(existing_db, snap_db)
 
             with zipfile.ZipFile(safety_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.write(snap_db, arcname=snap_name)
+                zf.write(snap_db, arcname=snap_name, compress_type=zipfile.ZIP_DEFLATED)
                 if progress_callback:
                     ratio = progress_start + (progress_end - progress_start) * (1 / total_steps)
                     progress_callback(ratio, "Страховочный бэкап: архивирование вложений...")
 
                 for idx, (full, _rel, _sz) in enumerate(att_files, start=2):
                     arc = os.path.relpath(full, folder_path).replace("\\", "/")
-                    zf.write(full, arcname=arc)
+                    zf.write(full, arcname=arc, compress_type=_zip_compress_type_for_file(full))
                     if progress_callback:
                         ratio = progress_start + (progress_end - progress_start) * (idx / total_steps)
                         progress_callback(
@@ -4107,6 +4566,7 @@ class DatabaseManager:
         dst_dir: str,
         rollback_parent: str,
         on_chunk: Optional[Callable[[int, str, int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> int:
         """
         Безопасно синхронизирует (зеркалирует) папку вложений src_dir -> dst_dir
@@ -4151,7 +4611,17 @@ class DatabaseManager:
                             if on_chunk is not None
                             else None
                         ),
+                        cancel_event=cancel_event,
                     )
+        except SyncCancelledError:
+            if os.path.isdir(dst_dir):
+                shutil.rmtree(dst_dir, ignore_errors=True)
+            if moved_old and os.path.isdir(rollback_dir):
+                try:
+                    os.rename(rollback_dir, dst_dir)
+                except OSError:
+                    pass
+            raise
         except OSError as exc:
             if os.path.isdir(dst_dir):
                 shutil.rmtree(dst_dir, ignore_errors=True)
@@ -4178,6 +4648,7 @@ class DatabaseManager:
         include_backups: bool = False,
         create_safety_backup: bool = True,
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """
         Полностью переносит программу (LegalPlanner.exe + руководство) и актуальные данные
@@ -4280,6 +4751,7 @@ class DatabaseManager:
                     src_f,
                     dst_f,
                     on_chunk=lambda n, fn=fname: _advance(n, f"Копирование программы: {fn}"),
+                    cancel_event=cancel_event,
                 )
                 copied_program_files.append(fname)
             except OSError as exc:
@@ -4324,6 +4796,7 @@ class DatabaseManager:
             _advance(db_size - db_reported, "База данных скопирована.")
 
         # 4. Синхронизация папки attachments/
+        _check_sync_cancel(cancel_event)
         target_att_dir = os.path.join(target_abs, self.ATTACHMENTS_DIRNAME)
         attachments_count = self._mirror_directory_safely(
             self.attachments_dir,
@@ -4332,10 +4805,12 @@ class DatabaseManager:
             on_chunk=lambda n, fn, idx, tot: _advance(
                 n, f"Копирование вложений ({idx}/{tot}): {fn}"
             ),
+            cancel_event=cancel_event,
         )
 
         # 5. Копирование архивов backups/ (если отмечено)
         for idx, (src_zip, dst_zip) in enumerate(backup_files_plan, start=1):
+            _check_sync_cancel(cancel_event)
             zname = os.path.basename(src_zip)
             _advance(0, f"Копирование архива backups ({idx}/{len(backup_files_plan)}): {zname}")
             self._copy_file_with_progress(
@@ -4344,6 +4819,7 @@ class DatabaseManager:
                 on_chunk=lambda n, zn=zname, i=idx, tot=len(backup_files_plan): _advance(
                     n, f"Копирование архива backups ({i}/{tot}): {zn}"
                 ),
+                cancel_event=cancel_event,
             )
 
         # 6. Финализация портативного конфига на внешнем носителе
@@ -4376,6 +4852,7 @@ class DatabaseManager:
         source_dir: str,
         create_safety_backup: bool = True,
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """
         Переносит актуальные данные (БД и папку attachments/) из указанной папки
@@ -4446,12 +4923,14 @@ class DatabaseManager:
                 ratio = 0.30 + 0.55 * (copied_att_bytes / total_att_bytes)
                 _emit(ratio, f"Перенос вложений ({idx}/{tot}): {fn}")
 
+            _check_sync_cancel(cancel_event)
             _emit(0.30, "Перенос файлов вложений (attachments)...")
             attachments_count = self._mirror_directory_safely(
                 source_att_dir,
                 self.attachments_dir,
                 self.base_dir,
                 on_chunk=_on_att_chunk,
+                cancel_event=cancel_event,
             )
 
             # 4. Заменяем текущую БД через SQLite Backup API (0.85 -> 0.98)
@@ -4494,7 +4973,7 @@ class DatabaseManager:
         }
 
     # -------------------------------------------------------------------------
-    # Прямой перенос данных в облако (Яндекс.Диск REST API)
+    # Прямой перенос данных в облако (Яндекс.Диск REST API — инкрементальный + чанки 8 МБ)
     # -------------------------------------------------------------------------
 
     def export_to_yandex_disk(
@@ -4502,29 +4981,196 @@ class DatabaseManager:
         token: str,
         remote_folder: str = YANDEX_DISK_DEFAULT_FOLDER,
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """
-        Упаковывает актуальную базу данных (через SQLite Online Backup API) и папку attachments/
-        в стандартный совместимый .zip архив и загружает его на Яндекс.Диск с побайтовым прогрессом.
+        Быстрый инкрементальный перенос данных на Яндекс.Диск:
+          1. Сравнивает локальные вложения (SHA-256 + размер) с облачным манифестом;
+          2. Мелкие файлы (<= 8 МБ) загружаются напрямую в attachments/;
+          3. Крупные файлы (> 8 МБ, например архивы .7z/.zip/.pdf) автоматически режутся на части по 8 МБ
+             и отправляются параллельно в 3 потока в _chunks/<hash>/ — это исключает зависание
+             Яндекс.Диска на подтверждении одного большого PUT и позволяет докачивать по частям;
+          4. Загружается компактный архив БД (legal_planner_db.zip) и публикуется итоговый манифест.
         """
         def _emit(ratio: float, msg: str) -> None:
             if progress_callback is not None:
                 progress_callback(max(0.0, min(1.0, ratio)), msg)
 
+        t_start = time.monotonic()
         norm_folder = normalize_yandex_disk_folder(remote_folder)
-        _emit(0.02, "Фиксация базы данных и подготовка облачного архива...")
+        base_prefix = norm_folder.rstrip("/")
+
+        _check_sync_cancel(cancel_event)
+        _emit(0.02, "Фиксация базы данных и проверка локальных файлов...")
         self.checkpoint()
 
         local_info = inspect_planner_folder(self.base_dir)
         tasks_count = int(local_info["tasks_count"])
         subtasks_count = int(local_info["subtasks_count"])
-        attachments_count = int(local_info["attachments_count"])
 
+        local_manifest = _build_attachments_manifest(
+            self.attachments_dir, self.base_dir, cancel_event=cancel_event
+        )
+        attachments_count = len(local_manifest)
+
+        _emit(0.06, f"Сверка с Яндекс.Диском ({norm_folder})...")
+        folder_cache: set[str] = set()
+        _yandex_ensure_remote_folder(token, norm_folder, created_cache=folder_cache)
+
+        remote_meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_META_JSON}") or {}
+        partial_meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_PARTIAL_JSON}") or {}
+
+        remote_att_map: dict[str, dict[str, Any]] = {}
+        if remote_meta.get("format") == "incremental_v2" and isinstance(
+            remote_meta.get("attachments"), dict
+        ):
+            remote_att_map.update(remote_meta["attachments"])
+        if isinstance(partial_meta.get("attachments"), dict):
+            remote_att_map.update(partial_meta["attachments"])
+
+        # Карта уже загруженных 8-МБ частей (из основного манифеста и из чекпоинта докачки)
+        remote_chunks_map: dict[str, dict[str, Any]] = {}
+        for rec in remote_att_map.values():
+            if isinstance(rec, dict) and rec.get("chunked") and isinstance(rec.get("chunks"), list):
+                for ch in rec["chunks"]:
+                    if isinstance(ch, dict) and ch.get("path"):
+                        remote_chunks_map[str(ch["path"])] = {
+                            "size": int(ch.get("size", -1)),
+                            "sha256": str(ch.get("sha256", "")),
+                        }
+        if isinstance(partial_meta.get("chunks"), dict):
+            for cpath, cinfo in partial_meta["chunks"].items():
+                if isinstance(cinfo, dict):
+                    remote_chunks_map[str(cpath)] = {
+                        "size": int(cinfo.get("size", -1)),
+                        "sha256": str(cinfo.get("sha256", "")),
+                    }
+
+        # Формируем финальный манифест и плоскую очередь элементарных передач (каждая <= 8 МБ)
+        final_att_meta: dict[str, dict[str, Any]] = {}
+        transfer_units: list[dict[str, Any]] = []
+        skipped_files = 0
+        changed_files_count = 0
+
+        for rel_p, info in sorted(local_manifest.items()):
+            f_size = int(info["size"])
+            f_sha = str(info["sha256"])
+            rem = remote_att_map.get(rel_p)
+            is_same_file = (
+                isinstance(rem, dict)
+                and int(rem.get("size", -1)) == f_size
+                and str(rem.get("sha256", "")) == f_sha
+            )
+
+            if f_size > YANDEX_DISK_CHUNK_SIZE_BYTES:
+                # Крупный файл (> 8 МБ): проверяем/строим список 8-МБ частей
+                if is_same_file and rem.get("chunked") and isinstance(rem.get("chunks"), list):
+                    final_att_meta[rel_p] = {
+                        "size": f_size,
+                        "sha256": f_sha,
+                        "chunked": True,
+                        "chunks": rem["chunks"],
+                    }
+                    skipped_files += 1
+                    continue
+
+                if is_same_file and not rem.get("chunked"):
+                    # Файл уже загружен целиком ранее — не перезаливаем
+                    final_att_meta[rel_p] = {"size": f_size, "sha256": f_sha}
+                    skipped_files += 1
+                    continue
+
+                chunks = _compute_file_chunks(
+                    info["abs_path"],
+                    f_sha,
+                    chunk_size=YANDEX_DISK_CHUNK_SIZE_BYTES,
+                    cancel_event=cancel_event,
+                )
+                clean_chunks = [
+                    {"path": ch["path"], "size": int(ch["size"]), "sha256": str(ch["sha256"])}
+                    for ch in chunks
+                ]
+                final_att_meta[rel_p] = {
+                    "size": f_size,
+                    "sha256": f_sha,
+                    "chunked": True,
+                    "chunks": clean_chunks,
+                }
+                changed_files_count += 1
+                total_ch = len(chunks)
+                fname = os.path.basename(rel_p)
+                for ch in chunks:
+                    cpath = ch["path"]
+                    rem_ch = remote_chunks_map.get(cpath)
+                    if (
+                        isinstance(rem_ch, dict)
+                        and int(rem_ch.get("size", -1)) == int(ch["size"])
+                        and str(rem_ch.get("sha256", "")) == str(ch["sha256"])
+                    ):
+                        continue
+                    transfer_units.append(
+                        {
+                            "kind": "chunk",
+                            "key": cpath,
+                            "rel_p": rel_p,
+                            "remote_rel": cpath,
+                            "abs_path": info["abs_path"],
+                            "offset": int(ch["offset"]),
+                            "size": int(ch["size"]),
+                            "sha256": str(ch["sha256"]),
+                            "display": f"{fname} [часть {ch['index'] + 1}/{total_ch}]",
+                        }
+                    )
+            else:
+                final_att_meta[rel_p] = {"size": f_size, "sha256": f_sha}
+                if is_same_file and not rem.get("chunked"):
+                    skipped_files += 1
+                else:
+                    changed_files_count += 1
+                    transfer_units.append(
+                        {
+                            "kind": "file",
+                            "key": rel_p,
+                            "rel_p": rel_p,
+                            "remote_rel": rel_p,
+                            "abs_path": info["abs_path"],
+                            "offset": 0,
+                            "size": f_size,
+                            "sha256": f_sha,
+                            "display": os.path.basename(rel_p),
+                        }
+                    )
+
+        # Крупные части/файлы ставим первыми для равномерной загрузки всех 3 потоков
+        transfer_units.sort(key=lambda u: (-int(u["size"]), u["remote_rel"]))
+
+        # Собираем устаревшие удалённые ресурсы (обычные файлы и неиспользуемые чанки)
+        active_remote_paths: set[str] = set()
+        for rel_p, meta_rec in final_att_meta.items():
+            if meta_rec.get("chunked"):
+                for ch in meta_rec.get("chunks", []):
+                    active_remote_paths.add(str(ch["path"]))
+            else:
+                active_remote_paths.add(rel_p)
+
+        obsolete_remote_paths: list[str] = []
+        for old_rel, old_rec in remote_att_map.items():
+            if isinstance(old_rec, dict) and old_rec.get("chunked"):
+                for ch in old_rec.get("chunks", []):
+                    cp = str(ch.get("path", ""))
+                    if cp and cp not in active_remote_paths:
+                        obsolete_remote_paths.append(cp)
+            else:
+                if old_rel not in active_remote_paths:
+                    obsolete_remote_paths.append(old_rel)
+
+        # Готовим компактный архив только с БД (обычно 50–500 КБ)
         with tempfile.TemporaryDirectory() as tmp_dir:
-            zip_path = os.path.join(tmp_dir, YANDEX_DISK_CLOUD_ZIP)
+            _check_sync_cancel(cancel_event)
+            _emit(0.10, "Снятие снимка базы данных (SQLite)...")
             snap_db_path = os.path.join(tmp_dir, self.DB_FILENAME)
+            db_zip_path = os.path.join(tmp_dir, YANDEX_DISK_DB_ZIP)
 
-            _emit(0.06, "Снятие консистентного снимка базы данных (SQLite)...")
             src_conn = sqlite3.connect(self.db_path, timeout=15.0)
             dst_conn = sqlite3.connect(snap_db_path)
             try:
@@ -4533,78 +5179,236 @@ class DatabaseManager:
                 dst_conn.close()
                 src_conn.close()
 
-            att_files = self._collect_dir_files(self.attachments_dir)
-            total_zip_items = max(1, len(att_files) + 1)
-            with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.write(snap_db_path, arcname=self.DB_FILENAME)
-                _emit(0.12, "Архивирование базы данных и вложений...")
-                for idx, (full_p, _rel_p, _sz) in enumerate(att_files, start=2):
-                    arc_name = os.path.relpath(full_p, self.base_dir).replace("\\", "/")
-                    zf.write(full_p, arcname=arc_name)
-                    ratio = 0.12 + 0.22 * (idx / total_zip_items)
-                    _emit(ratio, f"Архивирование вложений ({idx - 1}/{len(att_files)}): {os.path.basename(full_p)}")
+            with zipfile.ZipFile(db_zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(snap_db_path, arcname=self.DB_FILENAME, compress_type=zipfile.ZIP_DEFLATED)
 
-            zip_size = os.path.getsize(zip_path)
-            _emit(0.36, f"Подключение к Яндекс.Диску ({norm_folder})...")
-            _yandex_ensure_remote_folder(token, norm_folder)
+            db_zip_size = os.path.getsize(db_zip_path)
+            total_units_bytes = sum(int(u["size"]) for u in transfer_units)
+            total_transfer_bytes = max(1, total_units_bytes + db_zip_size)
+            total_units = len(transfer_units)
 
-            remote_zip_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}"
-            q_up = urllib.parse.urlencode({"path": remote_zip_path, "overwrite": "true"})
-            status, body = _yandex_api_request(
-                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_up}", token
-            )
-            if status != 200:
-                raise RuntimeError(f"Яндекс.Диск не выдал ссылку для загрузки (HTTP {status}).")
-            upload_href = str(json.loads(body.decode("utf-8")).get("href") or "")
-            if not upload_href:
-                raise RuntimeError("Яндекс.Диск вернул пустой URL для загрузки.")
-
-            _emit(0.40, f"Загрузка архива ({format_file_size(zip_size)}) на Яндекс.Диск...")
-
-            def _on_upload_chunk(sent: int, total: int) -> None:
-                frac = max(0.0, min(1.0, sent / max(1, total)))
+            # 1. Подготавливаем папки на Яндекс.Диске для всех отправляемых файлов и чанков
+            if transfer_units:
                 _emit(
-                    0.40 + 0.50 * frac,
-                    f"Загрузка на Яндекс.Диск: {format_file_size(sent)} из {format_file_size(total)}",
+                    0.12,
+                    f"Подготовка папок для {total_units} элементов ({format_file_size(total_units_bytes)})...",
                 )
+                needed_dirs = sorted(
+                    {
+                        f"{base_prefix}/{os.path.dirname(u['remote_rel']).replace(chr(92), '/')}"
+                        for u in transfer_units
+                        if os.path.dirname(u["remote_rel"])
+                    }
+                )
+                for rdir in needed_dirs:
+                    _check_sync_cancel(cancel_event)
+                    _yandex_ensure_remote_folder(token, rdir, created_cache=folder_cache)
 
-            _yandex_upload_file_stream(upload_href, zip_path, on_chunk=_on_upload_chunk)
+            # 2. Параллельная загрузка (каждый элемент <= 8 МБ -> быстрый отклик без зависаний)
+            uploaded_map_lock = threading.Lock()
+            uploaded_partial_files: dict[str, dict[str, Any]] = dict(remote_att_map)
+            uploaded_partial_chunks: dict[str, dict[str, Any]] = dict(remote_chunks_map)
+            in_flight_sent: dict[str, int] = {}
+            completed_bytes = 0
+            completed_units = 0
+            last_checkpoint_units = 0
+            transfer_started_at = time.monotonic()
 
-            # Загружаем компактный JSON метаданных для мгновенного сравнения на другом ПК
-            _emit(0.92, "Обновление метаданных облачной копии...")
+            def _emit_transfer_progress(status_note: Optional[str] = None) -> None:
+                with uploaded_map_lock:
+                    cur_bytes = completed_bytes + sum(in_flight_sent.values())
+                    done_u = completed_units
+                elapsed = max(0.25, time.monotonic() - transfer_started_at)
+                speed_str = f"{format_file_size(int(cur_bytes / elapsed))}/с"
+                frac = max(0.0, min(1.0, cur_bytes / total_transfer_bytes))
+                ratio = 0.14 + 0.76 * frac
+                if status_note:
+                    _emit(ratio, status_note)
+                else:
+                    _emit(
+                        ratio,
+                        f"Яндекс.Диск ({done_u}/{total_units}): "
+                        f"{format_file_size(cur_bytes)} / {format_file_size(total_transfer_bytes)} • {speed_str}",
+                    )
+
+            def _upload_unit(unit: dict[str, Any]) -> None:
+                nonlocal completed_bytes, completed_units, last_checkpoint_units
+                _check_sync_cancel(cancel_event)
+                ukey = unit["key"]
+                remote_path = f"{base_prefix}/{unit['remote_rel']}"
+                disp = unit["display"]
+                short_disp = disp if len(disp) <= 36 else (disp[:33] + "...")
+
+                def _on_chunk(sent_so_far: int, _tot: int) -> None:
+                    with uploaded_map_lock:
+                        in_flight_sent[ukey] = sent_so_far
+                    _emit_transfer_progress()
+
+                def _on_waiting() -> None:
+                    with uploaded_map_lock:
+                        done_u = completed_units
+                    if done_u >= total_units - 1:
+                        _emit_transfer_progress(
+                            f"Подтверждение Яндекс.Диска ({done_u}/{total_units}): {short_disp}..."
+                        )
+
+                def _on_retry(next_attempt: int, max_att: int, _err: Exception) -> None:
+                    with uploaded_map_lock:
+                        in_flight_sent[ukey] = 0
+                    _emit_transfer_progress(
+                        f"Повтор загрузки ({next_attempt}/{max_att}): {short_disp}..."
+                    )
+
+                try:
+                    _yandex_upload_local_file(
+                        token,
+                        remote_path,
+                        unit["abs_path"],
+                        on_chunk=_on_chunk,
+                        on_waiting_response=_on_waiting,
+                        on_retry=_on_retry,
+                        cancel_event=cancel_event,
+                        offset=int(unit["offset"]),
+                        length=int(unit["size"]),
+                    )
+                finally:
+                    with uploaded_map_lock:
+                        in_flight_sent.pop(ukey, None)
+
+                need_flush = False
+                snap_payload: Optional[dict[str, Any]] = None
+                with uploaded_map_lock:
+                    completed_bytes += int(unit["size"])
+                    completed_units += 1
+                    if unit["kind"] == "chunk":
+                        uploaded_partial_chunks[unit["remote_rel"]] = {
+                            "size": int(unit["size"]),
+                            "sha256": str(unit["sha256"]),
+                        }
+                    else:
+                        uploaded_partial_files[unit["rel_p"]] = {
+                            "size": int(unit["size"]),
+                            "sha256": str(unit["sha256"]),
+                        }
+                    if completed_units - last_checkpoint_units >= 10 and completed_units < total_units:
+                        last_checkpoint_units = completed_units
+                        need_flush = True
+                        snap_payload = {
+                            "attachments": dict(uploaded_partial_files),
+                            "chunks": dict(uploaded_partial_chunks),
+                        }
+
+                _emit_transfer_progress()
+
+                if need_flush and snap_payload is not None:
+                    try:
+                        _yandex_write_json(
+                            token,
+                            f"{base_prefix}/{YANDEX_DISK_PARTIAL_JSON}",
+                            snap_payload,
+                            cancel_event=cancel_event,
+                        )
+                    except Exception:
+                        pass
+
+            if transfer_units:
+                _emit(
+                    0.14,
+                    f"Загрузка {total_units} частей/файлов ({format_file_size(total_units_bytes)}) в {YANDEX_DISK_MAX_WORKERS} потока...",
+                )
+                pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(YANDEX_DISK_MAX_WORKERS, total_units)
+                )
+                pool_failed = False
+                try:
+                    futures = [pool.submit(_upload_unit, u) for u in transfer_units]
+                    for fut in concurrent.futures.as_completed(futures):
+                        fut.result()
+                except Exception:
+                    pool_failed = True
+                    abort_sync_cancel(cancel_event)
+                    for f_item in futures:
+                        f_item.cancel()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    if completed_units > 0:
+                        try:
+                            with uploaded_map_lock:
+                                snap = {
+                                    "attachments": dict(uploaded_partial_files),
+                                    "chunks": dict(uploaded_partial_chunks),
+                                }
+                            _yandex_write_json(
+                                token,
+                                f"{base_prefix}/{YANDEX_DISK_PARTIAL_JSON}",
+                                snap,
+                            )
+                        except Exception:
+                            pass
+                    raise
+                finally:
+                    if not pool_failed:
+                        pool.shutdown(wait=True)
+
+            # 3. Загрузка компактного архива базы данных (legal_planner_db.zip)
+            _check_sync_cancel(cancel_event)
+            _emit(
+                0.91,
+                f"Загрузка базы данных ({format_file_size(db_zip_size)}) на Яндекс.Диск...",
+            )
+            remote_db_zip = f"{base_prefix}/{YANDEX_DISK_DB_ZIP}"
+            _yandex_upload_local_file(
+                token,
+                remote_db_zip,
+                db_zip_path,
+                cancel_event=cancel_event,
+            )
+
+            # 4. Атомарная публикация итогового манифеста (точка фиксации облачной копии)
+            _emit(0.95, "Обновление метаданных облачной копии...")
             now_ts = max(float(local_info.get("last_updated_ts") or 0.0), datetime.now().timestamp())
+            total_all_bytes = db_zip_size + sum(int(v["size"]) for v in local_manifest.values())
             meta_payload = {
+                "format": "incremental_v2",
                 "app_version": APP_VERSION,
                 "tasks_count": tasks_count,
                 "subtasks_count": subtasks_count,
                 "attachments_count": attachments_count,
-                "zip_size_bytes": zip_size,
+                "db_zip_size_bytes": db_zip_size,
+                "total_size_bytes": total_all_bytes,
                 "updated_at_ts": now_ts,
                 "updated_at_str": datetime.fromtimestamp(now_ts).strftime("%d.%m.%Y %H:%M:%S"),
+                "attachments": final_att_meta,
             }
-            meta_local_path = os.path.join(tmp_dir, YANDEX_DISK_META_JSON)
-            with open(meta_local_path, "w", encoding="utf-8") as mf:
-                json.dump(meta_payload, mf, ensure_ascii=False, indent=2)
-
-            remote_meta_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_META_JSON}"
-            q_meta_up = urllib.parse.urlencode({"path": remote_meta_path, "overwrite": "true"})
-            m_status, m_body = _yandex_api_request(
-                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_meta_up}", token
+            _yandex_write_json(
+                token,
+                f"{base_prefix}/{YANDEX_DISK_META_JSON}",
+                meta_payload,
+                cancel_event=cancel_event,
             )
-            if m_status == 200:
-                meta_href = str(json.loads(m_body.decode("utf-8")).get("href") or "")
-                if meta_href:
-                    _yandex_upload_file_stream(meta_href, meta_local_path)
 
-        _emit(1.0, "Данные успешно отправлены на Яндекс.Диск.")
+        # 5. Best-effort очистка устаревших файлов/чанков и временного чекпоинта
+        if obsolete_remote_paths:
+            _emit(0.98, f"Очистка устаревших файлов в облаке ({len(obsolete_remote_paths)})...")
+            for old_rel in obsolete_remote_paths:
+                _yandex_delete_resource(token, f"{base_prefix}/{old_rel}")
+        if partial_meta or last_checkpoint_units > 0:
+            _yandex_delete_resource(token, f"{base_prefix}/{YANDEX_DISK_PARTIAL_JSON}")
+
+        elapsed_sec = round(time.monotonic() - t_start, 1)
+        _emit(1.0, f"Данные отправлены на Яндекс.Диск за {elapsed_sec} сек.")
         return {
             "remote_folder": norm_folder,
-            "remote_zip_path": remote_zip_path,
+            "remote_zip_path": remote_db_zip,
             "tasks_count": tasks_count,
             "subtasks_count": subtasks_count,
             "attachments_count": attachments_count,
-            "zip_size_bytes": zip_size,
-            "zip_size_label": format_file_size(zip_size),
+            "uploaded_files": changed_files_count,
+            "skipped_files": skipped_files,
+            "deleted_files": len(obsolete_remote_paths),
+            "uploaded_bytes_label": format_file_size(total_units_bytes + db_zip_size),
+            "zip_size_bytes": total_all_bytes,
+            "zip_size_label": format_file_size(total_all_bytes),
+            "elapsed_sec": elapsed_sec,
         }
 
     def import_from_yandex_disk(
@@ -4613,49 +5417,333 @@ class DatabaseManager:
         remote_folder: str = YANDEX_DISK_DEFAULT_FOLDER,
         create_safety_backup: bool = True,
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """
-        Скачивает актуальный облачный архив с Яндекс.Диска и безопасно восстанавливает
-        текущую рабочую БД и папку attachments/ (со страховочным бэкапом перед заменой).
+        Скачивает актуальную копию с Яндекс.Диска и безопасно обновляет локальную БД и attachments/.
+        Поддерживает:
+          - Быструю инкрементальную загрузку (обычные файлы + автоматическая склейка 8-МБ частей);
+          - Обратную совместимость со старым монолитным архивом legal_planner_cloud.zip.
         """
         def _emit(ratio: float, msg: str) -> None:
             if progress_callback is not None:
                 progress_callback(max(0.0, min(1.0, ratio)), msg)
 
+        _check_sync_cancel(cancel_event)
         norm_folder = normalize_yandex_disk_folder(remote_folder)
-        remote_zip_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}"
+        base_prefix = norm_folder.rstrip("/")
 
-        _emit(0.04, "Запрос ссылки на скачивание архива с Яндекс.Диска...")
-        q_dl = urllib.parse.urlencode({"path": remote_zip_path})
-        status, body = _yandex_api_request(
-            "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_dl}", token
-        )
-        if status == 404:
-            raise ValueError(
-                f"В папке «{norm_folder}» на Яндекс.Диске ещё нет сохранённой копии ({YANDEX_DISK_CLOUD_ZIP})."
+        _emit(0.03, "Чтение метаданных облачной копии на Яндекс.Диске...")
+        meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_META_JSON}")
+
+        # --- Ветка 1: Быстрая инкрементальная загрузка (incremental_v2, включая чанки) ---
+        if meta and meta.get("format") == "incremental_v2":
+            remote_att_map: dict[str, dict[str, Any]] = (
+                meta.get("attachments") if isinstance(meta.get("attachments"), dict) else {}
             )
-        if status != 200:
-            raise RuntimeError(f"Яндекс.Диск не выдал ссылку для скачивания (HTTP {status}).")
+            remote_db_zip = f"{base_prefix}/{YANDEX_DISK_DB_ZIP}"
 
-        download_href = str(json.loads(body.decode("utf-8")).get("href") or "")
-        if not download_href:
-            raise RuntimeError("Яндекс.Диск вернул пустой URL для скачивания.")
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                local_db_zip = os.path.join(tmp_dir, YANDEX_DISK_DB_ZIP)
+                staged_db = os.path.join(tmp_dir, "restored.db")
+                staged_att = os.path.join(tmp_dir, self.ATTACHMENTS_DIRNAME)
+                staged_chunks_root = os.path.join(tmp_dir, "_dl_chunks")
+                os.makedirs(staged_att, exist_ok=True)
+                os.makedirs(staged_chunks_root, exist_ok=True)
 
+                _emit(0.08, "Скачивание базы данных с Яндекс.Диска...")
+                try:
+                    _yandex_download_remote_file(
+                        token, remote_db_zip, local_db_zip, cancel_event=cancel_event
+                    )
+                except FileNotFoundError:
+                    raise ValueError(
+                        f"В папке «{norm_folder}» на Яндекс.Диске не найден файл базы ({YANDEX_DISK_DB_ZIP})."
+                    )
+
+                with zipfile.ZipFile(local_db_zip, mode="r") as zf:
+                    db_members = [
+                        m.filename for m in zf.infolist()
+                        if not m.is_dir() and m.filename.lower().endswith((".db", ".sqlite", ".sqlite3"))
+                    ]
+                    if not db_members:
+                        raise ValueError("В облачном архиве базы данных отсутствует файл .db.")
+                    with zf.open(db_members[0], "r") as sf, open(staged_db, "wb") as df:
+                        shutil.copyfileobj(sf, df)
+
+                validate_sqlite_file(staged_db)
+                chk_conn = sqlite3.connect(staged_db, timeout=10.0)
+                try:
+                    tables = {
+                        r[0]
+                        for r in chk_conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        ).fetchall()
+                    }
+                    if "tasks" not in tables:
+                        raise ValueError("Облачная БД не содержит таблицу tasks.")
+                    restored_tasks = int(chk_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+                    restored_subtasks = (
+                        int(chk_conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
+                        if "subtasks" in tables
+                        else 0
+                    )
+                finally:
+                    chk_conn.close()
+
+                _emit(0.14, "Сверка локальных вложений с облаком...")
+                local_manifest = _build_attachments_manifest(
+                    self.attachments_dir, self.base_dir, cancel_event=cancel_event
+                )
+
+                dl_units: list[dict[str, Any]] = []
+                chunked_assemblies: list[dict[str, Any]] = []
+                reused_local = 0
+                downloaded_logical_files = 0
+
+                for rel_p, rinfo in sorted(remote_att_map.items()):
+                    if not isinstance(rinfo, dict) or not self._is_safe_zip_member(rel_p):
+                        continue
+                    norm_rel = rel_p.replace("\\", "/").lstrip("./")
+                    if not norm_rel.startswith(f"{self.ATTACHMENTS_DIRNAME}/"):
+                        continue
+                    sub_rel = norm_rel[len(self.ATTACHMENTS_DIRNAME) + 1:]
+                    if not sub_rel:
+                        continue
+                    dst_staged = os.path.normpath(
+                        os.path.join(staged_att, *[p for p in sub_rel.split("/") if p])
+                    )
+                    if (
+                        os.path.commonpath([os.path.abspath(staged_att), os.path.abspath(dst_staged)])
+                        != os.path.abspath(staged_att)
+                    ):
+                        continue
+
+                    linfo = local_manifest.get(norm_rel)
+                    if (
+                        linfo is not None
+                        and int(linfo["size"]) == int(rinfo.get("size", -1))
+                        and str(linfo["sha256"]) == str(rinfo.get("sha256", ""))
+                        and os.path.isfile(linfo["abs_path"])
+                    ):
+                        os.makedirs(os.path.dirname(dst_staged), exist_ok=True)
+                        shutil.copy2(linfo["abs_path"], dst_staged)
+                        reused_local += 1
+                        continue
+
+                    downloaded_logical_files += 1
+                    if rinfo.get("chunked") and isinstance(rinfo.get("chunks"), list) and rinfo["chunks"]:
+                        part_local_paths: list[tuple[str, str]] = []
+                        for c_idx, ch in enumerate(rinfo["chunks"]):
+                            c_remote = str(ch.get("path", "")).replace("\\", "/").lstrip("/")
+                            if not c_remote or not self._is_safe_zip_member(c_remote):
+                                raise ValueError(f"Некорректный путь части файла в манифесте: {c_remote}")
+                            c_local = os.path.join(
+                                staged_chunks_root,
+                                f"file_{downloaded_logical_files:04d}_part_{c_idx:04d}.bin",
+                            )
+                            part_local_paths.append((c_local, str(ch.get("sha256", ""))))
+                            dl_units.append(
+                                {
+                                    "key": f"{c_remote}#{downloaded_logical_files}_{c_idx}",
+                                    "remote_rel": c_remote,
+                                    "dst": c_local,
+                                    "size": int(ch.get("size", 0)),
+                                }
+                            )
+                        chunked_assemblies.append(
+                            {
+                                "dst": dst_staged,
+                                "expected_sha256": str(rinfo.get("sha256", "")),
+                                "parts": part_local_paths,
+                            }
+                        )
+                    else:
+                        dl_units.append(
+                            {
+                                "key": norm_rel,
+                                "remote_rel": norm_rel,
+                                "dst": dst_staged,
+                                "size": int(rinfo.get("size", 0)),
+                            }
+                        )
+
+                total_dl_bytes = max(1, sum(max(1, int(u["size"])) for u in dl_units))
+                total_dl_units = len(dl_units)
+                dl_lock = threading.Lock()
+                in_flight_dl: dict[str, int] = {}
+                done_dl_bytes = 0
+                done_dl_units = 0
+                dl_start = time.monotonic()
+
+                def _emit_dl_progress() -> None:
+                    with dl_lock:
+                        cur_b = done_dl_bytes + sum(in_flight_dl.values())
+                        cur_u = done_dl_units
+                    elapsed = max(0.25, time.monotonic() - dl_start)
+                    speed_str = f"{format_file_size(int(cur_b / elapsed))}/с"
+                    frac = max(0.0, min(1.0, cur_b / total_dl_bytes))
+                    _emit(
+                        0.18 + 0.60 * frac,
+                        f"Скачивание ({cur_u}/{total_dl_units}): "
+                        f"{format_file_size(cur_b)} / {format_file_size(total_dl_bytes)} • {speed_str}",
+                    )
+
+                def _download_unit(unit: dict[str, Any]) -> None:
+                    nonlocal done_dl_bytes, done_dl_units
+                    _check_sync_cancel(cancel_event)
+                    ukey = unit["key"]
+                    remote_f = f"{base_prefix}/{unit['remote_rel']}"
+
+                    def _on_c(rec: int, _tot: int) -> None:
+                        with dl_lock:
+                            in_flight_dl[ukey] = rec
+                        _emit_dl_progress()
+
+                    try:
+                        n_bytes = _yandex_download_remote_file(
+                            token,
+                            remote_f,
+                            unit["dst"],
+                            on_chunk=_on_c,
+                            cancel_event=cancel_event,
+                        )
+                    finally:
+                        with dl_lock:
+                            in_flight_dl.pop(ukey, None)
+
+                    with dl_lock:
+                        done_dl_bytes += max(n_bytes, int(unit["size"]))
+                        done_dl_units += 1
+                    _emit_dl_progress()
+
+                if dl_units:
+                    dl_units.sort(key=lambda u: (-int(u["size"]), u["remote_rel"]))
+                    _emit(
+                        0.18,
+                        f"Скачивание {total_dl_units} частей/файлов (уже актуально локально: {reused_local})...",
+                    )
+                    dl_pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=min(YANDEX_DISK_MAX_WORKERS, total_dl_units)
+                    )
+                    dl_failed = False
+                    try:
+                        futures = [dl_pool.submit(_download_unit, u) for u in dl_units]
+                        for fut in concurrent.futures.as_completed(futures):
+                            fut.result()
+                    except Exception:
+                        dl_failed = True
+                        abort_sync_cancel(cancel_event)
+                        for f_item in futures:
+                            f_item.cancel()
+                        dl_pool.shutdown(wait=False, cancel_futures=True)
+                        raise
+                    finally:
+                        if not dl_failed:
+                            dl_pool.shutdown(wait=True)
+
+                # Сборка и проверка контрольных сумм крупных файлов из 8-МБ частей
+                if chunked_assemblies:
+                    _emit(0.80, f"Сборка крупных файлов ({len(chunked_assemblies)})...")
+                    for asm in chunked_assemblies:
+                        _check_sync_cancel(cancel_event)
+                        os.makedirs(os.path.dirname(asm["dst"]), exist_ok=True)
+                        full_h = hashlib.sha256()
+                        with open(asm["dst"], "wb") as out_f:
+                            for part_path, expected_part_sha in asm["parts"]:
+                                part_h = hashlib.sha256()
+                                with open(part_path, "rb") as pf:
+                                    while True:
+                                        buf = pf.read(512 * 1024)
+                                        if not buf:
+                                            break
+                                        out_f.write(buf)
+                                        part_h.update(buf)
+                                        full_h.update(buf)
+                                if expected_part_sha and part_h.hexdigest() != expected_part_sha:
+                                    raise RuntimeError(
+                                        f"Нарушена целостность части файла «{os.path.basename(asm['dst'])}». Повторите загрузку."
+                                    )
+                        if asm["expected_sha256"] and full_h.hexdigest() != asm["expected_sha256"]:
+                            raise RuntimeError(
+                                f"Нарушена контрольная сумма собранного файла «{os.path.basename(asm['dst'])}». Повторите загрузку."
+                            )
+
+                _check_sync_cancel(cancel_event)
+                safety_backup_path: Optional[str] = None
+                if create_safety_backup and os.path.isfile(self.db_path):
+                    _emit(0.84, "Создание страховочного бэкапа текущей базы ПК...")
+                    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    safety_zip = os.path.join(self.backups_dir, f"pre_restore_safety_{stamp}.zip")
+                    safety_backup_path = self.create_backup(custom_zip_path=safety_zip)
+
+                _emit(0.90, "Обновление локальных вложений и базы данных...")
+                self._mirror_directory_safely(staged_att, self.attachments_dir, self.base_dir)
+
+                self.checkpoint()
+                for suffix in ("-wal", "-shm"):
+                    stale = self.db_path + suffix
+                    if os.path.isfile(stale):
+                        try:
+                            os.remove(stale)
+                        except OSError:
+                            pass
+
+                in_conn = sqlite3.connect(staged_db, timeout=15.0)
+                dst_conn = sqlite3.connect(self.db_path, timeout=15.0)
+                try:
+                    in_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    in_conn.close()
+
+                self._init_database()
+                self.checkpoint()
+
+            _emit(1.0, "Данные успешно загружены с Яндекс.Диска.")
+            return {
+                "remote_folder": norm_folder,
+                "remote_zip_path": remote_db_zip,
+                "restored_tasks": restored_tasks,
+                "restored_subtasks": restored_subtasks,
+                "restored_files": reused_local + downloaded_logical_files,
+                "downloaded_files": downloaded_logical_files,
+                "reused_files": reused_local,
+                "safety_backup_path": safety_backup_path,
+                "db_path": self.db_path,
+            }
+
+        # --- Ветка 2: Обратная совместимость со старым монолитным legal_planner_cloud.zip ---
+        remote_zip_path = f"{base_prefix}/{YANDEX_DISK_CLOUD_ZIP}"
+        _emit(0.06, "Запрос ссылки на скачивание архива с Яндекс.Диска...")
         with tempfile.TemporaryDirectory() as tmp_dir:
             downloaded_zip = os.path.join(tmp_dir, YANDEX_DISK_CLOUD_ZIP)
-            _emit(0.10, "Скачивание архива с Яндекс.Диска...")
+            dl_start = time.monotonic()
 
             def _on_dl_chunk(received: int, total: int) -> None:
+                elapsed = max(0.25, time.monotonic() - dl_start)
+                spd = f"{format_file_size(int(received / elapsed))}/с"
                 if total > 0:
                     frac = max(0.0, min(1.0, received / total))
                     _emit(
                         0.10 + 0.62 * frac,
-                        f"Скачивание с Яндекс.Диска: {format_file_size(received)} из {format_file_size(total)}",
+                        f"Скачивание: {format_file_size(received)} / {format_file_size(total)} • {spd}",
                     )
                 else:
-                    _emit(0.45, f"Скачивание с Яндекс.Диска: {format_file_size(received)}...")
+                    _emit(0.45, f"Скачивание: {format_file_size(received)} • {spd}")
 
-            _yandex_download_file_stream(download_href, downloaded_zip, on_chunk=_on_dl_chunk)
+            try:
+                _yandex_download_remote_file(
+                    token,
+                    remote_zip_path,
+                    downloaded_zip,
+                    on_chunk=_on_dl_chunk,
+                    cancel_event=cancel_event,
+                )
+            except FileNotFoundError:
+                raise ValueError(
+                    f"В папке «{norm_folder}» на Яндекс.Диске ещё нет сохранённой копии."
+                )
 
             _emit(0.75, "Проверка целостности скачанного архива...")
             self.inspect_backup(downloaded_zip)
