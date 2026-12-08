@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.1"
+if not defined APP_VERSION set "APP_VERSION=3.2"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,9 +87,21 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v32_msg
+echo Release v3.2: hybrid Cards/Table task registry, multiline wrapping and draggable splitter> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.2:>> "%COMMIT_MSG_FILE%"
+echo - feat(registry): add hybrid Cards/Table view switcher (Cards by default, saved in SQLite settings)>> "%COMMIT_MSG_FILE%"
+echo - feat(registry): Card view with full wrapped text for every field (ID, priority, status, deadline, category, title, counterparty/case, stages, files, created date), semantic color strips and sort bar>> "%COMMIT_MSG_FILE%"
+echo - feat(registry): Table view 2.0 with multiline wrapped cells (dynamic DPI rowheight), proportional auto-resizing columns and full-details hover tooltip>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): draggable horizontal splitter between Task Registry and Detail Panel (ratio saved in SQLite settings)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.2, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v31_msg

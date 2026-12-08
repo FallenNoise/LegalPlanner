@@ -14,6 +14,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import tkinter as tk
 import webbrowser
@@ -39,7 +40,9 @@ from database import (
     GUIDE_FILENAME,
     HIGHLIGHT_COLORS,
     PRIORITIES,
+    PRIORITY_PROCEDURAL,
     PRIORITY_WEIGHTS,
+    STATUS_APPROVAL,
     STATUS_COMPLETED,
     STATUS_IN_PROGRESS,
     STATUSES,
@@ -5038,6 +5041,163 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._cleanup_and_destroy()
 
 
+
+def wrap_tree_cell_text(text: str, width_px: int, max_lines: int = 3) -> str:
+    """Переносит текст ячейки ttk.Treeview по словам под фактическую ширину колонки."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return "—"
+    chars_per_line = max(8, int((max(48, int(width_px)) - 14) / 7.2))
+    if len(raw) <= chars_per_line:
+        return raw
+    wrapped = textwrap.wrap(
+        raw,
+        width=chars_per_line,
+        break_long_words=True,
+        break_on_hyphens=True,
+    )
+    if not wrapped:
+        return raw
+    if len(wrapped) > max_lines:
+        kept = wrapped[:max_lines]
+        last = kept[-1].rstrip(" .,;:-")
+        if len(last) >= chars_per_line:
+            last = last[: max(1, chars_per_line - 1)].rstrip(" .,;:-")
+        kept[-1] = last + "…"
+        return "\n".join(kept)
+    return "\n".join(wrapped)
+
+
+class TreeviewRowTooltip:
+    """Аккуратная всплывающая подсказка с полными реквизитами задачи при наведении на строку таблицы."""
+
+    def __init__(
+        self,
+        tree: ttk.Treeview,
+        get_task_by_iid: Callable[[str], Optional[dict[str, Any]]],
+        get_theme: Callable[[], str],
+    ) -> None:
+        self.tree = tree
+        self.get_task_by_iid = get_task_by_iid
+        self.get_theme = get_theme
+        self._after_id: Optional[str] = None
+        self._tip_win: Optional[tk.Toplevel] = None
+        self._current_iid: Optional[str] = None
+        self._last_xy: tuple[int, int] = (0, 0)
+
+        self.tree.bind("<Motion>", self._on_motion, add="+")
+        self.tree.bind("<Leave>", self._on_leave, add="+")
+        self.tree.bind("<ButtonPress>", self._on_leave, add="+")
+        self.tree.bind("<MouseWheel>", self._on_leave, add="+")
+        self.tree.bind("<FocusOut>", self._on_leave, add="+")
+
+    def _on_motion(self, event: tk.Event) -> None:
+        iid = self.tree.identify_row(event.y)
+        self._last_xy = (event.x_root, event.y_root)
+        if not iid:
+            self.hide()
+            return
+        if iid == self._current_iid and self._tip_win is not None:
+            return
+        self.hide()
+        self._current_iid = iid
+        self._after_id = self.tree.after(420, lambda r=iid: self._show_for_iid(r))
+
+    def _on_leave(self, _event: Optional[tk.Event] = None) -> None:
+        self.hide()
+
+    def hide(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.tree.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._current_iid = None
+        if self._tip_win is not None:
+            try:
+                if self._tip_win.winfo_exists():
+                    self._tip_win.destroy()
+            except tk.TclError:
+                pass
+            self._tip_win = None
+
+    def _show_for_iid(self, iid: str) -> None:
+        self._after_id = None
+        if not self.tree.winfo_exists() or iid != self._current_iid:
+            return
+        task = self.get_task_by_iid(iid)
+        if not task:
+            return
+
+        theme = self.get_theme()
+        if theme == "Light":
+            bg, fg, muted, border = "#ffffff", "#0f172a", "#475569", "#94a3b8"
+        else:
+            bg, fg, muted, border = "#1b2230", "#f1f5f9", "#94a3b8", "#3b4c68"
+
+        dl = task.get("deadline_ru") or "не задан"
+        if task.get("is_overdue") and task.get("days_left") is not None:
+            dl += f" (просрочено {abs(task['days_left'])} дн.)"
+        elif task.get("is_burning") and task.get("days_left") is not None:
+            dl += " (сегодня)" if task["days_left"] == 0 else f" (осталось {task['days_left']} дн.)"
+
+        lines = [
+            f"Задача #{task['id']}: {task['title']}",
+            f"Категория: {task['category']}   •   Приоритет: {task['priority']}",
+            f"Статус: {task['status']}   •   Дедлайн: {dl}",
+        ]
+        if task.get("entity_ref"):
+            lines.append(f"Контрагент / Дело / Объект: {task['entity_ref']}")
+        lines.append(
+            f"Создана: {task.get('created_at') or '—'}   •   Этапы: {task.get('subtasks_label', '—')}   •   Файлов: {int(task.get('attachments_count', 0))}"
+        )
+
+        win = tk.Toplevel(self.tree)
+        win.wm_overrideredirect(True)
+        try:
+            win.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        frame = tk.Frame(win, bg=bg, highlightbackground=border, highlightthickness=1, padx=10, pady=8)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(
+            frame,
+            text=lines[0],
+            bg=bg,
+            fg=fg,
+            font=("Segoe UI", 10, "bold"),
+            justify="left",
+            anchor="w",
+            wraplength=460,
+        ).pack(anchor="w", pady=(0, 4))
+
+        tk.Label(
+            frame,
+            text="\n".join(lines[1:]),
+            bg=bg,
+            fg=muted,
+            font=("Segoe UI", 9),
+            justify="left",
+            anchor="w",
+            wraplength=460,
+        ).pack(anchor="w")
+
+        win.update_idletasks()
+        tw = win.winfo_reqwidth()
+        th = win.winfo_reqheight()
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        x = min(self._last_xy[0] + 16, max(12, sw - tw - 16))
+        y = self._last_xy[1] + 20
+        if y + th > sh - 20:
+            y = max(12, self._last_xy[1] - th - 12)
+        win.wm_geometry(f"+{x}+{y}")
+        self._tip_win = win
+
+
 # =============================================================================
 # Кликабельная карточка-фильтр верхнего дашборда
 # =============================================================================
@@ -5159,14 +5319,26 @@ class LegalPlannerApp(ctk.CTk):
 
     TREE_COLUMNS: tuple[tuple[str, str, int, str], ...] = (
         ("id", "ID", 44, "center"),
-        ("created_at", "Создана", 84, "center"),
-        ("priority", "Приоритет", 118, "w"),
-        ("deadline", "Дедлайн", 92, "center"),
-        ("category", "Категория", 138, "w"),
-        ("title", "Задача", 215, "w"),
-        ("entity_ref", "Контрагент / Дело / Объект", 155, "w"),
-        ("status", "Статус", 110, "w"),
+        ("created_at", "Создана", 86, "center"),
+        ("priority", "Приоритет", 122, "w"),
+        ("deadline", "Дедлайн", 96, "center"),
+        ("category", "Категория", 136, "w"),
+        ("title", "Задача", 230, "w"),
+        ("entity_ref", "Контрагент / Дело", 168, "w"),
+        ("status", "Статус", 108, "w"),
         ("subtasks", "Этапы", 56, "center"),
+    )
+
+    CARD_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("id", "№ (ID)"),
+        ("deadline", "Дедлайн"),
+        ("priority", "Приоритет"),
+        ("created_at", "Дата создания"),
+        ("status", "Статус"),
+        ("category", "Категория"),
+        ("title", "Наименование задачи"),
+        ("entity_ref", "Контрагент / Дело"),
+        ("subtasks", "Прогресс этапов"),
     )
 
     def __init__(self) -> None:
@@ -5188,6 +5360,15 @@ class LegalPlannerApp(ctk.CTk):
 
         saved_theme = self.db.get_setting("appearance_mode", "Dark").strip().lower()
         self.appearance_mode = "Light" if saved_theme == "light" else "Dark"
+
+        saved_reg_view = self.db.get_setting("registry_view_mode", "cards").strip().lower()
+        self.registry_view_mode: str = "table" if saved_reg_view == "table" else "cards"
+
+        try:
+            raw_ratio = float(self.db.get_setting("workspace_split_ratio", "0.60").strip())
+            self._split_ratio: float = max(0.42, min(0.76, raw_ratio))
+        except (ValueError, TypeError):
+            self._split_ratio = 0.60
 
         configure_windows_app_id()
         ctk.set_appearance_mode(self.appearance_mode)
@@ -5213,6 +5394,17 @@ class LegalPlannerApp(ctk.CTk):
         self.displayed_tasks: list[dict[str, Any]] = []
         self._search_after_id: Optional[str] = None
         self._suppress_tree_select: bool = False
+        self._task_card_widgets: dict[int, dict[str, Any]] = {}
+        self._displayed_tasks_by_id: dict[int, dict[str, Any]] = {}
+        self._cards_dirty: bool = True
+        self._table_dirty: bool = True
+        self._cards_wrap_after_id: Optional[str] = None
+        self._last_cards_wrap_width: int = -1
+        self._cards_scroll_restore_gen: int = 0
+        self._tree_col_widths: dict[str, int] = {cid: w for cid, _lbl, w, _anc in self.TREE_COLUMNS}
+        self._tree_resize_after_id: Optional[str] = None
+        self._last_tree_width: int = -1
+        self._tree_tooltip: Optional[TreeviewRowTooltip] = None
 
         # Реестры виджетов для гарантированной перекраски при переключении Темной/Светлой темы
         self._surface_frames: list[ctk.CTkFrame] = []
@@ -5269,6 +5461,8 @@ class LegalPlannerApp(ctk.CTk):
         # Разворачиваем окно на весь экран (оконный режим с заголовком и панелью задач)
         self.after(15, self._maximize_window)
         self.after(80, self._ensure_theme_synced)
+        self.after(110, self._apply_saved_split_ratio)
+        self.after(280, self._apply_saved_split_ratio)
         if self._startup_db_warning:
             self.after(
                 220,
@@ -5944,14 +6138,78 @@ class LegalPlannerApp(ctk.CTk):
             self._date_preset_buttons[q_months] = pbtn
 
     def _build_main_workspace(self) -> None:
+        palette = THEME_PALETTES[self.appearance_mode]
         workspace = ctk.CTkFrame(self, fg_color="transparent")
         workspace.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 8))
         workspace.grid_rowconfigure(0, weight=1)
-        workspace.grid_columnconfigure(0, weight=6, uniform="workspace_split")
-        workspace.grid_columnconfigure(1, weight=4, uniform="workspace_split")
+        workspace.grid_columnconfigure(0, weight=1)
 
-        self._build_left_table_panel(workspace)
-        self._build_right_detail_panel(workspace)
+        # Перетаскиваемый горизонтальный разделитель между Реестром задач и Карточкой
+        self.workspace_paned = tk.PanedWindow(
+            workspace,
+            orient="horizontal",
+            sashwidth=9,
+            sashpad=2,
+            sashrelief="flat",
+            sashcursor="sb_h_double_arrow",
+            bd=0,
+            relief="flat",
+            opaqueresize=True,
+            bg=palette["app_bg"],
+        )
+        self.workspace_paned.grid(row=0, column=0, sticky="nsew")
+        self.workspace_paned.bind("<ButtonRelease-1>", self._on_workspace_sash_release, add="+")
+
+        self._left_pane_holder = ctk.CTkFrame(
+            self.workspace_paned, fg_color=APP_BG, corner_radius=0
+        )
+        self._left_pane_holder.grid_rowconfigure(0, weight=1)
+        self._left_pane_holder.grid_columnconfigure(0, weight=1)
+
+        self._right_pane_holder = ctk.CTkFrame(
+            self.workspace_paned, fg_color=APP_BG, corner_radius=0
+        )
+        self._right_pane_holder.grid_rowconfigure(0, weight=1)
+        self._right_pane_holder.grid_columnconfigure(0, weight=1)
+
+        self._build_left_table_panel(self._left_pane_holder)
+        self._build_right_detail_panel(self._right_pane_holder)
+
+        self.workspace_paned.add(self._left_pane_holder, minsize=460, stretch="always")
+        self.workspace_paned.add(self._right_pane_holder, minsize=420, stretch="always")
+
+    def _apply_saved_split_ratio(self) -> None:
+        if not hasattr(self, "workspace_paned") or not self.workspace_paned.winfo_exists():
+            return
+        try:
+            self.workspace_paned.update_idletasks()
+            total_w = int(self.workspace_paned.winfo_width())
+            if total_w < 880:
+                return
+            target_x = max(460, min(total_w - 420, int(round(total_w * self._split_ratio))))
+            self.workspace_paned.sash_place(0, target_x, 0)
+        except tk.TclError:
+            pass
+
+    def _on_workspace_sash_release(self, _event: tk.Event) -> None:
+        if not hasattr(self, "workspace_paned") or not self.workspace_paned.winfo_exists():
+            return
+        try:
+            total_w = int(self.workspace_paned.winfo_width())
+            if total_w < 880:
+                return
+            sash_x, _sash_y = self.workspace_paned.sash_coord(0)
+            new_ratio = max(0.42, min(0.76, float(sash_x) / float(total_w)))
+            if abs(new_ratio - self._split_ratio) >= 0.005:
+                self._split_ratio = new_ratio
+                try:
+                    self.db.set_setting("workspace_split_ratio", f"{self._split_ratio:.3f}")
+                except Exception:
+                    pass
+        except tk.TclError:
+            pass
+        self._schedule_task_cards_wrap_update()
+        self._schedule_tree_adaptive_resize()
 
     def _build_left_table_panel(self, parent: tk.Misc) -> None:
         left_frame = ctk.CTkFrame(
@@ -5961,11 +6219,12 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SURFACE_BG,
             border_color=SURFACE_BORDER,
         )
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        left_frame.grid_rowconfigure(1, weight=1)
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 2))
+        left_frame.grid_rowconfigure(2, weight=1)
         left_frame.grid_columnconfigure(0, weight=1)
         self._surface_frames.append(left_frame)
 
+        # 0. Шапка реестра: заголовок, активный срез, переключатель «Карточки | Таблица», «Нумерация 1..N»
         header_row = ctk.CTkFrame(left_frame, fg_color="transparent")
         header_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
         header_row.grid_columnconfigure(0, weight=1)
@@ -5982,16 +6241,29 @@ class LegalPlannerApp(ctk.CTk):
         self.lbl_active_slice = ctk.CTkLabel(
             header_row,
             text="",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("#2563eb", "#60a5fa"),
             anchor="e",
         )
-        self.lbl_active_slice.grid(row=0, column=1, sticky="e", padx=(0, 10))
+        self.lbl_active_slice.grid(row=0, column=1, sticky="e", padx=(4, 10))
+
+        initial_reg_label = "Таблица" if self.registry_view_mode == "table" else "Карточки"
+        self.var_registry_view = tk.StringVar(value=initial_reg_label)
+        self.seg_registry_view = ctk.CTkSegmentedButton(
+            header_row,
+            values=["Карточки", "Таблица"],
+            variable=self.var_registry_view,
+            command=self._on_registry_view_changed,
+            height=28,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            corner_radius=8,
+        )
+        self.seg_registry_view.grid(row=0, column=2, sticky="e", padx=(0, 8))
 
         self.btn_renumber_ids = ctk.CTkButton(
             header_row,
             text="Нумерация 1..N",
-            width=118,
+            width=114,
             height=28,
             corner_radius=7,
             border_width=1,
@@ -6002,16 +6274,96 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#0f172a", "#cbd5e1"),
             command=self._renumber_all_tasks,
         )
-        self.btn_renumber_ids.grid(row=0, column=2, sticky="e")
+        self.btn_renumber_ids.grid(row=0, column=3, sticky="e")
 
-        tree_box = ctk.CTkFrame(left_frame, fg_color="transparent")
-        tree_box.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
-        tree_box.grid_rowconfigure(0, weight=1)
-        tree_box.grid_columnconfigure(0, weight=1)
+        # 1. Панель сортировки (видна в режиме «Карточки»)
+        self.cards_sort_bar = ctk.CTkFrame(left_frame, fg_color="transparent")
+        self.cards_sort_bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.cards_sort_bar.grid_columnconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            self.cards_sort_bar,
+            text="Сортировка:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#475569", "#94a3b8"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+
+        self._card_sort_label_to_col: dict[str, str] = {
+            lbl: cid for cid, lbl in self.CARD_SORT_OPTIONS
+        }
+        self._card_sort_col_to_label: dict[str, str] = {
+            cid: lbl for cid, lbl in self.CARD_SORT_OPTIONS
+        }
+        self.var_card_sort = tk.StringVar(
+            value=self._card_sort_col_to_label.get(self.sort_column, "№ (ID)")
+        )
+        wrap_csort, self.opt_card_sort = create_bordered_option_menu(
+            self.cards_sort_bar,
+            values=[lbl for _cid, lbl in self.CARD_SORT_OPTIONS],
+            variable=self.var_card_sort,
+            theme_mode=self.appearance_mode,
+            width=168,
+            height=28,
+            command=self._on_card_sort_field_changed,
+        )
+        wrap_csort.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        self._option_menu_wrappers.append(wrap_csort)
+        self._tonal_option_menus.append(self.opt_card_sort)
+
+        self.btn_card_sort_dir = ctk.CTkButton(
+            self.cards_sort_bar,
+            text="▲ По возрастанию",
+            width=132,
+            height=28,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#ffffff", "#1c2432"),
+            hover_color=("#dbeafe", "#263247"),
+            border_color=("#94a3b8", "#2f3b52"),
+            text_color=("#0f172a", "#cbd5e1"),
+            command=self._toggle_card_sort_direction,
+        )
+        self.btn_card_sort_dir.grid(row=0, column=2, sticky="w")
+
+        ctk.CTkLabel(
+            self.cards_sort_bar,
+            text="Границу между реестром и карточкой можно двигать ↔",
+            font=ctk.CTkFont(size=10),
+            text_color=("#64748b", "#8b98ae"),
+            anchor="e",
+        ).grid(row=0, column=3, sticky="e", padx=(8, 0))
+
+        # 2А. Контейнер режима «Карточки» (SmoothScrollableFrame)
+        self.cards_container = ctk.CTkFrame(left_frame, fg_color="transparent")
+        self.cards_container.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.cards_container.grid_rowconfigure(0, weight=1)
+        self.cards_container.grid_columnconfigure(0, weight=1)
+
+        self.scroll_task_cards = SmoothScrollableFrame(
+            self.cards_container,
+            corner_radius=8,
+            border_width=1,
+            fg_color=SCROLL_BG,
+            bg_color=SURFACE_BG,
+            border_color=SURFACE_BORDER,
+        )
+        self.scroll_task_cards.grid(row=0, column=0, sticky="nsew")
+        self.scroll_task_cards.grid_columnconfigure(0, weight=1)
+        if hasattr(self.scroll_task_cards, "_parent_canvas"):
+            self.scroll_task_cards._parent_canvas.bind(
+                "<Configure>", self._schedule_task_cards_wrap_update, add="+"
+            )
+
+        # 2Б. Контейнер режима «Таблица» (многострочный адаптивный ttk.Treeview + tooltip)
+        self.tree_box = ctk.CTkFrame(left_frame, fg_color="transparent")
+        self.tree_box.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.tree_box.grid_rowconfigure(0, weight=1)
+        self.tree_box.grid_columnconfigure(0, weight=1)
 
         col_ids = [col[0] for col in self.TREE_COLUMNS]
         self.tree = ttk.Treeview(
-            tree_box,
+            self.tree_box,
             columns=col_ids,
             show="headings",
             selectmode="browse",
@@ -6020,7 +6372,7 @@ class LegalPlannerApp(ctk.CTk):
         self.tree.grid(row=0, column=0, sticky="nsew")
 
         for col_id, col_label, col_width, anchor in self.TREE_COLUMNS:
-            stretch = col_id in ("title", "entity_ref", "category")
+            stretch = col_id in ("title", "entity_ref", "category", "priority", "status")
             self.tree.heading(
                 col_id,
                 text=col_label,
@@ -6035,14 +6387,24 @@ class LegalPlannerApp(ctk.CTk):
                 stretch=stretch,
             )
 
-        y_scroll = ctk.CTkScrollbar(tree_box, orientation="vertical", command=self.tree.yview)
+        y_scroll = ctk.CTkScrollbar(self.tree_box, orientation="vertical", command=self.tree.yview)
         y_scroll.grid(row=0, column=1, sticky="ns", padx=(4, 0))
 
-        x_scroll = ctk.CTkScrollbar(tree_box, orientation="horizontal", command=self.tree.xview)
+        x_scroll = ctk.CTkScrollbar(self.tree_box, orientation="horizontal", command=self.tree.xview)
         x_scroll.grid(row=1, column=0, sticky="ew", pady=(4, 0))
 
         self.tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Configure>", self._schedule_tree_adaptive_resize, add="+")
+
+        self._tree_tooltip = TreeviewRowTooltip(
+            self.tree,
+            get_task_by_iid=lambda iid: self._displayed_tasks_by_id.get(int(iid)) if iid.isdigit() else None,
+            get_theme=lambda: self.appearance_mode,
+        )
+
+        # Показываем активный режим реестра (по умолчанию — Карточки)
+        self._apply_registry_view_visibility()
 
     def _build_right_detail_panel(self, parent: tk.Misc) -> None:
         right_frame = ctk.CTkFrame(
@@ -6052,7 +6414,7 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SURFACE_BG,
             border_color=SURFACE_BORDER,
         )
-        right_frame.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        right_frame.grid(row=0, column=0, sticky="nsew", padx=(2, 0))
         right_frame.grid_rowconfigure(1, weight=1)
         right_frame.grid_columnconfigure(0, weight=1)
         self._surface_frames.append(right_frame)
@@ -6669,6 +7031,9 @@ class LegalPlannerApp(ctk.CTk):
         if current_ctk != self.appearance_mode.lower():
             ctk.set_appearance_mode(self.appearance_mode)
         self._apply_theme_styles()
+        if self.registry_view_mode == "cards":
+            self._cards_dirty = True
+            self._render_task_cards(keep_selection_id=self.current_task_id, keep_scroll=True)
         if self.current_task_id is not None:
             self._render_subtasks(self.current_task_id)
             self._render_attachments(self.current_task_id)
@@ -6687,6 +7052,8 @@ class LegalPlannerApp(ctk.CTk):
             return
         try:
             self.db.set_setting("appearance_mode", self.appearance_mode)
+            self.db.set_setting("registry_view_mode", self.registry_view_mode)
+            self.db.set_setting("workspace_split_ratio", f"{self._split_ratio:.3f}")
         except Exception:
             pass
         self.destroy()
@@ -6705,6 +7072,9 @@ class LegalPlannerApp(ctk.CTk):
             text="Тёмная тема" if self.appearance_mode == "Light" else "Светлая тема"
         )
         self._apply_theme_styles()
+        self._cards_dirty = True
+        if self.registry_view_mode == "cards":
+            self._render_task_cards(keep_selection_id=self.current_task_id, keep_scroll=True)
         if self.current_task_id is not None:
             self._render_subtasks(self.current_task_id)
             self._render_attachments(self.current_task_id)
@@ -6717,6 +7087,13 @@ class LegalPlannerApp(ctk.CTk):
         scroll_bg = palette["scroll_bg"]
 
         self.configure(fg_color=palette["app_bg"])
+
+        if hasattr(self, "workspace_paned") and self.workspace_paned.winfo_exists():
+            self.workspace_paned.configure(bg=palette["app_bg"])
+        for ph in ("_left_pane_holder", "_right_pane_holder"):
+            holder = getattr(self, ph, None)
+            if holder is not None and holder.winfo_exists():
+                holder.configure(fg_color=palette["app_bg"])
 
         for surf in self._surface_frames:
             if surf.winfo_exists():
@@ -6767,13 +7144,19 @@ class LegalPlannerApp(ctk.CTk):
         except tk.TclError:
             pass
 
+        try:
+            _line_px = int(tkfont.Font(family="Segoe UI", size=10).metrics("linespace"))
+        except Exception:
+            _line_px = 19
+        _multiline_row_h = max(60, min(84, _line_px * 3 + 12))
+
         self.style.configure(
             "Legal.Treeview",
             background=palette["tree_bg"],
             foreground=palette["tree_fg"],
             fieldbackground=palette["tree_field_bg"],
             borderwidth=0,
-            rowheight=34,
+            rowheight=_multiline_row_h,
             font=("Segoe UI", 10),
         )
         self.style.map(
@@ -6823,15 +7206,17 @@ class LegalPlannerApp(ctk.CTk):
         if tab_seg is not None and tab_seg.winfo_exists():
             tab_seg.configure(corner_radius=18, border_width=4)
 
-        if hasattr(self, "seg_view_mode") and self.seg_view_mode.winfo_exists():
-            self.seg_view_mode.configure(
-                fg_color=palette["tab_seg_bg"],
-                selected_color=palette["tab_sel_bg"],
-                selected_hover_color=palette["tab_sel_hover"],
-                unselected_color=palette["tab_unsel_bg"],
-                unselected_hover_color=palette["tab_unsel_hover"],
-                text_color=palette["tab_text"],
-            )
+        for seg_attr in ("seg_view_mode", "seg_registry_view"):
+            seg_w = getattr(self, seg_attr, None)
+            if seg_w is not None and seg_w.winfo_exists():
+                seg_w.configure(
+                    fg_color=palette["tab_seg_bg"],
+                    selected_color=palette["tab_sel_bg"],
+                    selected_hover_color=palette["tab_sel_hover"],
+                    unselected_color=palette["tab_unsel_bg"],
+                    unselected_hover_color=palette["tab_unsel_hover"],
+                    text_color=palette["tab_text"],
+                )
 
         self._apply_focus_button_style()
         self._update_date_preset_styles()
@@ -6840,6 +7225,17 @@ class LegalPlannerApp(ctk.CTk):
             sf.configure(fg_color=scroll_bg, bg_color=scroll_bg)
             if hasattr(sf, "_parent_canvas"):
                 sf._parent_canvas.configure(bg=scroll_bg)
+        if hasattr(self, "scroll_task_cards") and self.scroll_task_cards.winfo_exists():
+            self.scroll_task_cards.configure(
+                fg_color=scroll_bg,
+                bg_color=palette["surface_bg"],
+            )
+            if hasattr(self.scroll_task_cards, "_parent_frame"):
+                self.scroll_task_cards._parent_frame.configure(
+                    border_color=palette["surface_border"]
+                )
+            if hasattr(self.scroll_task_cards, "_parent_canvas"):
+                self.scroll_task_cards._parent_canvas.configure(bg=scroll_bg)
 
         for lbl in self._card_labels:
             lbl.configure(fg_color=scroll_bg, bg_color=scroll_bg, text_color=palette["label_fg"])
@@ -7144,6 +7540,65 @@ class LegalPlannerApp(ctk.CTk):
         self._refresh_task_list(keep_selection_id=self.current_task_id)
         self._set_status("Фильтры сброшены.")
 
+    def _apply_registry_view_visibility(self) -> None:
+        """Переключает видимость между режимами «Карточки» и «Таблица»."""
+        if self._tree_tooltip is not None:
+            self._tree_tooltip.hide()
+        if self.registry_view_mode == "table":
+            self.cards_sort_bar.grid_remove()
+            self.cards_container.grid_remove()
+            self.tree_box.grid()
+        else:
+            self.tree_box.grid_remove()
+            self.cards_sort_bar.grid()
+            self.cards_container.grid()
+
+    def _on_registry_view_changed(self, value: str) -> None:
+        new_mode = "table" if value == "Таблица" else "cards"
+        if new_mode == self.registry_view_mode:
+            return
+        self.registry_view_mode = new_mode
+        try:
+            self.db.set_setting("registry_view_mode", self.registry_view_mode)
+        except Exception:
+            pass
+        self._apply_registry_view_visibility()
+        if self.registry_view_mode == "cards":
+            if self._cards_dirty:
+                self._render_task_cards(keep_selection_id=self.current_task_id, keep_scroll=False)
+            elif self.current_task_id is not None:
+                self._highlight_selected_task_card(self.current_task_id, scroll_into_view=True)
+            self._schedule_task_cards_wrap_update()
+            self._set_status("Режим реестра: Карточки.")
+        else:
+            if self._table_dirty:
+                self._populate_tree_widget(keep_selection_id=self.current_task_id)
+            elif self.current_task_id is not None:
+                self._select_tree_row_by_id(self.current_task_id)
+            self._schedule_tree_adaptive_resize()
+            self._set_status("Режим реестра: Таблица (многострочная).")
+
+    def _sync_sort_controls_ui(self) -> None:
+        if hasattr(self, "var_card_sort") and hasattr(self, "_card_sort_col_to_label"):
+            lbl = self._card_sort_col_to_label.get(self.sort_column, "№ (ID)")
+            if self.var_card_sort.get() != lbl:
+                self.var_card_sort.set(lbl)
+        if hasattr(self, "btn_card_sort_dir") and self.btn_card_sort_dir.winfo_exists():
+            self.btn_card_sort_dir.configure(
+                text="▼ По убыванию" if self.sort_reverse else "▲ По возрастанию"
+            )
+
+    def _on_card_sort_field_changed(self, chosen_label: str) -> None:
+        col_id = self._card_sort_label_to_col.get(chosen_label, "id")
+        if col_id != self.sort_column:
+            self.sort_column = col_id
+            self.sort_reverse = False
+        self._render_tree_rows(keep_selection_id=self.current_task_id)
+
+    def _toggle_card_sort_direction(self) -> None:
+        self.sort_reverse = not self.sort_reverse
+        self._render_tree_rows(keep_selection_id=self.current_task_id)
+
     def _on_column_sort(self, col_id: str) -> None:
         if self.sort_column == col_id:
             self.sort_reverse = not self.sort_reverse
@@ -7184,6 +7639,56 @@ class LegalPlannerApp(ctk.CTk):
                 suffix = " ▼" if self.sort_reverse else " ▲"
             self.tree.heading(col_id, text=f"{col_label}{suffix}", anchor=anchor)
 
+    def _schedule_tree_adaptive_resize(self, _event: Optional[tk.Event] = None) -> None:
+        if self._tree_resize_after_id is not None:
+            try:
+                self.after_cancel(self._tree_resize_after_id)
+            except tk.TclError:
+                pass
+        self._tree_resize_after_id = self.after(90, self._apply_tree_adaptive_columns)
+
+    def _apply_tree_adaptive_columns(self) -> None:
+        self._tree_resize_after_id = None
+        if not hasattr(self, "tree") or not self.tree.winfo_exists():
+            return
+        if self.registry_view_mode != "table":
+            return
+        try:
+            avail_w = int(self.tree.winfo_width())
+        except tk.TclError:
+            return
+        if avail_w < 300 or abs(avail_w - self._last_tree_width) < 12:
+            return
+        self._last_tree_width = avail_w
+
+        fixed_widths = {"id": 44, "created_at": 88, "deadline": 100, "subtasks": 56}
+        fixed_total = sum(fixed_widths.values())
+        flex_avail = max(560, avail_w - fixed_total - 6)
+        flex_specs = (
+            ("priority", 0.14, 108),
+            ("category", 0.17, 126),
+            ("title", 0.34, 210),
+            ("entity_ref", 0.22, 150),
+            ("status", 0.13, 100),
+        )
+
+        new_widths = dict(fixed_widths)
+        for cid, weight, min_w in flex_specs:
+            new_widths[cid] = max(min_w, int(round(flex_avail * weight)))
+
+        changed = False
+        for cid, w in new_widths.items():
+            if abs(self._tree_col_widths.get(cid, 0) - w) >= 6:
+                changed = True
+            self._tree_col_widths[cid] = w
+            try:
+                self.tree.column(cid, width=w)
+            except tk.TclError:
+                pass
+
+        if changed and self.displayed_tasks:
+            self._populate_tree_widget(keep_selection_id=self.current_task_id)
+
     def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
         created_from_iso, created_to_iso = self._parse_created_date_filters()
         in_completed_view = (self.task_view_mode == "Выполненные") and (not self.focus_mode)
@@ -7201,9 +7706,45 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._render_tree_rows(keep_selection_id=keep_selection_id)
 
-    def _render_tree_rows(self, keep_selection_id: Optional[int] = None) -> None:
-        self._sort_tasks_in_place(self.displayed_tasks)
+    def _update_registry_header_labels(self) -> None:
+        slice_names = {
+            "all": "",
+            "active": "Срез: Все в работе",
+            "burning": "Срез: Горит (<= 3 дн.)",
+            "overdue": "Срез: Просрочено",
+            "procedural": "Срез: Процессуальный срок",
+            "approval": "Срез: На согласовании",
+            "completed": "Срез: Выполнено",
+        }
+        if self.focus_mode:
+            self.lbl_table_header.configure(
+                text=f"Концентрация — В работе ({len(self.displayed_tasks)})"
+            )
+            extra_slice = slice_names.get(self.active_dashboard_filter, "")
+            focus_badge = "Режим концентрации: «В работе»"
+            if extra_slice:
+                focus_badge += f" • {extra_slice}"
+            self.lbl_active_slice.configure(
+                text=focus_badge,
+                text_color=("#d97706", "#fbbf24"),
+            )
+        elif self.task_view_mode == "Выполненные":
+            self.lbl_table_header.configure(text=f"Выполненные ({len(self.displayed_tasks)})")
+            self.lbl_active_slice.configure(
+                text="Раздел: Выполненные",
+                text_color=("#15803d", "#4ade80"),
+            )
+        else:
+            self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
+            self.lbl_active_slice.configure(
+                text=slice_names.get(self.active_dashboard_filter, ""),
+                text_color=("#2563eb", "#60a5fa"),
+            )
+
+    def _populate_tree_widget(self, keep_selection_id: Optional[int] = None) -> None:
+        """Заполняет многострочный ttk.Treeview с автопереносом длинных значений под ширины колонок."""
         self._update_column_headings()
+        w_map = self._tree_col_widths
 
         self._suppress_tree_select = True
         try:
@@ -7221,17 +7762,17 @@ class LegalPlannerApp(ctk.CTk):
 
                 deadline_display = task.get("deadline_ru") or "—"
                 if task["is_overdue"] and task["days_left"] is not None:
-                    deadline_display = f"{deadline_display} ({task['days_left']}д)"
+                    deadline_display = f"{deadline_display}\n({task['days_left']} дн.)"
                 elif task["is_burning"] and task["days_left"] is not None:
                     if task["days_left"] == 0:
-                        deadline_display = f"{deadline_display} (сег.)"
+                        deadline_display = f"{deadline_display}\n(сегодня)"
                     else:
-                        deadline_display = f"{deadline_display} (+{task['days_left']}д)"
+                        deadline_display = f"{deadline_display}\n(+{task['days_left']} дн.)"
 
-                prio_short = (
-                    "Критический (Проц.)"
-                    if task["priority"] == PRIORITIES[3]
-                    else task["priority"]
+                prio_text = (
+                    "Критический\n(Проц. срок)"
+                    if task["priority"] == PRIORITY_PROCEDURAL
+                    else wrap_tree_cell_text(task["priority"], w_map.get("priority", 118), max_lines=2)
                 )
 
                 self.tree.insert(
@@ -7241,49 +7782,15 @@ class LegalPlannerApp(ctk.CTk):
                     values=(
                         task["id"],
                         task.get("created_date_ru") or "—",
-                        prio_short,
+                        prio_text,
                         deadline_display,
-                        task["category"],
-                        task["title"],
-                        task.get("entity_ref") or "—",
-                        task["status"],
+                        wrap_tree_cell_text(task["category"], w_map.get("category", 136), max_lines=3),
+                        wrap_tree_cell_text(task["title"], w_map.get("title", 230), max_lines=3),
+                        wrap_tree_cell_text(task.get("entity_ref") or "—", w_map.get("entity_ref", 168), max_lines=3),
+                        wrap_tree_cell_text(task["status"], w_map.get("status", 108), max_lines=2),
                         task.get("subtasks_label", "—"),
                     ),
                     tags=(row_tag,),
-                )
-
-            slice_names = {
-                "all": "",
-                "active": "Срез: Все в работе",
-                "burning": "Срез: Горит (<= 3 дн.)",
-                "overdue": "Срез: Просрочено",
-                "procedural": "Срез: Процессуальный срок",
-                "approval": "Срез: На согласовании",
-                "completed": "Срез: Выполнено",
-            }
-            if self.focus_mode:
-                self.lbl_table_header.configure(
-                    text=f"Концентрация — В работе ({len(self.displayed_tasks)})"
-                )
-                extra_slice = slice_names.get(self.active_dashboard_filter, "")
-                focus_badge = "Режим концентрации: только «В работе»"
-                if extra_slice:
-                    focus_badge += f" • {extra_slice}"
-                self.lbl_active_slice.configure(
-                    text=focus_badge,
-                    text_color=("#d97706", "#fbbf24"),
-                )
-            elif self.task_view_mode == "Выполненные":
-                self.lbl_table_header.configure(text=f"Выполненные ({len(self.displayed_tasks)})")
-                self.lbl_active_slice.configure(
-                    text="Раздел: Выполненные",
-                    text_color=("#15803d", "#4ade80"),
-                )
-            else:
-                self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
-                self.lbl_active_slice.configure(
-                    text=slice_names.get(self.active_dashboard_filter, ""),
-                    text_color=("#2563eb", "#60a5fa"),
                 )
 
             if keep_selection_id is not None and self.tree.exists(str(keep_selection_id)):
@@ -7291,6 +7798,516 @@ class LegalPlannerApp(ctk.CTk):
                 self.tree.focus(str(keep_selection_id))
         finally:
             self._suppress_tree_select = False
+            self._table_dirty = False
+
+    def _get_task_card_palette(self, task: dict[str, Any], is_selected: bool) -> dict[str, str]:
+        """Возвращает цвета карточки задачи (фон, рамка, левая полоса, текст) под текущую тему."""
+        is_dark = self.appearance_mode == "Dark"
+        if task["is_completed"]:
+            strip = "#16a34a"
+        elif task["is_overdue"]:
+            strip = "#dc2626"
+        elif task["is_burning"]:
+            strip = "#d97706"
+        elif task["priority"] == PRIORITY_PROCEDURAL:
+            strip = "#7c3aed"
+        elif task["status"] == STATUS_IN_PROGRESS:
+            strip = "#2563eb"
+        elif task["status"] == STATUS_APPROVAL:
+            strip = "#0891b2"
+        else:
+            strip = "#64748b"
+
+        if is_selected:
+            bg = "#17253b" if is_dark else "#eff6ff"
+            border = "#3b82f6" if is_dark else "#2563eb"
+            hover_border = border
+        elif task["is_overdue"]:
+            bg = "#2a141a" if is_dark else "#fef2f2"
+            border = "#7f1d1d" if is_dark else "#fca5a5"
+            hover_border = "#ef4444" if is_dark else "#dc2626"
+        elif task["is_burning"]:
+            bg = "#2b2110" if is_dark else "#fffbeb"
+            border = "#92400e" if is_dark else "#fcd34d"
+            hover_border = "#f59e0b" if is_dark else "#d97706"
+        elif task["is_completed"]:
+            bg = "#141923" if is_dark else "#f8fafc"
+            border = "#253041" if is_dark else "#cbd5e1"
+            hover_border = "#475569" if is_dark else "#94a3b8"
+        else:
+            bg = "#1b2230" if is_dark else "#ffffff"
+            border = "#2a3548" if is_dark else "#cbd5e1"
+            hover_border = "#4b6285" if is_dark else "#60a5fa"
+
+        title_fg = ("#94a3b8" if is_dark else "#64748b") if task["is_completed"] else ("#f1f5f9" if is_dark else "#0f172a")
+        meta_fg = "#94a3b8" if is_dark else "#475569"
+        return {
+            "bg": bg,
+            "border": border,
+            "hover_border": hover_border,
+            "strip": strip,
+            "title_fg": title_fg,
+            "meta_fg": meta_fg,
+        }
+
+    def _get_badge_colors(self, kind: str, value: str, task: dict[str, Any]) -> tuple[str, str]:
+        """Возвращает (bg_hex, fg_hex) для бейджей приоритета, статуса, дедлайна и этапов."""
+        is_dark = self.appearance_mode == "Dark"
+        if kind == "priority":
+            if value == PRIORITY_PROCEDURAL:
+                return ("#3b1f5e", "#d8b4fe") if is_dark else ("#ede9fe", "#6d28d9")
+            if value == "Высокий":
+                return ("#431c0d", "#fdba74") if is_dark else ("#ffedd5", "#c2410c")
+            if value == "Средний":
+                return ("#263247", "#cbd5e1") if is_dark else ("#e2e8f0", "#334155")
+            return ("#1f2937", "#94a3b8") if is_dark else ("#f1f5f9", "#64748b")
+
+        if kind == "status":
+            if value == STATUS_IN_PROGRESS:
+                return ("#1e3a5f", "#93c5fd") if is_dark else ("#dbeafe", "#1d4ed8")
+            if value == STATUS_COMPLETED:
+                return ("#14532d", "#86efac") if is_dark else ("#dcfce7", "#15803d")
+            if value == STATUS_APPROVAL:
+                return ("#164e63", "#67e8f9") if is_dark else ("#cffafe", "#0e7490")
+            if value == "Ожидание ответа":
+                return ("#451a03", "#fcd34d") if is_dark else ("#fef3c7", "#b45309")
+            if value == "Новая":
+                return ("#312e81", "#a5b4fc") if is_dark else ("#e0e7ff", "#4338ca")
+            return ("#272e3a", "#94a3b8") if is_dark else ("#e2e8f0", "#475569")
+
+        if kind == "deadline":
+            if task["is_overdue"]:
+                return ("#4c121b", "#fda4af") if is_dark else ("#fee2e2", "#b91c1c")
+            if task["is_burning"]:
+                return ("#452809", "#fcd34d") if is_dark else ("#fef3c7", "#92400e")
+            return ("#232c3d", "#cbd5e1") if is_dark else ("#f1f5f9", "#334155")
+
+        if kind == "subtasks":
+            total = int(task.get("subtasks_total") or 0)
+            done = int(task.get("subtasks_done") or 0)
+            if total > 0 and done >= total:
+                return ("#14532d", "#86efac") if is_dark else ("#dcfce7", "#15803d")
+            return ("#232c3d", "#cbd5e1") if is_dark else ("#f1f5f9", "#334155")
+
+        return ("#232c3d", "#cbd5e1") if is_dark else ("#f1f5f9", "#334155")
+
+    def _schedule_task_cards_wrap_update(self, _event: Optional[tk.Event] = None) -> None:
+        if self._cards_wrap_after_id is not None:
+            try:
+                self.after_cancel(self._cards_wrap_after_id)
+            except tk.TclError:
+                pass
+        self._cards_wrap_after_id = self.after(45, self._update_task_cards_wraplength)
+
+    def _update_task_cards_wraplength(self) -> None:
+        self._cards_wrap_after_id = None
+        if not hasattr(self, "scroll_task_cards") or not self.scroll_task_cards.winfo_exists():
+            return
+        canvas = getattr(self.scroll_task_cards, "_parent_canvas", None)
+        if canvas is None or not canvas.winfo_exists():
+            return
+        try:
+            cw = int(canvas.winfo_width())
+        except tk.TclError:
+            return
+        if cw < 120:
+            return
+        wrap_px = max(240, cw - 52)
+        if abs(wrap_px - self._last_cards_wrap_width) < 6:
+            return
+        self._last_cards_wrap_width = wrap_px
+        for info in self._task_card_widgets.values():
+            for key in ("lbl_title", "lbl_meta"):
+                lbl = info.get(key)
+                if lbl is not None and lbl.winfo_exists():
+                    lbl.configure(wraplength=wrap_px)
+
+    def _restore_cards_scroll(self, offset: float, generation: int) -> None:
+        if generation != self._cards_scroll_restore_gen:
+            return
+        canvas = getattr(self.scroll_task_cards, "_parent_canvas", None)
+        if canvas is not None and canvas.winfo_exists():
+            canvas_scroll_to_offset(canvas, offset)
+
+    def _scroll_task_card_into_view(self, task_id: int) -> None:
+        info = self._task_card_widgets.get(task_id)
+        if not info:
+            return
+        card = info.get("card")
+        canvas = getattr(self.scroll_task_cards, "_parent_canvas", None)
+        if card is None or canvas is None or not card.winfo_exists() or not canvas.winfo_exists():
+            return
+        try:
+            canvas.update_idletasks()
+            c_top = canvas.winfo_rooty()
+            c_h = canvas.winfo_height()
+            w_top = card.winfo_rooty()
+            w_h = card.winfo_height()
+            if w_top < c_top + 6:
+                canvas_scroll_pixels(canvas, w_top - c_top - 10)
+            elif w_top + w_h > c_top + c_h - 6:
+                canvas_scroll_pixels(canvas, (w_top + w_h) - (c_top + c_h) + 10)
+        except tk.TclError:
+            pass
+
+    def _apply_single_card_visuals(self, task_id: int, is_selected: bool, hovered: bool = False) -> None:
+        info = self._task_card_widgets.get(task_id)
+        task = self._displayed_tasks_by_id.get(task_id)
+        if not info or not task:
+            return
+        card = info["card"]
+        if not card.winfo_exists():
+            return
+
+        colors = self._get_task_card_palette(task, is_selected=is_selected)
+        bg = colors["bg"]
+        border = colors["border"] if (is_selected or not hovered) else colors["hover_border"]
+        bw = 2 if is_selected else 1
+
+        card.configure(fg_color=bg, border_color=border, border_width=bw)
+        info["strip"].configure(fg_color=colors["strip"], bg_color=bg)
+        for sub_f in info["bg_frames"]:
+            if sub_f.winfo_exists():
+                sub_f.configure(fg_color=bg, bg_color=bg)
+        for lbl_key, fg_key in (
+            ("lbl_title", "title_fg"),
+            ("lbl_meta", "meta_fg"),
+            ("lbl_created", "meta_fg"),
+        ):
+            lbl = info.get(lbl_key)
+            if lbl is not None and lbl.winfo_exists():
+                lbl.configure(fg_color=bg, bg_color=bg, text_color=colors[fg_key])
+        for pill in info["pills"]:
+            if pill.winfo_exists():
+                pill.configure(bg_color=bg)
+
+    def _highlight_selected_task_card(
+        self,
+        selected_id: Optional[int],
+        scroll_into_view: bool = False,
+    ) -> None:
+        for tid in list(self._task_card_widgets.keys()):
+            self._apply_single_card_visuals(tid, is_selected=(tid == selected_id), hovered=False)
+        if scroll_into_view and selected_id is not None:
+            self.after(30, lambda tid=selected_id: self._scroll_task_card_into_view(tid))
+
+    def _on_task_card_click(self, task_id: int) -> None:
+        self._highlight_selected_task_card(task_id, scroll_into_view=False)
+        iid = str(task_id)
+        if self.tree.exists(iid):
+            self._suppress_tree_select = True
+            try:
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+            finally:
+                self._suppress_tree_select = False
+        self._load_task_into_detail(task_id)
+
+    def _render_task_cards(
+        self,
+        keep_selection_id: Optional[int] = None,
+        keep_scroll: bool = True,
+    ) -> None:
+        """Рендерит реестр задач в виде наглядных карточек с полным отображением всех реквизитов."""
+        self._cards_scroll_restore_gen += 1
+        restore_gen = self._cards_scroll_restore_gen
+        saved_offset = 0.0
+        canvas = getattr(self.scroll_task_cards, "_parent_canvas", None)
+        if keep_scroll and canvas is not None:
+            saved_offset = canvas_scroll_offset(canvas)
+
+        self._task_card_widgets.clear()
+        for child in self.scroll_task_cards.winfo_children():
+            child.destroy()
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+        is_dark = self.appearance_mode == "Dark"
+
+        if not self.displayed_tasks:
+            ctk.CTkLabel(
+                self.scroll_task_cards,
+                text="Задач по выбранным условиям не найдено.\nПопробуйте изменить период дат, фильтры или нажмите «Сбросить».",
+                fg_color=scroll_bg,
+                bg_color=scroll_bg,
+                text_color=palette["muted_text"],
+                justify="center",
+                font=ctk.CTkFont(size=12),
+            ).grid(row=0, column=0, pady=36, padx=16)
+            self._cards_dirty = False
+            return
+
+        cw = 620
+        if canvas is not None and canvas.winfo_exists():
+            try:
+                actual_w = int(canvas.winfo_width())
+                if actual_w >= 260:
+                    cw = actual_w
+            except tk.TclError:
+                pass
+        wrap_px = max(240, cw - 52)
+        self._last_cards_wrap_width = wrap_px
+
+        id_pill_bg, id_pill_fg = ("#1e3a5f", "#93c5fd") if is_dark else ("#dbeafe", "#1d4ed8")
+        file_pill_bg, file_pill_fg = ("#232c3d", "#cbd5e1") if is_dark else ("#f1f5f9", "#475569")
+
+        for idx, task in enumerate(self.displayed_tasks):
+            tid = int(task["id"])
+            is_sel = (keep_selection_id is not None and tid == keep_selection_id)
+            colors = self._get_task_card_palette(task, is_selected=is_sel)
+            bg = colors["bg"]
+
+            card = ctk.CTkFrame(
+                self.scroll_task_cards,
+                corner_radius=10,
+                border_width=2 if is_sel else 1,
+                fg_color=bg,
+                bg_color=scroll_bg,
+                border_color=colors["border"],
+                cursor="hand2",
+            )
+            card.grid(row=idx, column=0, sticky="ew", padx=3, pady=(0, 7))
+            card.grid_columnconfigure(1, weight=1)
+
+            strip = ctk.CTkFrame(
+                card,
+                width=5,
+                height=16,
+                corner_radius=3,
+                fg_color=colors["strip"],
+                bg_color=bg,
+            )
+            strip.grid(row=0, column=0, rowspan=4, sticky="ns", padx=(6, 8), pady=7)
+
+            # Строка 0: #ID, Приоритет, Статус (слева) + Создана (справа)
+            top_row = ctk.CTkFrame(card, fg_color=bg, bg_color=bg)
+            top_row.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(7, 3))
+            top_row.grid_columnconfigure(1, weight=1)
+
+            left_pills = ctk.CTkFrame(top_row, fg_color=bg, bg_color=bg)
+            left_pills.grid(row=0, column=0, sticky="w")
+
+            pills_list: list[ctk.CTkLabel] = []
+
+            lbl_id = ctk.CTkLabel(
+                left_pills,
+                text=f" #{tid} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=id_pill_bg,
+                bg_color=bg,
+                text_color=id_pill_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_id.pack(side="left", padx=(0, 5))
+            pills_list.append(lbl_id)
+
+            prio_label = (
+                "Процессуальный срок"
+                if task["priority"] == PRIORITY_PROCEDURAL
+                else task["priority"]
+            )
+            p_bg, p_fg = self._get_badge_colors("priority", task["priority"], task)
+            lbl_prio = ctk.CTkLabel(
+                left_pills,
+                text=f" {prio_label} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=p_bg,
+                bg_color=bg,
+                text_color=p_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_prio.pack(side="left", padx=(0, 5))
+            pills_list.append(lbl_prio)
+
+            st_bg, st_fg = self._get_badge_colors("status", task["status"], task)
+            lbl_status = ctk.CTkLabel(
+                left_pills,
+                text=f" {task['status']} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=st_bg,
+                bg_color=bg,
+                text_color=st_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_status.pack(side="left")
+            pills_list.append(lbl_status)
+
+            lbl_created = ctk.CTkLabel(
+                top_row,
+                text=f"Создана: {task.get('created_date_ru') or '—'}",
+                font=ctk.CTkFont(size=11),
+                fg_color=bg,
+                bg_color=bg,
+                text_color=colors["meta_fg"],
+                anchor="e",
+                cursor="hand2",
+            )
+            lbl_created.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+            # Строка 1: полное наименование задачи (многострочный перенос, без обрезаний)
+            title_font = ctk.CTkFont(
+                size=13,
+                weight="bold",
+                overstrike=bool(task["is_completed"]),
+            )
+            lbl_title = ctk.CTkLabel(
+                card,
+                text=task["title"],
+                font=title_font,
+                fg_color=bg,
+                bg_color=bg,
+                text_color=colors["title_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=wrap_px,
+                cursor="hand2",
+            )
+            lbl_title.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(1, 3))
+
+            # Строка 2: Категория + Контрагент / Дело / Объект (полный текст с переносом)
+            meta_parts = [f"Категория: {task['category']}"]
+            ent_ref = (task.get("entity_ref") or "").strip()
+            if ent_ref:
+                meta_parts.append(f"Контрагент / Дело: {ent_ref}")
+            lbl_meta = ctk.CTkLabel(
+                card,
+                text="   •   ".join(meta_parts),
+                font=ctk.CTkFont(size=11),
+                fg_color=bg,
+                bg_color=bg,
+                text_color=colors["meta_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=wrap_px,
+                cursor="hand2",
+            )
+            lbl_meta.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(0, 5))
+
+            # Строка 3: Дедлайн, Этапы, Файлы
+            bottom_row = ctk.CTkFrame(card, fg_color=bg, bg_color=bg)
+            bottom_row.grid(row=3, column=1, sticky="ew", padx=(0, 10), pady=(0, 7))
+
+            dl_text = task.get("deadline_ru") or "не задан"
+            if task["is_overdue"] and task["days_left"] is not None:
+                dl_text = f"Дедлайн: {dl_text} (просрочено {abs(task['days_left'])} дн.)"
+            elif task["is_burning"] and task["days_left"] is not None:
+                if task["days_left"] == 0:
+                    dl_text = f"Дедлайн: {dl_text} (сегодня)"
+                else:
+                    dl_text = f"Дедлайн: {dl_text} (ост. {task['days_left']} дн.)"
+            else:
+                dl_text = f"Дедлайн: {dl_text}"
+
+            dl_bg, dl_fg = self._get_badge_colors("deadline", dl_text, task)
+            lbl_dl = ctk.CTkLabel(
+                bottom_row,
+                text=f" {dl_text} ",
+                font=ctk.CTkFont(size=11, weight="bold" if (task["is_overdue"] or task["is_burning"]) else "normal"),
+                fg_color=dl_bg,
+                bg_color=bg,
+                text_color=dl_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_dl.pack(side="left", padx=(0, 6))
+            pills_list.append(lbl_dl)
+
+            sub_bg, sub_fg = self._get_badge_colors("subtasks", "", task)
+            lbl_sub = ctk.CTkLabel(
+                bottom_row,
+                text=f" Этапы: {task.get('subtasks_label', '—')} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=sub_bg,
+                bg_color=bg,
+                text_color=sub_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_sub.pack(side="left", padx=(0, 6))
+            pills_list.append(lbl_sub)
+
+            att_cnt = int(task.get("attachments_count") or 0)
+            if att_cnt > 0:
+                lbl_files = ctk.CTkLabel(
+                    bottom_row,
+                    text=f" Файлов: {att_cnt} ",
+                    font=ctk.CTkFont(size=11),
+                    fg_color=file_pill_bg,
+                    bg_color=bg,
+                    text_color=file_pill_fg,
+                    corner_radius=6,
+                    height=21,
+                    cursor="hand2",
+                )
+                lbl_files.pack(side="left")
+                pills_list.append(lbl_files)
+
+            clickable_widgets = [
+                card, strip, top_row, left_pills, bottom_row,
+                lbl_title, lbl_meta, lbl_created, *pills_list,
+            ]
+            for w in clickable_widgets:
+                w.bind("<Button-1>", lambda _e, t_id=tid: self._on_task_card_click(t_id), add="+")
+
+            def _on_enter(_e: tk.Event, t_id: int = tid) -> None:
+                if t_id != self.current_task_id:
+                    self._apply_single_card_visuals(t_id, is_selected=False, hovered=True)
+
+            def _on_leave(_e: tk.Event, t_id: int = tid, c_ref: ctk.CTkFrame = card) -> None:
+                if t_id == self.current_task_id or not c_ref.winfo_exists():
+                    return
+                try:
+                    px, py = c_ref.winfo_pointerxy()
+                    rx, ry = c_ref.winfo_rootx(), c_ref.winfo_rooty()
+                    if rx <= px <= rx + c_ref.winfo_width() and ry <= py <= ry + c_ref.winfo_height():
+                        return
+                except tk.TclError:
+                    pass
+                self._apply_single_card_visuals(t_id, is_selected=False, hovered=False)
+
+            card.bind("<Enter>", _on_enter, add="+")
+            card.bind("<Leave>", _on_leave, add="+")
+
+            self._task_card_widgets[tid] = {
+                "card": card,
+                "strip": strip,
+                "bg_frames": [top_row, left_pills, bottom_row],
+                "lbl_title": lbl_title,
+                "lbl_meta": lbl_meta,
+                "lbl_created": lbl_created,
+                "lbl_subtasks": lbl_sub,
+                "pills": pills_list,
+            }
+
+        self._cards_dirty = False
+        if keep_scroll and saved_offset > 0:
+            for delay_ms in (20, 120):
+                self.after(
+                    delay_ms,
+                    lambda off=saved_offset, gen=restore_gen: self._restore_cards_scroll(off, gen),
+                )
+
+    def _render_tree_rows(self, keep_selection_id: Optional[int] = None) -> None:
+        self._sort_tasks_in_place(self.displayed_tasks)
+        self._displayed_tasks_by_id = {int(t["id"]): t for t in self.displayed_tasks}
+        self._sync_sort_controls_ui()
+        self._update_registry_header_labels()
+
+        self._cards_dirty = True
+        self._table_dirty = True
+
+        if self.registry_view_mode == "cards":
+            self._render_task_cards(keep_selection_id=keep_selection_id, keep_scroll=True)
+        else:
+            self._populate_tree_widget(keep_selection_id=keep_selection_id)
 
     def _select_tree_row_by_id(self, task_id: int) -> None:
         iid = str(task_id)
@@ -7302,6 +8319,8 @@ class LegalPlannerApp(ctk.CTk):
                 self.tree.see(iid)
             finally:
                 self._suppress_tree_select = False
+        if self.registry_view_mode == "cards":
+            self._highlight_selected_task_card(task_id, scroll_into_view=True)
 
     def _on_tree_select(self, _event: tk.Event) -> None:
         if self._suppress_tree_select:
@@ -7329,6 +8348,8 @@ class LegalPlannerApp(ctk.CTk):
                 self.tree.selection_remove(item)
         finally:
             self._suppress_tree_select = False
+        if self.registry_view_mode == "cards":
+            self._highlight_selected_task_card(None, scroll_into_view=False)
 
         next_free_id = self.db.get_next_free_task_id()
         self.lbl_detail_title.configure(text=f"Новая задача (#{next_free_id})")
@@ -8245,12 +9266,25 @@ class LegalPlannerApp(ctk.CTk):
                 values[sub_col_idx] = label
                 self.tree.item(iid, values=values)
 
+        updated_task: Optional[dict[str, Any]] = None
         for t in self.displayed_tasks:
             if t["id"] == task_id:
                 t["subtasks_done"] = done_cnt
                 t["subtasks_total"] = total_cnt
                 t["subtasks_label"] = label
+                updated_task = t
                 break
+
+        card_info = self._task_card_widgets.get(task_id)
+        if card_info and updated_task is not None:
+            lbl_sub = card_info.get("lbl_subtasks")
+            if lbl_sub is not None and lbl_sub.winfo_exists():
+                sub_bg, sub_fg = self._get_badge_colors("subtasks", "", updated_task)
+                lbl_sub.configure(
+                    text=f" Этапы: {label} ",
+                    fg_color=sub_bg,
+                    text_color=sub_fg,
+                )
 
     def _refresh_subtask_input_colors(self) -> None:
         if not hasattr(self, "txt_new_subtask"):
@@ -8924,6 +9958,12 @@ class LegalPlannerApp(ctk.CTk):
         self.seg_view_mode.set("Активные")
         self._apply_created_months_preset(1, refresh=False)
         self.active_dashboard_filter = "all"
+        stored_reg = self.db.get_setting("registry_view_mode", "").strip().lower()
+        if stored_reg in ("cards", "table"):
+            self.registry_view_mode = stored_reg
+        self.var_registry_view.set("Таблица" if self.registry_view_mode == "table" else "Карточки")
+        self._apply_registry_view_visibility()
+
         self.sort_column = "id"
         self.sort_reverse = False
 
