@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import csv
 import hashlib
@@ -621,8 +622,10 @@ YANDEX_DISK_DB_ZIP: str = "legal_planner_db.zip"
 YANDEX_DISK_META_JSON: str = "legal_planner_cloud_meta.json"
 YANDEX_DISK_PARTIAL_JSON: str = "legal_planner_cloud_partial.json"
 YANDEX_DISK_CHUNKS_DIR: str = "_chunks"
-YANDEX_DISK_CHUNK_SIZE_BYTES: int = 8 * 1024 * 1024  # 8 МБ на часть (быстрое подтверждение без зависаний)
-YANDEX_DISK_MAX_WORKERS: int = 3
+YANDEX_DISK_CHUNK_SIZE_BYTES: int = 2 * 1024 * 1024  # 2 МБ на часть (быстрое прохождение любых сетей/файрволов)
+YANDEX_DISK_FALLBACK_CHUNK_SIZE: int = 512 * 1024    # 512 КБ авто-откат, если сеть режет PUT > 1 МБ
+YANDEX_DISK_MAX_WORKERS: int = 2
+YANDEX_DISK_USER_AGENT: str = f"LegalPlanner/{APP_VERSION}"
 
 
 def _compute_file_chunks(
@@ -630,21 +633,30 @@ def _compute_file_chunks(
     file_sha256: str,
     chunk_size: int = YANDEX_DISK_CHUNK_SIZE_BYTES,
     cancel_event: Optional[threading.Event] = None,
+    start_offset: int = 0,
+    total_length: Optional[int] = None,
+    name_prefix: str = "part",
 ) -> list[dict[str, Any]]:
-    """Разбивает крупный файл (> 8 МБ) на список метаданных частей с offset, size и sha256."""
+    """Разбивает файл (или его диапазон) на список метаданных частей с offset, size и sha256."""
     chunks: list[dict[str, Any]] = []
     chunk_folder = f"{YANDEX_DISK_CHUNKS_DIR}/{file_sha256[:16]}"
-    offset = 0
+    offset = int(start_offset)
+    left_in_range = None if total_length is None else max(0, int(total_length))
     idx = 0
     with open(file_path, "rb") as f:
+        if offset > 0:
+            f.seek(offset)
         while True:
             _check_sync_cancel(cancel_event)
+            if left_in_range is not None and left_in_range <= 0:
+                break
+            to_read = chunk_size if left_in_range is None else min(chunk_size, left_in_range)
             h = hashlib.sha256()
-            remaining = chunk_size
+            remaining = to_read
             read_total = 0
             while remaining > 0:
                 _check_sync_cancel(cancel_event)
-                buf = f.read(min(512 * 1024, remaining))
+                buf = f.read(min(256 * 1024, remaining))
                 if not buf:
                     break
                 h.update(buf)
@@ -659,10 +671,12 @@ def _compute_file_chunks(
                     "offset": offset,
                     "size": read_total,
                     "sha256": h.hexdigest(),
-                    "path": f"{chunk_folder}/part_{idx:04d}.bin",
+                    "path": f"{chunk_folder}/{name_prefix}_{idx:04d}.part",
                 }
             )
             offset += read_total
+            if left_in_range is not None:
+                left_in_range -= read_total
             idx += 1
     return chunks
 
@@ -824,8 +838,10 @@ def _yandex_api_request(
     headers: Optional[dict[str, str]] = None,
     data: Optional[bytes] = None,
     timeout: int = 30,
+    cancel_event: Optional[threading.Event] = None,
 ) -> tuple[int, bytes]:
     """Выполняет авторизованный запрос к REST API Яндекс.Диска с понятной обработкой ошибок."""
+    _check_sync_cancel(cancel_event)
     clean_token = (token or "").strip()
     if not clean_token:
         raise ValueError("Укажите OAuth-токен Яндекс.Диска.")
@@ -833,6 +849,8 @@ def _yandex_api_request(
     req_headers: dict[str, str] = {
         "Authorization": f"OAuth {clean_token}",
         "Accept": "application/json",
+        "User-Agent": YANDEX_DISK_USER_AGENT,
+        "Connection": "close",
     }
     if headers:
         req_headers.update(headers)
@@ -840,7 +858,11 @@ def _yandex_api_request(
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method.upper())
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
+            _register_active_conn(cancel_event, resp)
+            try:
+                return int(resp.status), resp.read()
+            finally:
+                _unregister_active_conn(cancel_event, resp)
     except urllib.error.HTTPError as exc:
         body = b""
         try:
@@ -872,10 +894,14 @@ def _yandex_api_request(
             f"Ошибка Яндекс.Диска (HTTP {code})" + (f": {detail}" if detail else ".")
         ) from exc
     except urllib.error.URLError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
         raise RuntimeError(
             f"Не удалось подключиться к Яндекс.Диску. Проверьте интернет-соединение.\nДетали: {exc.reason}"
         ) from exc
     except OSError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
         raise RuntimeError(f"Сетевая ошибка при обращении к Яндекс.Диску: {exc}") from exc
 
 
@@ -900,9 +926,79 @@ def _is_retryable_yandex_error(exc: Exception) -> bool:
     if isinstance(exc, (TimeoutError, socket.timeout, http.client.HTTPException, OSError, urllib.error.URLError)):
         return True
     msg = str(exc)
-    for transient_code in ("HTTP 408", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "timed out", "Сетевая ошибка", "подключиться"):
+    for transient_code in (
+        "HTTP 408", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+        "timed out", "Сетевая ошибка", "подключиться", "Remote end closed",
+    ):
         if transient_code in msg:
             return True
+    return False
+
+
+def _resolve_system_proxy(target_url: str) -> Optional[tuple[str, int, dict[str, str]]]:
+    """Определяет системный HTTP/HTTPS прокси Windows (если настроен) с учётом proxy_bypass."""
+    parsed = urllib.parse.urlsplit(target_url)
+    host = parsed.hostname or ""
+    if not host:
+        return None
+    try:
+        if urllib.request.proxy_bypass(host):
+            return None
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return None
+    scheme = parsed.scheme.lower()
+    proxy_raw = proxies.get(scheme) or proxies.get("https") or proxies.get("http")
+    if not proxy_raw:
+        return None
+    if "://" not in proxy_raw:
+        proxy_raw = f"http://{proxy_raw}"
+    p = urllib.parse.urlsplit(proxy_raw)
+    if not p.hostname:
+        return None
+    tunnel_headers: dict[str, str] = {}
+    if p.username is not None:
+        creds = f"{urllib.parse.unquote(p.username)}:{urllib.parse.unquote(p.password or '')}"
+        b64 = base64.b64encode(creds.encode("utf-8")).decode("ascii")
+        tunnel_headers["Proxy-Authorization"] = f"Basic {b64}"
+    default_p = 443 if p.scheme.lower() == "https" else 80
+    return p.hostname, int(p.port or default_p), tunnel_headers
+
+
+def _yandex_verify_remote_file(
+    token: str,
+    remote_path: str,
+    expected_size: int,
+    expected_sha256: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> bool:
+    """
+    Проверяет на Яндекс.Диске, сохранился ли файл/часть фактически (например, если
+    HTTP-ответ 201 потерялся в NAT/файрволе после отправки последнего байта).
+    """
+    q = urllib.parse.urlencode({"path": remote_path, "fields": "size,sha256"})
+    url = f"{YANDEX_DISK_API_BASE}/resources?{q}"
+    for check_idx in range(2):
+        _check_sync_cancel(cancel_event)
+        try:
+            status, body = _yandex_api_request("GET", url, token, timeout=15, cancel_event=cancel_event)
+            if status == 200:
+                info = json.loads(body.decode("utf-8", errors="replace"))
+                rem_size = int(info.get("size", -1))
+                rem_sha = str(info.get("sha256") or "").strip().lower()
+                if rem_size == int(expected_size):
+                    if not expected_sha256 or not rem_sha or rem_sha == expected_sha256.strip().lower():
+                        return True
+        except SyncCancelledError:
+            raise
+        except Exception:
+            pass
+        if check_idx == 0:
+            if cancel_event is not None:
+                if cancel_event.wait(1.2):
+                    raise SyncCancelledError("Операция переноса отменена пользователем.")
+            else:
+                time.sleep(1.2)
     return False
 
 
@@ -911,107 +1007,137 @@ def _yandex_upload_file_stream(
     local_file_path: str,
     on_chunk: Optional[Callable[[int, int], None]] = None,
     on_waiting_response: Optional[Callable[[], None]] = None,
-    chunk_size: int = 128 * 1024,
+    chunk_size: int = 64 * 1024,
     cancel_event: Optional[threading.Event] = None,
     offset: int = 0,
     length: Optional[int] = None,
+    send_timeout: int = 30,
+    response_timeout: int = 25,
 ) -> None:
     """
     Потоково загружает файл (или его часть offset..offset+length) по pre-signed URL Яндекс.Диска:
-      - Отправляет Connection: close (исключает зависание на keep-alive в resp.read);
-      - Ограничивает SO_SNDBUF (128 КБ), чтобы прогресс отражал реальную отправку в сеть;
-      - Поддерживает мгновенный разрыв сокета при отмене и таймаут ожидания ответа сервера.
+      - Сохраняет системный Windows TCP Auto-Tuning (не режет SO_SNDBUF);
+      - Поддерживает системный прокси Windows, HTTP-редиректы (301/302/307/308) и Connection: close;
+      - Поддерживает мгновенный разрыв сокета при отмене и быстрое обнаружение зависания ответа.
     """
     total_file_size = os.path.getsize(local_file_path)
     file_size = total_file_size - offset if length is None else min(int(length), max(0, total_file_size - offset))
-    parsed = urllib.parse.urlsplit(upload_href)
-    if parsed.scheme.lower() == "https":
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-            parsed.hostname or "",
-            parsed.port or 443,
-            timeout=45,
-        )
-    else:
-        conn = http.client.HTTPConnection(
-            parsed.hostname or "",
-            parsed.port or 80,
-            timeout=45,
-        )
 
-    target_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-    sent = 0
-    _register_active_conn(cancel_event, conn)
-    try:
+    current_url = upload_href
+    for _redirect_hop in range(4):
         _check_sync_cancel(cancel_event)
-        conn.connect()
-        if conn.sock is not None:
-            try:
-                conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
-            except OSError:
-                pass
-            try:
-                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
+        parsed = urllib.parse.urlsplit(current_url)
+        is_https = parsed.scheme.lower() == "https"
+        target_host = parsed.hostname or ""
+        target_port = int(parsed.port or (443 if is_https else 80))
+        target_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
 
-        conn.putrequest("PUT", target_path)
-        conn.putheader("Content-Length", str(file_size))
-        conn.putheader("Content-Type", "application/octet-stream")
-        conn.putheader("Connection", "close")
-        conn.endheaders()
+        proxy_info = _resolve_system_proxy(current_url)
+        if proxy_info is not None:
+            proxy_host, proxy_port, tunnel_headers = proxy_info
+            if is_https:
+                conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                    proxy_host, proxy_port, timeout=send_timeout
+                )
+                conn.set_tunnel(target_host, target_port, headers=tunnel_headers or None)
+                req_target = target_path
+            else:
+                conn = http.client.HTTPConnection(
+                    proxy_host, proxy_port, timeout=send_timeout
+                )
+                req_target = current_url
+        else:
+            if is_https:
+                conn = http.client.HTTPSConnection(
+                    target_host, target_port, timeout=send_timeout
+                )
+            else:
+                conn = http.client.HTTPConnection(
+                    target_host, target_port, timeout=send_timeout
+                )
+            req_target = target_path
 
-        with open(local_file_path, "rb") as f:
-            if offset > 0:
-                f.seek(offset)
-            remaining = file_size
-            while remaining > 0:
-                _check_sync_cancel(cancel_event)
-                buf = f.read(min(chunk_size, remaining))
-                if not buf:
-                    break
-                conn.send(buf)
-                n = len(buf)
-                sent += n
-                remaining -= n
-                if on_chunk is not None:
-                    on_chunk(sent, max(1, file_size))
+        sent = 0
+        _register_active_conn(cancel_event, conn)
+        try:
+            _check_sync_cancel(cancel_event)
+            conn.connect()
+            if conn.sock is not None:
+                try:
+                    conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
 
-        _check_sync_cancel(cancel_event)
-        if on_waiting_response is not None:
-            on_waiting_response()
+            conn.putrequest("PUT", req_target)
+            conn.putheader("Content-Length", str(file_size))
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("User-Agent", YANDEX_DISK_USER_AGENT)
+            conn.putheader("Connection", "close")
+            if proxy_info is not None and (not is_https) and proxy_info[2]:
+                for hk, hv in proxy_info[2].items():
+                    conn.putheader(hk, hv)
+            conn.endheaders()
 
-        # Таймаут ожидания ответа сервера (для частей <= 8 МБ хватает 40 сек)
-        if conn.sock is not None:
-            try:
-                conn.sock.settimeout(40)
-            except OSError:
-                pass
+            with open(local_file_path, "rb") as f:
+                if offset > 0:
+                    f.seek(offset)
+                remaining = file_size
+                while remaining > 0:
+                    _check_sync_cancel(cancel_event)
+                    buf = f.read(min(chunk_size, remaining))
+                    if not buf:
+                        break
+                    conn.send(buf)
+                    n = len(buf)
+                    sent += n
+                    remaining -= n
+                    if on_chunk is not None:
+                        on_chunk(sent, max(1, file_size))
 
-        resp = conn.getresponse()
-        resp_body = b""
-        if resp.status not in (200, 201, 202, 204):
-            try:
-                resp_body = resp.read(2048)
-            except Exception:
+            _check_sync_cancel(cancel_event)
+            if on_waiting_response is not None:
+                on_waiting_response()
+
+            if conn.sock is not None:
+                try:
+                    conn.sock.settimeout(response_timeout)
+                except OSError:
+                    pass
+
+            resp = conn.getresponse()
+            if resp.status in (301, 302, 303, 307, 308):
+                loc = resp.getheader("Location")
+                if loc:
+                    current_url = urllib.parse.urljoin(current_url, loc)
+                    continue
+
+            if resp.status not in (200, 201, 202, 204):
                 resp_body = b""
-            raise RuntimeError(
-                f"Ошибка загрузки файла на Яндекс.Диск (HTTP {resp.status}): "
-                f"{resp_body.decode('utf-8', errors='replace')[:200]}"
-            )
-        # Для 201/202/204 читаем только если есть явный небольшой Content-Length
-        cl_hdr = resp.getheader("Content-Length")
-        if cl_hdr and cl_hdr.isdigit() and 0 < int(cl_hdr) <= 4096:
-            try:
-                resp.read(int(cl_hdr))
-            except Exception:
-                pass
-    except Exception:
-        if cancel_event is not None and cancel_event.is_set():
-            raise SyncCancelledError("Операция переноса отменена пользователем.")
-        raise
-    finally:
-        _unregister_active_conn(cancel_event, conn)
-        conn.close()
+                try:
+                    resp_body = resp.read(2048)
+                except Exception:
+                    resp_body = b""
+                raise RuntimeError(
+                    f"Ошибка загрузки файла на Яндекс.Диск (HTTP {resp.status}): "
+                    f"{resp_body.decode('utf-8', errors='replace')[:200]}"
+                )
+
+            cl_hdr = resp.getheader("Content-Length")
+            if cl_hdr and cl_hdr.isdigit() and 0 < int(cl_hdr) <= 4096:
+                try:
+                    resp.read(int(cl_hdr))
+                except Exception:
+                    pass
+            return
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Операция переноса отменена пользователем.")
+            raise
+        finally:
+            _unregister_active_conn(cancel_event, conn)
+            conn.close()
+
+    raise RuntimeError("Превышено число перенаправлений при загрузке файла на Яндекс.Диск.")
 
 
 def _yandex_download_file_stream(
@@ -1025,7 +1151,7 @@ def _yandex_download_file_stream(
     _check_sync_cancel(cancel_event)
     req = urllib.request.Request(
         download_href,
-        headers={"Connection": "close"},
+        headers={"Connection": "close", "User-Agent": YANDEX_DISK_USER_AGENT},
         method="GET",
     )
     downloaded = 0
@@ -1059,8 +1185,10 @@ def _yandex_ensure_remote_folder(
     token: str,
     remote_folder: str,
     created_cache: Optional[set[str]] = None,
+    cache_lock: Optional[threading.Lock] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> str:
-    """Создает цепочку папок на Яндекс.Диске, кэшируя уже созданные пути."""
+    """Создает цепочку папок на Яндекс.Диске, потокобезопасно кэшируя уже созданные пути."""
     norm = normalize_yandex_disk_folder(remote_folder)
     prefix = "app:/" if norm.startswith("app:/") else "disk:/"
     rel = norm[len(prefix):].strip("/")
@@ -1069,17 +1197,50 @@ def _yandex_ensure_remote_folder(
 
     current = prefix.rstrip("/")
     for part in rel.split("/"):
+        _check_sync_cancel(cancel_event)
         current = f"{current}/{part}"
-        if created_cache is not None and current in created_cache:
-            continue
-        q = urllib.parse.urlencode({"path": current})
-        status, _body = _yandex_api_request(
-            "PUT", f"{YANDEX_DISK_API_BASE}/resources?{q}", token
-        )
-        if status not in (201, 200, 409):
-            raise RuntimeError(f"Не удалось создать папку на Яндекс.Диске: {current} (HTTP {status}).")
         if created_cache is not None:
-            created_cache.add(current)
+            if cache_lock is not None:
+                with cache_lock:
+                    if current in created_cache:
+                        continue
+            elif current in created_cache:
+                continue
+
+        q = urllib.parse.urlencode({"path": current})
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                status, _body = _yandex_api_request(
+                    "PUT",
+                    f"{YANDEX_DISK_API_BASE}/resources?{q}",
+                    token,
+                    cancel_event=cancel_event,
+                )
+                if status not in (201, 200, 409):
+                    raise RuntimeError(
+                        f"Не удалось создать папку на Яндекс.Диске: {current} (HTTP {status})."
+                    )
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= 2 or not _is_retryable_yandex_error(exc):
+                    raise
+                if cancel_event is not None:
+                    if cancel_event.wait(1.0 * (attempt + 1)):
+                        raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+                else:
+                    time.sleep(1.0 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
+
+        if created_cache is not None:
+            if cache_lock is not None:
+                with cache_lock:
+                    created_cache.add(current)
+            else:
+                created_cache.add(current)
     return norm
 
 
@@ -1089,23 +1250,41 @@ def _yandex_upload_local_file(
     local_file_path: str,
     on_chunk: Optional[Callable[[int, int], None]] = None,
     on_waiting_response: Optional[Callable[[], None]] = None,
+    on_verifying: Optional[Callable[[], None]] = None,
     on_retry: Optional[Callable[[int, int, Exception], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     max_attempts: int = 3,
     offset: int = 0,
     length: Optional[int] = None,
+    expected_sha256: Optional[str] = None,
 ) -> None:
     """
-    Запрашивает pre-signed upload URL и загружает локальный файл на Яндекс.Диск
-    с автоматическими повторами при обрыве, таймауте или временной ошибке сервера.
+    Запрашивает pre-signed upload URL и загружает локальный файл (или его часть) на Яндекс.Диск:
+      - При таймауте/обрыве после отправки всех байт сначала проверяет через API, не сохранился ли
+        файл на Яндекс.Диске фактически (исключает зацикливание при потере ответа HTTP 201);
+      - При временных сетевых/серверных сбоях автоматически повторяет загрузку со свежим URL.
     """
+    total_file_size = os.path.getsize(local_file_path)
+    expected_size = total_file_size - offset if length is None else min(int(length), max(0, total_file_size - offset))
+
     last_exc: Optional[Exception] = None
     for attempt in range(1, max(1, max_attempts) + 1):
         _check_sync_cancel(cancel_event)
+        reached_wait = False
+
+        def _wrapped_wait() -> None:
+            nonlocal reached_wait
+            reached_wait = True
+            if on_waiting_response is not None:
+                on_waiting_response()
+
         try:
             q_up = urllib.parse.urlencode({"path": remote_path, "overwrite": "true"})
             status, body = _yandex_api_request(
-                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_up}", token
+                "GET",
+                f"{YANDEX_DISK_API_BASE}/resources/upload?{q_up}",
+                token,
+                cancel_event=cancel_event,
             )
             if status != 200:
                 raise RuntimeError(
@@ -1118,7 +1297,7 @@ def _yandex_upload_local_file(
                 upload_href,
                 local_file_path,
                 on_chunk=on_chunk,
-                on_waiting_response=on_waiting_response,
+                on_waiting_response=_wrapped_wait,
                 cancel_event=cancel_event,
                 offset=offset,
                 length=length,
@@ -1127,6 +1306,20 @@ def _yandex_upload_local_file(
         except Exception as exc:
             if cancel_event is not None and cancel_event.is_set():
                 raise SyncCancelledError("Операция переноса отменена пользователем.") from exc
+
+            # Если все байты уже были отправлены, но ответ 201 потерялся/завис — проверяем на сервере
+            if reached_wait and _is_retryable_yandex_error(exc):
+                if on_verifying is not None:
+                    on_verifying()
+                if _yandex_verify_remote_file(
+                    token,
+                    remote_path,
+                    expected_size=expected_size,
+                    expected_sha256=expected_sha256,
+                    cancel_event=cancel_event,
+                ):
+                    return
+
             last_exc = exc
             if attempt >= max_attempts or not _is_retryable_yandex_error(exc):
                 raise
@@ -1159,7 +1352,10 @@ def _yandex_download_remote_file(
         try:
             q_dl = urllib.parse.urlencode({"path": remote_path})
             status, body = _yandex_api_request(
-                "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_dl}", token
+                "GET",
+                f"{YANDEX_DISK_API_BASE}/resources/download?{q_dl}",
+                token,
+                cancel_event=cancel_event,
             )
             if status == 404:
                 raise FileNotFoundError(f"Файл не найден на Яндекс.Диске: {remote_path}")
@@ -4973,7 +5169,7 @@ class DatabaseManager:
         }
 
     # -------------------------------------------------------------------------
-    # Прямой перенос данных в облако (Яндекс.Диск REST API — инкрементальный + чанки 8 МБ)
+    # Прямой перенос данных в облако (Яндекс.Диск REST API — инкрементальный + 2 МБ чанки + авто-откат 512 КБ)
     # -------------------------------------------------------------------------
 
     def export_to_yandex_disk(
@@ -4984,13 +5180,14 @@ class DatabaseManager:
         cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         """
-        Быстрый инкрементальный перенос данных на Яндекс.Диск:
+        Надёжный инкрементальный перенос данных на Яндекс.Диск:
           1. Сравнивает локальные вложения (SHA-256 + размер) с облачным манифестом;
-          2. Мелкие файлы (<= 8 МБ) загружаются напрямую в attachments/;
-          3. Крупные файлы (> 8 МБ, например архивы .7z/.zip/.pdf) автоматически режутся на части по 8 МБ
-             и отправляются параллельно в 3 потока в _chunks/<hash>/ — это исключает зависание
-             Яндекс.Диска на подтверждении одного большого PUT и позволяет докачивать по частям;
-          4. Загружается компактный архив БД (legal_planner_db.zip) и публикуется итоговый манифест.
+          2. Файлы <= 2 МБ отправляются напрямую в attachments/, файлы > 2 МБ автоматически
+             режутся на части по 2 МБ (_chunks/<hash>/part_XXXX.part) в 2 потока;
+          3. При потере ответа HTTP 201 после отправки всех байт проверяет факт сохранения
+             на Яндекс.Диске через API; если сеть/файрвол режет 2-МБ PUT — автоматически
+             дробит проблемный блок на части по 512 КБ и докачивает их последовательно;
+          4. Периодически сохраняет контрольную точку докачки и в финале публикует манифест.
         """
         def _emit(ratio: float, msg: str) -> None:
             if progress_callback is not None:
@@ -5015,7 +5212,14 @@ class DatabaseManager:
 
         _emit(0.06, f"Сверка с Яндекс.Диском ({norm_folder})...")
         folder_cache: set[str] = set()
-        _yandex_ensure_remote_folder(token, norm_folder, created_cache=folder_cache)
+        folder_cache_lock = threading.Lock()
+        _yandex_ensure_remote_folder(
+            token,
+            norm_folder,
+            created_cache=folder_cache,
+            cache_lock=folder_cache_lock,
+            cancel_event=cancel_event,
+        )
 
         remote_meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_META_JSON}") or {}
         partial_meta = _yandex_read_json(token, f"{base_prefix}/{YANDEX_DISK_PARTIAL_JSON}") or {}
@@ -5028,7 +5232,7 @@ class DatabaseManager:
         if isinstance(partial_meta.get("attachments"), dict):
             remote_att_map.update(partial_meta["attachments"])
 
-        # Карта уже загруженных 8-МБ частей (из основного манифеста и из чекпоинта докачки)
+        # Карта уже загруженных частей (из основного манифеста и из чекпоинта докачки)
         remote_chunks_map: dict[str, dict[str, Any]] = {}
         for rec in remote_att_map.values():
             if isinstance(rec, dict) and rec.get("chunked") and isinstance(rec.get("chunks"), list):
@@ -5046,9 +5250,10 @@ class DatabaseManager:
                         "sha256": str(cinfo.get("sha256", "")),
                     }
 
-        # Формируем финальный манифест и плоскую очередь элементарных передач (каждая <= 8 МБ)
+        # Формируем финальный манифест и плоскую очередь элементарных передач (каждая <= 2 МБ)
         final_att_meta: dict[str, dict[str, Any]] = {}
         transfer_units: list[dict[str, Any]] = []
+        queued_remote_keys: set[str] = set()
         skipped_files = 0
         changed_files_count = 0
 
@@ -5063,19 +5268,17 @@ class DatabaseManager:
             )
 
             if f_size > YANDEX_DISK_CHUNK_SIZE_BYTES:
-                # Крупный файл (> 8 МБ): проверяем/строим список 8-МБ частей
                 if is_same_file and rem.get("chunked") and isinstance(rem.get("chunks"), list):
                     final_att_meta[rel_p] = {
                         "size": f_size,
                         "sha256": f_sha,
                         "chunked": True,
-                        "chunks": rem["chunks"],
+                        "chunks": list(rem["chunks"]),
                     }
                     skipped_files += 1
                     continue
 
                 if is_same_file and not rem.get("chunked"):
-                    # Файл уже загружен целиком ранее — не перезаливаем
                     final_att_meta[rel_p] = {"size": f_size, "sha256": f_sha}
                     skipped_files += 1
                     continue
@@ -5108,11 +5311,16 @@ class DatabaseManager:
                         and str(rem_ch.get("sha256", "")) == str(ch["sha256"])
                     ):
                         continue
+                    if cpath in queued_remote_keys:
+                        continue
+                    queued_remote_keys.add(cpath)
                     transfer_units.append(
                         {
                             "kind": "chunk",
                             "key": cpath,
                             "rel_p": rel_p,
+                            "file_sha256": f_sha,
+                            "chunk_index": int(ch["index"]),
                             "remote_rel": cpath,
                             "abs_path": info["abs_path"],
                             "offset": int(ch["offset"]),
@@ -5132,6 +5340,8 @@ class DatabaseManager:
                             "kind": "file",
                             "key": rel_p,
                             "rel_p": rel_p,
+                            "file_sha256": f_sha,
+                            "chunk_index": 0,
                             "remote_rel": rel_p,
                             "abs_path": info["abs_path"],
                             "offset": 0,
@@ -5141,28 +5351,11 @@ class DatabaseManager:
                         }
                     )
 
-        # Крупные части/файлы ставим первыми для равномерной загрузки всех 3 потоков
-        transfer_units.sort(key=lambda u: (-int(u["size"]), u["remote_rel"]))
-
-        # Собираем устаревшие удалённые ресурсы (обычные файлы и неиспользуемые чанки)
-        active_remote_paths: set[str] = set()
-        for rel_p, meta_rec in final_att_meta.items():
-            if meta_rec.get("chunked"):
-                for ch in meta_rec.get("chunks", []):
-                    active_remote_paths.add(str(ch["path"]))
-            else:
-                active_remote_paths.add(rel_p)
-
-        obsolete_remote_paths: list[str] = []
-        for old_rel, old_rec in remote_att_map.items():
-            if isinstance(old_rec, dict) and old_rec.get("chunked"):
-                for ch in old_rec.get("chunks", []):
-                    cp = str(ch.get("path", ""))
-                    if cp and cp not in active_remote_paths:
-                        obsolete_remote_paths.append(cp)
-            else:
-                if old_rel not in active_remote_paths:
-                    obsolete_remote_paths.append(old_rel)
+        # Сначала обычные файлы (по возрастанию размера -> мгновенный прогресс и чекпоинт),
+        # затем последовательно 2-МБ части крупных файлов.
+        transfer_units.sort(
+            key=lambda u: (0 if u["kind"] == "file" else 1, int(u["size"]), u["remote_rel"])
+        )
 
         # Готовим компактный архив только с БД (обычно 50–500 КБ)
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -5202,9 +5395,15 @@ class DatabaseManager:
                 )
                 for rdir in needed_dirs:
                     _check_sync_cancel(cancel_event)
-                    _yandex_ensure_remote_folder(token, rdir, created_cache=folder_cache)
+                    _yandex_ensure_remote_folder(
+                        token,
+                        rdir,
+                        created_cache=folder_cache,
+                        cache_lock=folder_cache_lock,
+                        cancel_event=cancel_event,
+                    )
 
-            # 2. Параллельная загрузка (каждый элемент <= 8 МБ -> быстрый отклик без зависаний)
+            # 2. Загрузка в 2 потока (каждый элемент <= 2 МБ + проверка 201 + авто-откат на 512 КБ)
             uploaded_map_lock = threading.Lock()
             uploaded_partial_files: dict[str, dict[str, Any]] = dict(remote_att_map)
             uploaded_partial_chunks: dict[str, dict[str, Any]] = dict(remote_chunks_map)
@@ -5212,7 +5411,9 @@ class DatabaseManager:
             completed_bytes = 0
             completed_units = 0
             last_checkpoint_units = 0
+            last_checkpoint_ts = time.monotonic()
             transfer_started_at = time.monotonic()
+            prefer_small_chunks = False
 
             def _emit_transfer_progress(status_note: Optional[str] = None) -> None:
                 with uploaded_map_lock:
@@ -5231,13 +5432,19 @@ class DatabaseManager:
                         f"{format_file_size(cur_bytes)} / {format_file_size(total_transfer_bytes)} • {speed_str}",
                     )
 
-            def _upload_unit(unit: dict[str, Any]) -> None:
-                nonlocal completed_bytes, completed_units, last_checkpoint_units
-                _check_sync_cancel(cancel_event)
+            def _upload_with_adaptive_fallback(unit: dict[str, Any], short_disp: str) -> Optional[list[dict[str, Any]]]:
+                """
+                Загружает элемент (<= 2 МБ). Если 2 попытки не прошли по таймауту/сети и сервер
+                подтвердил, что файл не сохранился, автоматически дробит этот элемент на 512-КБ
+                подчасти и переключает остальные крупные блоки на 512 КБ без повторных таймаутов.
+                """
+                nonlocal prefer_small_chunks
                 ukey = unit["key"]
                 remote_path = f"{base_prefix}/{unit['remote_rel']}"
-                disp = unit["display"]
-                short_disp = disp if len(disp) <= 36 else (disp[:33] + "...")
+                unit_size = int(unit["size"])
+                can_subsplit = unit_size > YANDEX_DISK_FALLBACK_CHUNK_SIZE
+                with uploaded_map_lock:
+                    skip_large_put = prefer_small_chunks and can_subsplit
 
                 def _on_chunk(sent_so_far: int, _tot: int) -> None:
                     with uploaded_map_lock:
@@ -5247,10 +5454,18 @@ class DatabaseManager:
                 def _on_waiting() -> None:
                     with uploaded_map_lock:
                         done_u = completed_units
-                    if done_u >= total_units - 1:
+                        active_cnt = len(in_flight_sent)
+                    if done_u >= total_units - 1 or active_cnt <= 1:
                         _emit_transfer_progress(
                             f"Подтверждение Яндекс.Диска ({done_u}/{total_units}): {short_disp}..."
                         )
+
+                def _on_verifying() -> None:
+                    with uploaded_map_lock:
+                        done_u = completed_units
+                    _emit_transfer_progress(
+                        f"Проверка сохранения ({done_u}/{total_units}): {short_disp}..."
+                    )
 
                 def _on_retry(next_attempt: int, max_att: int, _err: Exception) -> None:
                     with uploaded_map_lock:
@@ -5259,28 +5474,152 @@ class DatabaseManager:
                         f"Повтор загрузки ({next_attempt}/{max_att}): {short_disp}..."
                     )
 
-                try:
+                if not skip_large_put:
+                    try:
+                        _yandex_upload_local_file(
+                            token,
+                            remote_path,
+                            unit["abs_path"],
+                            on_chunk=_on_chunk,
+                            on_waiting_response=_on_waiting,
+                            on_verifying=_on_verifying,
+                            on_retry=_on_retry,
+                            cancel_event=cancel_event,
+                            max_attempts=2 if can_subsplit else 3,
+                            offset=int(unit["offset"]),
+                            length=unit_size,
+                            expected_sha256=str(unit["sha256"]),
+                        )
+                        return None
+                    except Exception as exc:
+                        if (
+                            isinstance(exc, SyncCancelledError)
+                            or (cancel_event is not None and cancel_event.is_set())
+                            or (not can_subsplit)
+                            or (not _is_retryable_yandex_error(exc))
+                        ):
+                            raise
+                    with uploaded_map_lock:
+                        prefer_small_chunks = True
+
+                # Адаптивный откат на 512 КБ подчасти (для сетей/файрволов с жёстким лимитом PUT)
+                _emit_transfer_progress(
+                    f"Дробление на 512 КБ ({short_disp})..."
+                )
+                sub_prefix = (
+                    f"part_{int(unit['chunk_index']):04d}_sub"
+                    if unit["kind"] == "chunk"
+                    else "file_sub"
+                )
+                sub_chunks = _compute_file_chunks(
+                    unit["abs_path"],
+                    str(unit["file_sha256"]),
+                    chunk_size=YANDEX_DISK_FALLBACK_CHUNK_SIZE,
+                    cancel_event=cancel_event,
+                    start_offset=int(unit["offset"]),
+                    total_length=unit_size,
+                    name_prefix=sub_prefix,
+                )
+                chunk_dir_remote = f"{base_prefix}/{YANDEX_DISK_CHUNKS_DIR}/{str(unit['file_sha256'])[:16]}"
+                _yandex_ensure_remote_folder(
+                    token,
+                    chunk_dir_remote,
+                    created_cache=folder_cache,
+                    cache_lock=folder_cache_lock,
+                    cancel_event=cancel_event,
+                )
+
+                sub_sent_done = 0
+                for s_idx, sch in enumerate(sub_chunks, start=1):
+                    _check_sync_cancel(cancel_event)
+                    sch_remote = f"{base_prefix}/{sch['path']}"
+                    rem_sub = remote_chunks_map.get(sch["path"])
+                    if (
+                        isinstance(rem_sub, dict)
+                        and int(rem_sub.get("size", -1)) == int(sch["size"])
+                        and str(rem_sub.get("sha256", "")) == str(sch["sha256"])
+                    ):
+                        sub_sent_done += int(sch["size"])
+                        with uploaded_map_lock:
+                            in_flight_sent[ukey] = sub_sent_done
+                        _emit_transfer_progress()
+                        continue
+
+                    def _on_sub_chunk(s_so_far: int, _t: int, base_s: int = sub_sent_done) -> None:
+                        with uploaded_map_lock:
+                            in_flight_sent[ukey] = base_s + s_so_far
+                        _emit_transfer_progress()
+
+                    def _on_sub_retry(na: int, ma: int, _e: Exception, si: int = s_idx) -> None:
+                        _emit_transfer_progress(
+                            f"Повтор 512 КБ ({si}/{len(sub_chunks)}, поп. {na}/{ma}): {short_disp}..."
+                        )
+
                     _yandex_upload_local_file(
                         token,
-                        remote_path,
+                        sch_remote,
                         unit["abs_path"],
-                        on_chunk=_on_chunk,
-                        on_waiting_response=_on_waiting,
-                        on_retry=_on_retry,
+                        on_chunk=_on_sub_chunk,
+                        on_verifying=_on_verifying,
+                        on_retry=_on_sub_retry,
                         cancel_event=cancel_event,
-                        offset=int(unit["offset"]),
-                        length=int(unit["size"]),
+                        max_attempts=3,
+                        offset=int(sch["offset"]),
+                        length=int(sch["size"]),
+                        expected_sha256=str(sch["sha256"]),
                     )
+                    sub_sent_done += int(sch["size"])
+                    with uploaded_map_lock:
+                        in_flight_sent[ukey] = sub_sent_done
+                        uploaded_partial_chunks[sch["path"]] = {
+                            "size": int(sch["size"]),
+                            "sha256": str(sch["sha256"]),
+                        }
+                    _emit_transfer_progress()
+
+                return [
+                    {"path": sch["path"], "size": int(sch["size"]), "sha256": str(sch["sha256"])}
+                    for sch in sub_chunks
+                ]
+
+            def _upload_unit(unit: dict[str, Any]) -> None:
+                nonlocal completed_bytes, completed_units, last_checkpoint_units, last_checkpoint_ts
+                _check_sync_cancel(cancel_event)
+                ukey = unit["key"]
+                disp = unit["display"]
+                short_disp = disp if len(disp) <= 36 else (disp[:33] + "...")
+
+                try:
+                    fallback_sub_chunks = _upload_with_adaptive_fallback(unit, short_disp)
                 finally:
                     with uploaded_map_lock:
                         in_flight_sent.pop(ukey, None)
 
                 need_flush = False
                 snap_payload: Optional[dict[str, Any]] = None
+                now_mono = time.monotonic()
                 with uploaded_map_lock:
                     completed_bytes += int(unit["size"])
                     completed_units += 1
-                    if unit["kind"] == "chunk":
+
+                    if fallback_sub_chunks is not None:
+                        # Подменяем в финальном манифесте все ссылки на этот элемент на его 512-КБ подчасти
+                        if unit["kind"] == "chunk":
+                            for meta_entry in final_att_meta.values():
+                                if meta_entry.get("chunked") and isinstance(meta_entry.get("chunks"), list):
+                                    if any(ch["path"] == unit["remote_rel"] for ch in meta_entry["chunks"]):
+                                        new_list: list[dict[str, Any]] = []
+                                        for existing_ch in meta_entry["chunks"]:
+                                            if existing_ch["path"] == unit["remote_rel"]:
+                                                new_list.extend(fallback_sub_chunks)
+                                            else:
+                                                new_list.append(existing_ch)
+                                        meta_entry["chunks"] = new_list
+                        else:
+                            meta_entry = final_att_meta[unit["rel_p"]]
+                            meta_entry["chunked"] = True
+                            meta_entry["chunks"] = list(fallback_sub_chunks)
+                    elif unit["kind"] == "chunk":
                         uploaded_partial_chunks[unit["remote_rel"]] = {
                             "size": int(unit["size"]),
                             "sha256": str(unit["sha256"]),
@@ -5290,8 +5629,16 @@ class DatabaseManager:
                             "size": int(unit["size"]),
                             "sha256": str(unit["sha256"]),
                         }
-                    if completed_units - last_checkpoint_units >= 10 and completed_units < total_units:
+
+                    if (
+                        completed_units < total_units
+                        and (
+                            completed_units - last_checkpoint_units >= 10
+                            or (now_mono - last_checkpoint_ts) >= 15.0
+                        )
+                    ):
                         last_checkpoint_units = completed_units
+                        last_checkpoint_ts = now_mono
                         need_flush = True
                         snap_payload = {
                             "attachments": dict(uploaded_partial_files),
@@ -5361,6 +5708,7 @@ class DatabaseManager:
                 remote_db_zip,
                 db_zip_path,
                 cancel_event=cancel_event,
+                expected_sha256=_sha256_file(db_zip_path, cancel_event=cancel_event),
             )
 
             # 4. Атомарная публикация итогового манифеста (точка фиксации облачной копии)
@@ -5386,7 +5734,30 @@ class DatabaseManager:
                 cancel_event=cancel_event,
             )
 
-        # 5. Best-effort очистка устаревших файлов/чанков и временного чекпоинта
+        # 5. Best-effort очистка устаревших файлов/чанков (включая хвосты из partial_meta)
+        active_remote_paths: set[str] = set()
+        for rel_p, meta_rec in final_att_meta.items():
+            if meta_rec.get("chunked"):
+                for ch in meta_rec.get("chunks", []):
+                    active_remote_paths.add(str(ch["path"]))
+            else:
+                active_remote_paths.add(rel_p)
+
+        obsolete_set: set[str] = set()
+        for old_rel, old_rec in remote_att_map.items():
+            if isinstance(old_rec, dict) and old_rec.get("chunked"):
+                for ch in old_rec.get("chunks", []):
+                    cp = str(ch.get("path", ""))
+                    if cp and cp not in active_remote_paths:
+                        obsolete_set.add(cp)
+            else:
+                if old_rel not in active_remote_paths:
+                    obsolete_set.add(old_rel)
+        for old_cp in remote_chunks_map.keys():
+            if old_cp and old_cp not in active_remote_paths:
+                obsolete_set.add(old_cp)
+
+        obsolete_remote_paths = sorted(obsolete_set)
         if obsolete_remote_paths:
             _emit(0.98, f"Очистка устаревших файлов в облаке ({len(obsolete_remote_paths)})...")
             for old_rel in obsolete_remote_paths:

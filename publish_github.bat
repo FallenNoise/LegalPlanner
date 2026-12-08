@@ -97,10 +97,10 @@ echo.>> "%COMMIT_MSG_FILE%"
 echo Включены все изменения и прошедшие коммиты исправлений релиза v3.0:>> "%COMMIT_MSG_FILE%"
 echo - feat(cloud): auto-detect cloud folders (Yandex Disk, Mail.ru, OneDrive, Google Drive, Dropbox) and direct Yandex Disk REST API sync>> "%COMMIT_MSG_FILE%"
 echo - feat(ui): Concentration mode ("В работе"), 1/3/6/12m created-date presets (1m default), Completed section, rounded HiDPI tabs>> "%COMMIT_MSG_FILE%"
-echo - perf(sync): incremental SHA-256 manifest sync, 3-thread parallel transfer, ZIP_STORED for precompressed files>> "%COMMIT_MSG_FILE%"
+echo - perf(sync): incremental SHA-256 manifest sync, 2-thread parallel transfer, ZIP_STORED for precompressed files>> "%COMMIT_MSG_FILE%"
 echo - fix(ui): thread-safe Lock+Queue polling and modal grab release to fix Windows minimize/restore deadlock during sync>> "%COMMIT_MSG_FILE%"
-echo - fix(yandex-sync): fix 90%% upload stall (Connection: close, 128KB SO_SNDBUF/TCP_NODELAY, 3x auto-retries, instant socket abort via abort_sync_cancel)>> "%COMMIT_MSG_FILE%"
-echo - fix(yandex-sync): split attachments over 8MB into parallel 8MB chunks with SHA-256 verification, chunk-level resume and obsolete chunk cleanup>> "%COMMIT_MSG_FILE%"
+echo - fix(yandex-sync): preserve Windows TCP Auto-Tuning, support system proxy/redirects, verify remote file on lost HTTP 201, instant socket abort via abort_sync_cancel>> "%COMMIT_MSG_FILE%"
+echo - fix(yandex-sync): split attachments over 2MB into .part chunks with automatic 512KB adaptive fallback, SHA-256 verification, deduplication and chunk-level resume>> "%COMMIT_MSG_FILE%"
 echo - chore(build,docs): python -m pip in build_exe.bat, force tag update in publish_github.bat, updated CHANGELOG, README and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 
 :do_commit
