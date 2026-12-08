@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import html
+import http.client
 import json
 import os
 import re
@@ -15,6 +16,9 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -25,7 +29,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "2.9"
+APP_VERSION: str = "3.0"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -62,6 +66,7 @@ STATUSES: tuple[str, ...] = (
     "Отложена",
 )
 
+STATUS_IN_PROGRESS = "В работе"
 STATUS_COMPLETED = "Выполнена"
 STATUS_APPROVAL = "На согласовании"
 PRIORITY_PROCEDURAL = "Критический (Процессуальный срок)"
@@ -468,6 +473,447 @@ def save_sync_target_dir(folder_path: str) -> None:
     cleaned = (folder_path or "").strip()
     data["sync_target_dir"] = os.path.abspath(cleaned) if cleaned else ""
     _save_local_config(data)
+
+YANDEX_DISK_API_BASE: str = "https://cloud-api.yandex.net/v1/disk"
+YANDEX_DISK_DEFAULT_FOLDER: str = "disk:/LegalPlanner"
+YANDEX_DISK_CLOUD_ZIP: str = "legal_planner_cloud.zip"
+YANDEX_DISK_META_JSON: str = "legal_planner_cloud_meta.json"
+
+
+def normalize_yandex_disk_folder(remote_folder: str) -> str:
+    """Нормализует путь папки на Яндекс.Диске к формату disk:/Папка (или app:/Папка)."""
+    raw = (remote_folder or "").strip().replace("\\", "/")
+    if not raw:
+        return YANDEX_DISK_DEFAULT_FOLDER
+    if raw.startswith("disk:/"):
+        tail = raw[6:].strip("/")
+        return f"disk:/{tail}" if tail else "disk:/"
+    if raw.startswith("app:/"):
+        tail = raw[5:].strip("/")
+        return f"app:/{tail}" if tail else "app:/"
+    tail = raw.strip("/")
+    return f"disk:/{tail}" if tail else YANDEX_DISK_DEFAULT_FOLDER
+
+
+def load_yandex_disk_config() -> dict[str, Any]:
+    """Читает локальные настройки Яндекс.Диска из planner_config.json."""
+    data = _load_local_config()
+    folder = normalize_yandex_disk_folder(
+        str(data.get("yandex_disk_folder", "") or YANDEX_DISK_DEFAULT_FOLDER)
+    )
+    remember = bool(data.get("yandex_disk_remember_token", True))
+    token = str(data.get("yandex_disk_token", "") or "").strip() if remember else ""
+    return {
+        "token": token,
+        "remote_folder": folder,
+        "remember_token": remember,
+    }
+
+
+def save_yandex_disk_config(
+    token: str,
+    remote_folder: str,
+    remember_token: bool = True,
+) -> None:
+    """Сохраняет локальные настройки Яндекс.Диска в planner_config.json."""
+    data = _load_local_config()
+    data["yandex_disk_folder"] = normalize_yandex_disk_folder(remote_folder)
+    data["yandex_disk_remember_token"] = bool(remember_token)
+    data["yandex_disk_token"] = (token or "").strip() if remember_token else ""
+    _save_local_config(data)
+
+
+def _detect_yandex_disk_registry_paths() -> list[str]:
+    """Пытается прочитать локальный путь синхронизации Яндекс.Диска из реестра Windows."""
+    if sys.platform != "win32":
+        return []
+    found: list[str] = []
+    try:
+        import winreg
+
+        reg_keys = (
+            r"Software\Yandex\Yandex.Disk.2",
+            r"Software\Yandex\Yandex.Disk",
+        )
+        val_names = ("RootDir", "SyncFolder", "Path", "DiskPath")
+        for subkey in reg_keys:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                    for vname in val_names:
+                        try:
+                            val, _vtype = winreg.QueryValueEx(key, vname)
+                            if isinstance(val, str) and val.strip() and os.path.isdir(val.strip()):
+                                found.append(os.path.abspath(val.strip()))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        return []
+    return found
+
+
+def list_cloud_folders() -> list[dict[str, Any]]:
+    """
+    Обнаруживает локальные папки облачных хранилищ на ПК (Яндекс.Диск, Облако Mail.ru,
+    OneDrive, Google Диск, Dropbox) для переноса данных через облачный клиент в 1 клик.
+    """
+    home = os.path.expanduser("~")
+    candidates: list[tuple[str, str]] = []
+
+    # 1. Яндекс.Диск (реестр + стандартные папки + смонтированный виртуальный диск)
+    for reg_path in _detect_yandex_disk_registry_paths():
+        candidates.append(("Яндекс.Диск", reg_path))
+    for sub in ("YandexDisk", "Яндекс.Диск", "Yandex.Disk", "YandexDisk2"):
+        candidates.append(("Яндекс.Диск", os.path.join(home, sub)))
+
+    # 2. Облако Mail.ru
+    for sub in ("Cloud Mail.ru", "Облако Mail.ru", "Mail.ru Cloud"):
+        candidates.append(("Облако Mail.ru", os.path.join(home, sub)))
+
+    # 3. OneDrive
+    for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        env_val = (os.environ.get(env_key) or "").strip()
+        if env_val:
+            candidates.append(("OneDrive", env_val))
+    candidates.append(("OneDrive", os.path.join(home, "OneDrive")))
+
+    # 4. Google Диск
+    for sub in ("Google Drive", "Google Диск", "Мой диск"):
+        candidates.append(("Google Диск", os.path.join(home, sub)))
+
+    # 5. Dropbox
+    candidates.append(("Dropbox", os.path.join(home, "Dropbox")))
+
+    # Также проверяем смонтированные диски Windows с облачными метками тома (Яндекс.Диск / Google)
+    for drv in list_available_drives():
+        lbl_low = (drv.get("label") or "").lower()
+        if "yandex" in lbl_low or "яндекс" in lbl_low:
+            candidates.append(("Яндекс.Диск", drv["root"]))
+        elif "google" in lbl_low:
+            candidates.append(("Google Диск", drv["root"]))
+
+    seen: set[str] = set()
+    results: list[dict[str, Any]] = []
+    current_base = os.path.abspath(get_base_dir())
+
+    for provider, raw_root in candidates:
+        if not raw_root or not os.path.isdir(raw_root):
+            continue
+        abs_root = os.path.abspath(raw_root)
+        norm_key = os.path.normcase(abs_root)
+        if norm_key in seen:
+            continue
+        seen.add(norm_key)
+
+        suggested = os.path.join(abs_root, "Юридический планер")
+        for cand in (
+            os.path.join(abs_root, "Юридический планер"),
+            os.path.join(abs_root, "LegalPlanner"),
+            abs_root,
+        ):
+            if os.path.isfile(os.path.join(cand, "legal_planner.db")):
+                suggested = cand
+                break
+
+        short_root = abs_root if len(abs_root) <= 34 else ("..." + abs_root[-31:])
+        is_current = _is_nested_or_same_path(abs_root, current_base)
+        display = f"☁ {provider} ({short_root}) — Облако"
+        if is_current:
+            display += " [текущая]"
+
+        results.append(
+            {
+                "provider": provider,
+                "root": abs_root,
+                "is_cloud": True,
+                "is_current": is_current,
+                "display": display,
+                "suggested_folder": suggested,
+            }
+        )
+
+    return results
+
+
+def _yandex_api_request(
+    method: str,
+    url: str,
+    token: str,
+    headers: Optional[dict[str, str]] = None,
+    data: Optional[bytes] = None,
+    timeout: int = 25,
+) -> tuple[int, bytes]:
+    """Выполняет авторизованный запрос к REST API Яндекс.Диска с понятной обработкой ошибок."""
+    clean_token = (token or "").strip()
+    if not clean_token:
+        raise ValueError("Укажите OAuth-токен Яндекс.Диска.")
+
+    req_headers: dict[str, str] = {
+        "Authorization": f"OAuth {clean_token}",
+        "Accept": "application/json",
+    }
+    if headers:
+        req_headers.update(headers)
+
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as exc:
+        body = b""
+        try:
+            body = exc.read()
+        except Exception:
+            pass
+        code = int(exc.code)
+        if code == 401:
+            raise RuntimeError(
+                "Яндекс.Диск отклонил авторизацию (HTTP 401).\n"
+                "Проверьте правильность OAuth-токена или получите новый токен."
+            ) from exc
+        if code == 403:
+            raise RuntimeError(
+                "Доступ к Яндекс.Диску запрещён (HTTP 403).\n"
+                "Убедитесь, что OAuth-токен имеет права на чтение и запись диска."
+            ) from exc
+        if code == 507:
+            raise RuntimeError("На Яндекс.Диске недостаточно свободного места (HTTP 507).") from exc
+        if code in (404, 409):
+            return code, body
+        detail = ""
+        try:
+            err_json = json.loads(body.decode("utf-8", errors="replace"))
+            detail = str(err_json.get("message") or err_json.get("description") or "")
+        except Exception:
+            detail = body.decode("utf-8", errors="replace")[:200]
+        raise RuntimeError(
+            f"Ошибка Яндекс.Диска (HTTP {code})" + (f": {detail}" if detail else ".")
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Не удалось подключиться к Яндекс.Диску. Проверьте интернет-соединение.\nДетали: {exc.reason}"
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(f"Сетевая ошибка при обращении к Яндекс.Диску: {exc}") from exc
+
+
+def _parse_iso_datetime_to_local_ts(iso_str: Optional[str]) -> tuple[float, str]:
+    """Преобразует ISO-8601 метку времени Яндекс.Диска в локальный timestamp и строку ДД.ММ.ГГГГ ЧЧ:ММ:СС."""
+    if not iso_str:
+        return 0.0, "—"
+    raw = str(iso_str).strip()
+    try:
+        normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(normalized)
+        ts = dt.timestamp()
+        return ts, datetime.fromtimestamp(ts).strftime("%d.%m.%Y %H:%M:%S")
+    except Exception:
+        return 0.0, raw
+
+
+def _yandex_upload_file_stream(
+    upload_href: str,
+    local_file_path: str,
+    on_chunk: Optional[Callable[[int, int], None]] = None,
+    chunk_size: int = 128 * 1024,
+) -> None:
+    """Потоково загружает файл по pre-signed URL Яндекс.Диска с побайтовым прогрессом."""
+    file_size = os.path.getsize(local_file_path)
+    parsed = urllib.parse.urlsplit(upload_href)
+    if parsed.scheme.lower() == "https":
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+            parsed.hostname or "",
+            parsed.port or 443,
+            timeout=90,
+        )
+    else:
+        conn = http.client.HTTPConnection(
+            parsed.hostname or "",
+            parsed.port or 80,
+            timeout=90,
+        )
+
+    target_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    sent = 0
+    try:
+        conn.putrequest("PUT", target_path)
+        conn.putheader("Content-Length", str(file_size))
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.endheaders()
+
+        with open(local_file_path, "rb") as f:
+            while True:
+                buf = f.read(chunk_size)
+                if not buf:
+                    break
+                conn.send(buf)
+                sent += len(buf)
+                if on_chunk is not None:
+                    on_chunk(sent, max(1, file_size))
+
+        resp = conn.getresponse()
+        resp_body = resp.read()
+        if resp.status not in (200, 201, 202, 204):
+            raise RuntimeError(
+                f"Ошибка загрузки файла на Яндекс.Диск (HTTP {resp.status}): "
+                f"{resp_body.decode('utf-8', errors='replace')[:200]}"
+            )
+    finally:
+        conn.close()
+
+
+def _yandex_download_file_stream(
+    download_href: str,
+    dest_file_path: str,
+    on_chunk: Optional[Callable[[int, int], None]] = None,
+    chunk_size: int = 128 * 1024,
+) -> int:
+    """Потоково скачивает файл по временной ссылке Яндекс.Диска с побайтовым прогрессом."""
+    req = urllib.request.Request(download_href, method="GET")
+    downloaded = 0
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        total_raw = resp.headers.get("Content-Length")
+        total = int(total_raw) if (total_raw and total_raw.isdigit()) else 0
+        os.makedirs(os.path.dirname(os.path.abspath(dest_file_path)), exist_ok=True)
+        with open(dest_file_path, "wb") as dst_f:
+            while True:
+                buf = resp.read(chunk_size)
+                if not buf:
+                    break
+                dst_f.write(buf)
+                downloaded += len(buf)
+                if on_chunk is not None:
+                    on_chunk(downloaded, total)
+    return downloaded
+
+
+def _yandex_ensure_remote_folder(token: str, remote_folder: str) -> str:
+    """Создает цепочку папок на Яндекс.Диске, если они еще не существуют."""
+    norm = normalize_yandex_disk_folder(remote_folder)
+    prefix = "app:/" if norm.startswith("app:/") else "disk:/"
+    rel = norm[len(prefix):].strip("/")
+    if not rel:
+        return norm
+
+    current = prefix.rstrip("/")
+    for part in rel.split("/"):
+        current = f"{current}/{part}"
+        q = urllib.parse.urlencode({"path": current})
+        status, _body = _yandex_api_request(
+            "PUT", f"{YANDEX_DISK_API_BASE}/resources?{q}", token
+        )
+        if status not in (201, 200, 409):
+            raise RuntimeError(f"Не удалось создать папку на Яндекс.Диске: {current} (HTTP {status}).")
+    return norm
+
+
+def yandex_disk_get_info(token: str) -> dict[str, Any]:
+    """Проверяет подключение к Яндекс.Диску и возвращает сведения о пользователе и свободном месте."""
+    status, body = _yandex_api_request("GET", f"{YANDEX_DISK_API_BASE}/", token)
+    if status != 200:
+        raise RuntimeError(f"Не удалось получить сведения о Яндекс.Диске (HTTP {status}).")
+    data = json.loads(body.decode("utf-8"))
+    total_space = int(data.get("total_space") or 0)
+    used_space = int(data.get("used_space") or 0)
+    free_space = max(0, total_space - used_space)
+    user = data.get("user") or {}
+    user_name = str(user.get("display_name") or user.get("login") or "Пользователь Яндекс")
+    return {
+        "user_name": user_name,
+        "total_space": total_space,
+        "used_space": used_space,
+        "free_space": free_space,
+        "free_space_label": format_file_size(free_space),
+        "total_space_label": format_file_size(total_space),
+    }
+
+
+def yandex_disk_inspect_folder(token: str, remote_folder: str) -> dict[str, Any]:
+    """
+    Проверяет подключение к Яндекс.Диску и состояние облачной копии LegalPlanner
+    в указанной папке (наличие архива, размер, дата обновления, число задач/этапов/файлов).
+    """
+    norm_folder = normalize_yandex_disk_folder(remote_folder)
+    result: dict[str, Any] = {
+        "connected": False,
+        "user_name": "",
+        "free_space_label": "—",
+        "remote_folder": norm_folder,
+        "remote_zip_path": f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}",
+        "has_backup": False,
+        "zip_size_bytes": 0,
+        "zip_size_label": "—",
+        "tasks_count": None,
+        "subtasks_count": None,
+        "attachments_count": None,
+        "app_version": "",
+        "last_updated_str": "—",
+        "last_updated_ts": 0.0,
+        "error": "",
+    }
+
+    try:
+        disk_info = yandex_disk_get_info(token)
+        result["connected"] = True
+        result["user_name"] = disk_info["user_name"]
+        result["free_space_label"] = disk_info["free_space_label"]
+
+        zip_path = result["remote_zip_path"]
+        q = urllib.parse.urlencode({"path": zip_path})
+        status, body = _yandex_api_request("GET", f"{YANDEX_DISK_API_BASE}/resources?{q}", token)
+        if status == 404:
+            return result
+        if status != 200:
+            result["error"] = f"Не удалось проверить файл на Яндекс.Диске (HTTP {status})."
+            return result
+
+        res_data = json.loads(body.decode("utf-8"))
+        size_b = int(res_data.get("size") or 0)
+        mod_ts, mod_str = _parse_iso_datetime_to_local_ts(res_data.get("modified"))
+
+        result["has_backup"] = True
+        result["zip_size_bytes"] = size_b
+        result["zip_size_label"] = format_file_size(size_b)
+        result["last_updated_ts"] = mod_ts
+        result["last_updated_str"] = mod_str
+
+        # Пробуем прочитать метаданные (число задач/этапов/файлов), если файл метаданных есть
+        meta_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_META_JSON}"
+        q_meta = urllib.parse.urlencode({"path": meta_path})
+        m_status, m_body = _yandex_api_request(
+            "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_meta}", token
+        )
+        if m_status == 200:
+            href = str(json.loads(m_body.decode("utf-8")).get("href") or "")
+            if href:
+                try:
+                    with urllib.request.urlopen(href, timeout=15) as m_resp:
+                        meta = json.loads(m_resp.read().decode("utf-8"))
+                    if isinstance(meta, dict):
+                        if "tasks_count" in meta:
+                            result["tasks_count"] = int(meta["tasks_count"])
+                        if "subtasks_count" in meta:
+                            result["subtasks_count"] = int(meta["subtasks_count"])
+                        if "attachments_count" in meta:
+                            result["attachments_count"] = int(meta["attachments_count"])
+                        if meta.get("app_version"):
+                            result["app_version"] = str(meta["app_version"])
+                        if meta.get("updated_at_ts"):
+                            meta_ts = float(meta["updated_at_ts"])
+                            if meta_ts > result["last_updated_ts"]:
+                                result["last_updated_ts"] = meta_ts
+                                result["last_updated_str"] = str(
+                                    meta.get("updated_at_str")
+                                    or datetime.fromtimestamp(meta_ts).strftime("%d.%m.%Y %H:%M:%S")
+                                )
+                except Exception:
+                    pass
+    except Exception as exc:
+        result["error"] = str(exc)
+
+    return result
+
 
 
 def _is_nested_or_same_path(path_a: str, path_b: str) -> bool:
@@ -4046,3 +4492,181 @@ class DatabaseManager:
             "safety_backup_path": safety_backup_path,
             "db_path": self.db_path,
         }
+
+    # -------------------------------------------------------------------------
+    # Прямой перенос данных в облако (Яндекс.Диск REST API)
+    # -------------------------------------------------------------------------
+
+    def export_to_yandex_disk(
+        self,
+        token: str,
+        remote_folder: str = YANDEX_DISK_DEFAULT_FOLDER,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+    ) -> dict[str, Any]:
+        """
+        Упаковывает актуальную базу данных (через SQLite Online Backup API) и папку attachments/
+        в стандартный совместимый .zip архив и загружает его на Яндекс.Диск с побайтовым прогрессом.
+        """
+        def _emit(ratio: float, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(max(0.0, min(1.0, ratio)), msg)
+
+        norm_folder = normalize_yandex_disk_folder(remote_folder)
+        _emit(0.02, "Фиксация базы данных и подготовка облачного архива...")
+        self.checkpoint()
+
+        local_info = inspect_planner_folder(self.base_dir)
+        tasks_count = int(local_info["tasks_count"])
+        subtasks_count = int(local_info["subtasks_count"])
+        attachments_count = int(local_info["attachments_count"])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            zip_path = os.path.join(tmp_dir, YANDEX_DISK_CLOUD_ZIP)
+            snap_db_path = os.path.join(tmp_dir, self.DB_FILENAME)
+
+            _emit(0.06, "Снятие консистентного снимка базы данных (SQLite)...")
+            src_conn = sqlite3.connect(self.db_path, timeout=15.0)
+            dst_conn = sqlite3.connect(snap_db_path)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+
+            att_files = self._collect_dir_files(self.attachments_dir)
+            total_zip_items = max(1, len(att_files) + 1)
+            with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(snap_db_path, arcname=self.DB_FILENAME)
+                _emit(0.12, "Архивирование базы данных и вложений...")
+                for idx, (full_p, _rel_p, _sz) in enumerate(att_files, start=2):
+                    arc_name = os.path.relpath(full_p, self.base_dir).replace("\\", "/")
+                    zf.write(full_p, arcname=arc_name)
+                    ratio = 0.12 + 0.22 * (idx / total_zip_items)
+                    _emit(ratio, f"Архивирование вложений ({idx - 1}/{len(att_files)}): {os.path.basename(full_p)}")
+
+            zip_size = os.path.getsize(zip_path)
+            _emit(0.36, f"Подключение к Яндекс.Диску ({norm_folder})...")
+            _yandex_ensure_remote_folder(token, norm_folder)
+
+            remote_zip_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}"
+            q_up = urllib.parse.urlencode({"path": remote_zip_path, "overwrite": "true"})
+            status, body = _yandex_api_request(
+                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_up}", token
+            )
+            if status != 200:
+                raise RuntimeError(f"Яндекс.Диск не выдал ссылку для загрузки (HTTP {status}).")
+            upload_href = str(json.loads(body.decode("utf-8")).get("href") or "")
+            if not upload_href:
+                raise RuntimeError("Яндекс.Диск вернул пустой URL для загрузки.")
+
+            _emit(0.40, f"Загрузка архива ({format_file_size(zip_size)}) на Яндекс.Диск...")
+
+            def _on_upload_chunk(sent: int, total: int) -> None:
+                frac = max(0.0, min(1.0, sent / max(1, total)))
+                _emit(
+                    0.40 + 0.50 * frac,
+                    f"Загрузка на Яндекс.Диск: {format_file_size(sent)} из {format_file_size(total)}",
+                )
+
+            _yandex_upload_file_stream(upload_href, zip_path, on_chunk=_on_upload_chunk)
+
+            # Загружаем компактный JSON метаданных для мгновенного сравнения на другом ПК
+            _emit(0.92, "Обновление метаданных облачной копии...")
+            now_ts = max(float(local_info.get("last_updated_ts") or 0.0), datetime.now().timestamp())
+            meta_payload = {
+                "app_version": APP_VERSION,
+                "tasks_count": tasks_count,
+                "subtasks_count": subtasks_count,
+                "attachments_count": attachments_count,
+                "zip_size_bytes": zip_size,
+                "updated_at_ts": now_ts,
+                "updated_at_str": datetime.fromtimestamp(now_ts).strftime("%d.%m.%Y %H:%M:%S"),
+            }
+            meta_local_path = os.path.join(tmp_dir, YANDEX_DISK_META_JSON)
+            with open(meta_local_path, "w", encoding="utf-8") as mf:
+                json.dump(meta_payload, mf, ensure_ascii=False, indent=2)
+
+            remote_meta_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_META_JSON}"
+            q_meta_up = urllib.parse.urlencode({"path": remote_meta_path, "overwrite": "true"})
+            m_status, m_body = _yandex_api_request(
+                "GET", f"{YANDEX_DISK_API_BASE}/resources/upload?{q_meta_up}", token
+            )
+            if m_status == 200:
+                meta_href = str(json.loads(m_body.decode("utf-8")).get("href") or "")
+                if meta_href:
+                    _yandex_upload_file_stream(meta_href, meta_local_path)
+
+        _emit(1.0, "Данные успешно отправлены на Яндекс.Диск.")
+        return {
+            "remote_folder": norm_folder,
+            "remote_zip_path": remote_zip_path,
+            "tasks_count": tasks_count,
+            "subtasks_count": subtasks_count,
+            "attachments_count": attachments_count,
+            "zip_size_bytes": zip_size,
+            "zip_size_label": format_file_size(zip_size),
+        }
+
+    def import_from_yandex_disk(
+        self,
+        token: str,
+        remote_folder: str = YANDEX_DISK_DEFAULT_FOLDER,
+        create_safety_backup: bool = True,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+    ) -> dict[str, Any]:
+        """
+        Скачивает актуальный облачный архив с Яндекс.Диска и безопасно восстанавливает
+        текущую рабочую БД и папку attachments/ (со страховочным бэкапом перед заменой).
+        """
+        def _emit(ratio: float, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(max(0.0, min(1.0, ratio)), msg)
+
+        norm_folder = normalize_yandex_disk_folder(remote_folder)
+        remote_zip_path = f"{norm_folder.rstrip('/')}/{YANDEX_DISK_CLOUD_ZIP}"
+
+        _emit(0.04, "Запрос ссылки на скачивание архива с Яндекс.Диска...")
+        q_dl = urllib.parse.urlencode({"path": remote_zip_path})
+        status, body = _yandex_api_request(
+            "GET", f"{YANDEX_DISK_API_BASE}/resources/download?{q_dl}", token
+        )
+        if status == 404:
+            raise ValueError(
+                f"В папке «{norm_folder}» на Яндекс.Диске ещё нет сохранённой копии ({YANDEX_DISK_CLOUD_ZIP})."
+            )
+        if status != 200:
+            raise RuntimeError(f"Яндекс.Диск не выдал ссылку для скачивания (HTTP {status}).")
+
+        download_href = str(json.loads(body.decode("utf-8")).get("href") or "")
+        if not download_href:
+            raise RuntimeError("Яндекс.Диск вернул пустой URL для скачивания.")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            downloaded_zip = os.path.join(tmp_dir, YANDEX_DISK_CLOUD_ZIP)
+            _emit(0.10, "Скачивание архива с Яндекс.Диска...")
+
+            def _on_dl_chunk(received: int, total: int) -> None:
+                if total > 0:
+                    frac = max(0.0, min(1.0, received / total))
+                    _emit(
+                        0.10 + 0.62 * frac,
+                        f"Скачивание с Яндекс.Диска: {format_file_size(received)} из {format_file_size(total)}",
+                    )
+                else:
+                    _emit(0.45, f"Скачивание с Яндекс.Диска: {format_file_size(received)}...")
+
+            _yandex_download_file_stream(download_href, downloaded_zip, on_chunk=_on_dl_chunk)
+
+            _emit(0.75, "Проверка целостности скачанного архива...")
+            self.inspect_backup(downloaded_zip)
+
+            _emit(0.82, "Создание страховочного бэкапа и обновление локальной базы...")
+            restored = self.restore_from_backup(
+                downloaded_zip,
+                create_safety_backup=create_safety_backup,
+            )
+
+        _emit(1.0, "Данные успешно загружены с Яндекс.Диска.")
+        restored["remote_folder"] = norm_folder
+        restored["remote_zip_path"] = remote_zip_path
+        return restored

@@ -40,7 +40,9 @@ from database import (
     PRIORITIES,
     PRIORITY_WEIGHTS,
     STATUS_COMPLETED,
+    STATUS_IN_PROGRESS,
     STATUSES,
+    YANDEX_DISK_DEFAULT_FOLDER,
     DatabaseManager,
     format_file_size,
     get_base_dir,
@@ -48,15 +50,20 @@ from database import (
     get_resource_path,
     inspect_planner_folder,
     list_available_drives,
+    list_cloud_folders,
     load_configured_db_path,
     load_sync_target_dir,
+    load_yandex_disk_config,
+    normalize_yandex_disk_folder,
     parse_date_to_iso,
     parse_rich_text,
     save_configured_db_path,
     save_sync_target_dir,
+    save_yandex_disk_config,
     serialize_rich_runs,
     strip_rich_markup,
     validate_sqlite_file,
+    yandex_disk_inspect_folder,
 )
 
 
@@ -1288,6 +1295,65 @@ def create_tab_icons() -> dict[str, Any]:
         except Exception:
             continue
     return icons
+
+def _subtract_months(ref_date: date, months: int) -> date:
+    """Корректно вычитает заданное количество календарных месяцев из даты."""
+    total_months = (ref_date.year * 12 + (ref_date.month - 1)) - int(months)
+    year = total_months // 12
+    month = (total_months % 12) + 1
+    max_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(ref_date.day, max_day))
+
+
+def _render_focus_icon_pil(
+    color: tuple[int, int, int, int] = (255, 255, 255, 255),
+) -> Any:
+    """Рисует четкую сглаженную иконку фокуса/концентрации (мишень) в едином стиле."""
+    if _PILImage is None or _PILImageDraw is None:
+        return None
+    scale = 4
+    w, h = 18 * scale, 18 * scale  # 72x72 -> 36x36 HiDPI (display 18x18)
+    img = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = _PILImageDraw.Draw(img)
+    sw = 6
+    # Внешнее кольцо
+    d.ellipse((12, 12, 60, 60), outline=color, width=sw)
+    # Центральная точка фокуса
+    d.ellipse((29, 29, 43, 43), fill=color)
+    # 4 коротких штриха прицела по сторонам
+    d.line((36, 4, 36, 15), fill=color, width=sw)
+    d.line((36, 57, 36, 68), fill=color, width=sw)
+    d.line((4, 36, 15, 36), fill=color, width=sw)
+    d.line((57, 36, 68, 36), fill=color, width=sw)
+    resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+    return img.resize((36, 36), resample)
+
+
+def create_focus_icons() -> dict[str, Any]:
+    """Создает набор HiDPI CTkImage-иконок для кнопки режима концентрации (обычная и активная)."""
+    result: dict[str, Any] = {}
+    if _PILImage is None or _PILImageDraw is None:
+        return result
+    try:
+        light_inactive = _render_focus_icon_pil((15, 23, 42, 255))
+        dark_inactive = _render_focus_icon_pil((248, 250, 252, 255))
+        active_white = _render_focus_icon_pil((255, 255, 255, 255))
+        if light_inactive is not None and dark_inactive is not None:
+            result["inactive"] = ctk.CTkImage(
+                light_image=light_inactive,
+                dark_image=dark_inactive,
+                size=(17, 17),
+            )
+        if active_white is not None:
+            result["active"] = ctk.CTkImage(
+                light_image=active_white,
+                dark_image=active_white,
+                size=(17, 17),
+            )
+    except Exception:
+        pass
+    return result
+
 
 
 
@@ -3303,16 +3369,21 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
 
 
 # =============================================================================
-# Окно быстрого двустороннего переноса программы и данных (ПК <-> Внешний носитель)
+# Окно быстрого двустороннего переноса данных (Носитель / ПК / Облако и Яндекс.Диск)
 # =============================================================================
 
 class PortableSyncDialog(ctk.CTkToplevel):
     """
-    Окно переноса всей программы и актуальных данных в 1 клик с прогресс-баром
+    Окно переноса программы и актуальных данных в 1 клик с прогресс-баром
     и фоновым выполнением (без зависания интерфейса Windows):
-      - С компьютера на внешний носитель (флешка / внешний HDD/SSD) или другой ПК;
-      - Обратно с внешнего носителя на рабочий или иной стационарный компьютер.
+      - Вкладка 1: Флешка / внешний диск / другой ПК / локальная папка облака
+        (автопоиск Яндекс.Диска, Облака Mail.ru, OneDrive, Google Диска, Dropbox);
+      - Вкладка 2: Прямой перенос на Яндекс.Диск по сети (HTTPS REST API)
+        без необходимости устанавливать клиент Яндекс.Диска на ПК.
     """
+
+    TAB_LOCAL: str = "Диск / Папка / Облако (ПК)"
+    TAB_YANDEX: str = "Яндекс.Диск (по сети)"
 
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
@@ -3320,10 +3391,12 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._drives_map: dict[str, str] = {}
         self._sync_in_progress: bool = False
         self._sync_controls: list[Any] = []
+        self._ya_token_visible: bool = False
+        self._ya_last_remote_info: Optional[dict[str, Any]] = None
 
-        self.title("Перенос на внешний носитель / Синхронизация")
-        self.geometry("720x675")
-        self.minsize(660, 640)
+        self.title("Перенос данных: Носитель / ПК / Облако")
+        self.geometry("740x710")
+        self.minsize(680, 660)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -3336,6 +3409,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._build_ui()
         self._load_drives_and_initial_target()
         self._refresh_comparison()
+        self._load_yandex_initial_config()
         self._center_near_parent(parent)
         self.after(25, self.focus_force)
 
@@ -3343,7 +3417,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if self._sync_in_progress:
             messagebox.showinfo(
                 "Идет перенос данных",
-                "Дождитесь завершения копирования, чтобы не повредить базу данных и файлы на носителе.",
+                "Дождитесь завершения переноса, чтобы не повредить базу данных и файлы.",
                 parent=self,
             )
             return
@@ -3375,62 +3449,175 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        width = 720
-        height = 675
+        width = 740
+        height = 710
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
         ph = parent.winfo_height()
         x = max(20, px + (pw - width) // 2)
-        y = max(20, py + (ph - height) // 2)
+        y = max(12, py + (ph - height) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
     def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        container = ctk.CTkFrame(self, corner_radius=10)
-        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        container = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        container.grid(row=0, column=0, sticky="nsew", padx=12, pady=10)
         container.grid_columnconfigure(0, weight=1)
+        container.grid_rowconfigure(1, weight=1)
 
-        # Заголовок и пояснение
+        # Заголовок
         ctk.CTkLabel(
             container,
-            text="Перенос программы и актуальных данных (ПК ⇄ Внешний носитель)",
+            text="Перенос программы и актуальных данных (Носитель / ПК / Облако)",
             font=ctk.CTkFont(size=15, weight="bold"),
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+
+        # Вкладки режимов переноса: локальный (диск/папка/облачный клиент) и прямой Яндекс.Диск
+        self.sync_tabs = ctk.CTkTabview(
+            container,
+            corner_radius=10,
+            border_width=1,
+            border_color=palette["surface_border"],
+            fg_color=scroll_bg,
+            segmented_button_fg_color=palette["tab_seg_bg"],
+            segmented_button_selected_color=palette["tab_sel_bg"],
+            segmented_button_selected_hover_color=palette["tab_sel_hover"],
+            segmented_button_unselected_color=palette["tab_unsel_bg"],
+            segmented_button_unselected_hover_color=palette["tab_unsel_hover"],
+            text_color=palette["tab_text"],
+        )
+        self.sync_tabs.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        tab_local = self.sync_tabs.add(self.TAB_LOCAL)
+        tab_yandex = self.sync_tabs.add(self.TAB_YANDEX)
+
+        sync_seg = getattr(self.sync_tabs, "_segmented_button", None)
+        if sync_seg is not None:
+            sync_seg.configure(
+                height=36,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                corner_radius=14,
+                border_width=3,
+            )
+            self._sync_controls.append(sync_seg)
+
+        self._build_local_tab(tab_local, palette)
+        self._build_yandex_tab(tab_yandex, palette)
+
+        # Общий прогресс-бар выполнения переноса
+        progress_frame = ctk.CTkFrame(
+            container,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        progress_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+        progress_frame.grid_columnconfigure(0, weight=1)
+
+        prog_top = ctk.CTkFrame(progress_frame, fg_color="transparent")
+        prog_top.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 3))
+        prog_top.grid_columnconfigure(0, weight=1)
+
+        self.lbl_sync_progress = ctk.CTkLabel(
+            prog_top,
+            text="Готово к переносу",
+            font=ctk.CTkFont(size=12),
+            text_color=("#475569", "#cbd5e1"),
+            anchor="w",
+        )
+        self.lbl_sync_progress.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.lbl_sync_percent = ctk.CTkLabel(
+            prog_top,
+            text="0%",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#2563eb", "#60a5fa"),
+            anchor="e",
+            width=44,
+        )
+        self.lbl_sync_percent.grid(row=0, column=1, sticky="e")
+
+        self.progress_sync = ctk.CTkProgressBar(progress_frame, height=13)
+        self.progress_sync.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
+        self.progress_sync.set(0.0)
+
+        # Нижняя строка: гарантия безопасности + кнопка Закрыть
+        footer_row = ctk.CTkFrame(container, fg_color="transparent")
+        footer_row.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 10))
+        footer_row.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            container,
+            footer_row,
+            text="Перед любой перезаписью автоматически создается страховочный бэкап в папке backups/.",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.btn_close_sync = ctk.CTkButton(
+            footer_row,
+            text="Закрыть",
+            width=110,
+            height=30,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("#334155", "#cbd5e1"),
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            command=self._on_close_request,
+        )
+        self.btn_close_sync.grid(row=0, column=1, sticky="e")
+        self._sync_controls.append(self.btn_close_sync)
+
+    # -------------------------------------------------------------------------
+    # Вкладка 1: Диск / Папка / Локальная облачная папка (Яндекс.Диск, OneDrive, Mail.ru и др.)
+    # -------------------------------------------------------------------------
+
+    def _build_local_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        tab.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            tab,
             text=(
-                "В конце рабочего дня отправьте программу и свежую базу на флешку/внешний диск — можно сразу продолжать "
-                "работу прямо с носителя. По возвращении на рабочий или любой другой ПК перенесите актуальные данные обратно "
-                "(кнопкой «Отправить» с носителя на ПК или «Забрать» из программы на ПК)."
+                "Перенесите программу и свежую базу на флешку, внешний диск, другой ПК или в папку облачного клиента "
+                "(Яндекс.Диск, Облако Mail.ru, OneDrive, Google Диск, Dropbox) — программа определит их автоматически."
             ),
             font=ctk.CTkFont(size=12),
-            text_color=("#475569", "#94a3b8"),
+            text_color=palette["muted_text"],
             anchor="w",
             justify="left",
-            wraplength=665,
-        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+            wraplength=670,
+        ).grid(row=0, column=0, sticky="ew", padx=8, pady=(4, 8))
 
-        # Выбор подключенного диска (быстрый выбор внешнего носителя)
         ctk.CTkLabel(
-            container,
-            text="Быстрый выбор диска (флешка / внешний HDD / локальный диск):",
+            tab,
+            text="Быстрый выбор носителя или облачной папки:",
             font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
             anchor="w",
-        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+        ).grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 3))
 
-        drive_row = ctk.CTkFrame(container, fg_color="transparent")
-        drive_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+        drive_row = ctk.CTkFrame(tab, fg_color="transparent")
+        drive_row.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 7))
         drive_row.grid_columnconfigure(0, weight=1)
 
-        self.var_drive = tk.StringVar(value="— Выберите диск или укажите папку ниже —")
+        self.var_drive = tk.StringVar(value="— Выберите диск / облако или укажите папку ниже —")
         drive_opt_wrap, self.opt_drive = create_bordered_option_menu(
             drive_row,
-            values=["— Выберите диск или укажите папку ниже —"],
+            values=["— Выберите диск / облако или укажите папку ниже —"],
             variable=self.var_drive,
             theme_mode=self.parent_app.appearance_mode,
             height=34,
@@ -3441,8 +3628,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_refresh_drives = ctk.CTkButton(
             drive_row,
-            text="Обновить диски",
-            width=126,
+            text="Обновить список",
+            width=130,
             height=32,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
@@ -3451,22 +3638,24 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_refresh_drives.grid(row=0, column=1)
         self._sync_controls.append(self.btn_refresh_drives)
 
-        # Поле целевой / партнерской папки
         ctk.CTkLabel(
-            container,
-            text="Папка на внешнем носителе или другом компьютере (запоминается автоматически):",
+            tab,
+            text="Папка назначения (флешка, внешний диск, облачная папка — запоминается автоматически):",
             font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
             anchor="w",
-        ).grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 3))
+        ).grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 3))
 
-        target_row = ctk.CTkFrame(container, fg_color="transparent")
-        target_row.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 10))
+        target_row = ctk.CTkFrame(tab, fg_color="transparent")
+        target_row.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 8))
         target_row.grid_columnconfigure(0, weight=1)
 
         self.entry_target = ctk.CTkEntry(
             target_row,
             height=32,
-            placeholder_text="Например: E:\\Юридический планер  или  C:\\Юридический планер",
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="Например: E:\\Юридический планер  или  C:\\Users\\...\\YandexDisk\\Юридический планер",
         )
         self.entry_target.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.parent_app._bind_context_menu(self.entry_target)
@@ -3499,14 +3688,20 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_compare_target.grid(row=0, column=2)
         self._sync_controls.append(self.btn_compare_target)
 
-        # Панель сравнения двух сторон (Текущая программа vs Выбранная папка)
-        compare_frame = ctk.CTkFrame(container, corner_radius=8, border_width=1)
-        compare_frame.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 10))
+        # Панель сравнения двух сторон
+        compare_frame = ctk.CTkFrame(
+            tab,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        compare_frame.grid(row=5, column=0, sticky="ew", padx=8, pady=(0, 8))
         compare_frame.grid_columnconfigure(0, weight=1, uniform="cmp_cols")
         compare_frame.grid_columnconfigure(1, weight=1, uniform="cmp_cols")
 
         left_box = ctk.CTkFrame(compare_frame, fg_color="transparent")
-        left_box.grid(row=0, column=0, sticky="nsew", padx=(10, 6), pady=10)
+        left_box.grid(row=0, column=0, sticky="nsew", padx=(10, 6), pady=8)
         ctk.CTkLabel(
             left_box,
             text="ЗДЕСЬ (текущая запущенная программа)",
@@ -3518,17 +3713,18 @@ class PortableSyncDialog(ctk.CTkToplevel):
             left_box,
             text="",
             font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
             anchor="w",
             justify="left",
-            wraplength=305,
+            wraplength=310,
         )
-        self.lbl_local_info.pack(fill="x", pady=(4, 0))
+        self.lbl_local_info.pack(fill="x", pady=(3, 0))
 
         right_box = ctk.CTkFrame(compare_frame, fg_color="transparent")
-        right_box.grid(row=0, column=1, sticky="nsew", padx=(6, 10), pady=10)
+        right_box.grid(row=0, column=1, sticky="nsew", padx=(6, 10), pady=8)
         ctk.CTkLabel(
             right_box,
-            text="В ВЫБРАННОЙ ПАПКЕ (носитель / другой ПК)",
+            text="В ВЫБРАННОЙ ПАПКЕ (носитель / облако / ПК)",
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("#0f766e", "#2dd4bf"),
             anchor="w",
@@ -3537,11 +3733,12 @@ class PortableSyncDialog(ctk.CTkToplevel):
             right_box,
             text="",
             font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
             anchor="w",
             justify="left",
-            wraplength=305,
+            wraplength=310,
         )
-        self.lbl_remote_info.pack(fill="x", pady=(4, 0))
+        self.lbl_remote_info.pack(fill="x", pady=(3, 0))
 
         self.lbl_verdict = ctk.CTkLabel(
             compare_frame,
@@ -3549,13 +3746,13 @@ class PortableSyncDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
             justify="left",
-            wraplength=640,
+            wraplength=650,
         )
-        self.lbl_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
+        self.lbl_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
 
         # Параметры переноса
-        opts_frame = ctk.CTkFrame(container, fg_color="transparent")
-        opts_frame.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 8))
+        opts_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        opts_frame.grid(row=6, column=0, sticky="ew", padx=8, pady=(0, 8))
 
         self.var_include_program = tk.BooleanVar(value=True)
         self.chk_include_program = ctk.CTkCheckBox(
@@ -3563,6 +3760,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text="Переносить всю программу (LegalPlanner.exe и руководство) вместе с данными",
             variable=self.var_include_program,
             font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
             border_width=2,
             border_color=("#64748b", "#64748b"),
             fg_color=("#2563eb", "#2563eb"),
@@ -3582,6 +3780,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             text="Также скопировать старые архивы из папки backups/ (занимает больше времени)",
             variable=self.var_include_backups,
             font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
             border_width=2,
             border_color=("#64748b", "#64748b"),
             fg_color=("#2563eb", "#2563eb"),
@@ -3608,16 +3807,16 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_sync_clean_backups.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self._sync_controls.append(self.btn_sync_clean_backups)
 
-        # Главные кнопки действий в один клик (ТУДА и ОТТУДА)
-        actions_frame = ctk.CTkFrame(container, fg_color="transparent")
-        actions_frame.grid(row=8, column=0, sticky="ew", padx=14, pady=(2, 8))
+        # Главные кнопки действий (ТУДА и ОТТУДА)
+        actions_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        actions_frame.grid(row=7, column=0, sticky="ew", padx=8, pady=(2, 4))
         actions_frame.grid_columnconfigure(0, weight=1, uniform="sync_btns")
         actions_frame.grid_columnconfigure(1, weight=1, uniform="sync_btns")
 
         self.btn_push = ctk.CTkButton(
             actions_frame,
             text="Отправить программу и данные  →",
-            height=42,
+            height=40,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#16a34a", "#15803d"),
             hover_color=("#15803d", "#166534"),
@@ -3629,7 +3828,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_pull = ctk.CTkButton(
             actions_frame,
             text="←  Забрать данные ОТТУДА сюда",
-            height=42,
+            height=40,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
@@ -3637,65 +3836,233 @@ class PortableSyncDialog(ctk.CTkToplevel):
         )
         self.btn_pull.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        # Прогресс-бар выполнения переноса
-        progress_frame = ctk.CTkFrame(container, corner_radius=8, border_width=1)
-        progress_frame.grid(row=9, column=0, sticky="ew", padx=14, pady=(0, 8))
-        progress_frame.grid_columnconfigure(0, weight=1)
+    # -------------------------------------------------------------------------
+    # Вкладка 2: Прямой перенос на Яндекс.Диск по сети (REST API)
+    # -------------------------------------------------------------------------
 
-        prog_top = ctk.CTkFrame(progress_frame, fg_color="transparent")
-        prog_top.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 3))
-        prog_top.grid_columnconfigure(0, weight=1)
-
-        self.lbl_sync_progress = ctk.CTkLabel(
-            prog_top,
-            text="Готово к переносу",
-            font=ctk.CTkFont(size=12),
-            text_color=("#475569", "#cbd5e1"),
-            anchor="w",
-        )
-        self.lbl_sync_progress.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-
-        self.lbl_sync_percent = ctk.CTkLabel(
-            prog_top,
-            text="0%",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=("#2563eb", "#60a5fa"),
-            anchor="e",
-            width=44,
-        )
-        self.lbl_sync_percent.grid(row=0, column=1, sticky="e")
-
-        self.progress_sync = ctk.CTkProgressBar(progress_frame, height=13)
-        self.progress_sync.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 9))
-        self.progress_sync.set(0.0)
-
-        # Нижняя строка: гарантия безопасности + кнопка Закрыть
-        footer_row = ctk.CTkFrame(container, fg_color="transparent")
-        footer_row.grid(row=10, column=0, sticky="ew", padx=14, pady=(2, 12))
-        footer_row.grid_columnconfigure(0, weight=1)
+    def _build_yandex_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        tab.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            footer_row,
-            text="Перед любой перезаписью автоматически создается страховочный бэкап в папке backups/.",
-            font=ctk.CTkFont(size=11),
-            text_color=("#64748b", "#94a3b8"),
+            tab,
+            text=(
+                "Прямой перенос базы данных и всех вложений (в стандартном .zip формате) непосредственно на ваш Яндекс.Диск "
+                "по защищённому соединению HTTPS — работает на любом компьютере даже без установленной программы Яндекс.Диска."
+            ),
+            font=ctk.CTkFont(size=12),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=670,
+        ).grid(row=0, column=0, sticky="ew", padx=8, pady=(4, 8))
+
+        # OAuth-токен Яндекс.Диска
+        tok_head = ctk.CTkFrame(tab, fg_color="transparent")
+        tok_head.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 3))
+        tok_head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            tok_head,
+            text="OAuth-токен Яндекс.Диска (например: y0_AgAAAA...):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
-        self.btn_close_sync = ctk.CTkButton(
-            footer_row,
-            text="Закрыть",
-            width=110,
-            height=30,
-            fg_color="transparent",
+        self.btn_ya_help = ctk.CTkButton(
+            tok_head,
+            text="Как получить токен?",
+            width=142,
+            height=24,
+            corner_radius=7,
             border_width=1,
-            text_color=("#334155", "#cbd5e1"),
-            border_color=("#94a3b8", "#475569"),
-            hover_color=("#e2e8f0", "#334155"),
-            command=self._on_close_request,
+            border_color=("#2563eb", "#60a5fa"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#eff6ff", "#17253b"),
+            hover_color=("#dbeafe", "#1e3a5f"),
+            text_color=("#1d4ed8", "#93c5fd"),
+            command=self._show_yandex_token_help,
         )
-        self.btn_close_sync.grid(row=0, column=1, sticky="e")
-        self._sync_controls.append(self.btn_close_sync)
+        self.btn_ya_help.grid(row=0, column=1, sticky="e")
+        self._sync_controls.append(self.btn_ya_help)
+
+        tok_row = ctk.CTkFrame(tab, fg_color="transparent")
+        tok_row.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 5))
+        tok_row.grid_columnconfigure(0, weight=1)
+
+        self.entry_ya_token = ctk.CTkEntry(
+            tok_row,
+            height=32,
+            show="•",
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+        )
+        self.entry_ya_token.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_ya_token)
+        self._sync_controls.append(self.entry_ya_token)
+
+        self.btn_ya_toggle_token = ctk.CTkButton(
+            tok_row,
+            text="Показать",
+            width=86,
+            height=32,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._toggle_yandex_token_visibility,
+        )
+        self.btn_ya_toggle_token.grid(row=0, column=1)
+        self._sync_controls.append(self.btn_ya_toggle_token)
+
+        self.var_ya_remember = tk.BooleanVar(value=True)
+        self.chk_ya_remember = ctk.CTkCheckBox(
+            tab,
+            text="Запомнить OAuth-токен в локальном planner_config.json на этом ПК",
+            variable=self.var_ya_remember,
+            font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
+        )
+        self.chk_ya_remember.grid(row=3, column=0, sticky="w", padx=8, pady=(0, 7))
+        self._sync_controls.append(self.chk_ya_remember)
+
+        # Папка на Яндекс.Диске
+        ctk.CTkLabel(
+            tab,
+            text="Папка в облаке Яндекс.Диска:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 3))
+
+        ya_folder_row = ctk.CTkFrame(tab, fg_color="transparent")
+        ya_folder_row.grid(row=5, column=0, sticky="ew", padx=8, pady=(0, 8))
+        ya_folder_row.grid_columnconfigure(0, weight=1)
+
+        self.entry_ya_folder = ctk.CTkEntry(
+            ya_folder_row,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="disk:/LegalPlanner",
+        )
+        self.entry_ya_folder.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_ya_folder)
+        self._sync_controls.append(self.entry_ya_folder)
+
+        self.btn_ya_check = ctk.CTkButton(
+            ya_folder_row,
+            text="Проверить / Сверить",
+            width=162,
+            height=32,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._check_yandex_cloud,
+        )
+        self.btn_ya_check.grid(row=0, column=1)
+        self._sync_controls.append(self.btn_ya_check)
+
+        # Панель сравнения: Локальный ПК vs Яндекс.Диск
+        ya_cmp_frame = ctk.CTkFrame(
+            tab,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        ya_cmp_frame.grid(row=6, column=0, sticky="ew", padx=8, pady=(0, 10))
+        ya_cmp_frame.grid_columnconfigure(0, weight=1, uniform="ya_cmp")
+        ya_cmp_frame.grid_columnconfigure(1, weight=1, uniform="ya_cmp")
+
+        ya_left = ctk.CTkFrame(ya_cmp_frame, fg_color="transparent")
+        ya_left.grid(row=0, column=0, sticky="nsew", padx=(10, 6), pady=8)
+        ctk.CTkLabel(
+            ya_left,
+            text="ЗДЕСЬ (текущий ПК)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#2563eb", "#60a5fa"),
+            anchor="w",
+        ).pack(fill="x")
+        self.lbl_ya_local_info = ctk.CTkLabel(
+            ya_left,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
+            anchor="w",
+            justify="left",
+            wraplength=310,
+        )
+        self.lbl_ya_local_info.pack(fill="x", pady=(3, 0))
+
+        ya_right = ctk.CTkFrame(ya_cmp_frame, fg_color="transparent")
+        ya_right.grid(row=0, column=1, sticky="nsew", padx=(6, 10), pady=8)
+        ctk.CTkLabel(
+            ya_right,
+            text="В ЯНДЕКС.ДИСКЕ (облако)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#ea580c", "#fbbf24"),
+            anchor="w",
+        ).pack(fill="x")
+        self.lbl_ya_remote_info = ctk.CTkLabel(
+            ya_right,
+            text="Введите OAuth-токен и нажмите «Проверить / Сверить».",
+            font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"],
+            anchor="w",
+            justify="left",
+            wraplength=310,
+        )
+        self.lbl_ya_remote_info.pack(fill="x", pady=(3, 0))
+
+        self.lbl_ya_verdict = ctk.CTkLabel(
+            ya_cmp_frame,
+            text="Облачная копия совместима со стандартным .zip-бэкапом (БД + вложения).",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=650,
+        )
+        self.lbl_ya_verdict.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
+
+        # Кнопки обмена с Яндекс.Диском
+        ya_actions = ctk.CTkFrame(tab, fg_color="transparent")
+        ya_actions.grid(row=7, column=0, sticky="ew", padx=8, pady=(2, 4))
+        ya_actions.grid_columnconfigure(0, weight=1, uniform="ya_btns")
+        ya_actions.grid_columnconfigure(1, weight=1, uniform="ya_btns")
+
+        self.btn_ya_push = ctk.CTkButton(
+            ya_actions,
+            text="Отправить данные в Яндекс.Диск  →",
+            height=42,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#16a34a", "#15803d"),
+            hover_color=("#15803d", "#166534"),
+            command=self._push_to_yandex,
+        )
+        self.btn_ya_push.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._sync_controls.append(self.btn_ya_push)
+
+        self.btn_ya_pull = ctk.CTkButton(
+            ya_actions,
+            text="←  Забрать данные из Яндекс.Диска",
+            height=42,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#ea580c", "#d97706"),
+            hover_color=("#c2410c", "#f59e0b"),
+            command=self._pull_from_yandex,
+        )
+        self.btn_ya_pull.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self._sync_controls.append(self.btn_ya_pull)
+
+    # -------------------------------------------------------------------------
+    # Общие утилиты состояния и прогресса
+    # -------------------------------------------------------------------------
 
     def _set_sync_busy(self, busy: bool) -> None:
         self._sync_in_progress = busy
@@ -3724,12 +4091,20 @@ class PortableSyncDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
+    # -------------------------------------------------------------------------
+    # Логика Вкладки 1 (Локальные диски + автопоиск облачных папок)
+    # -------------------------------------------------------------------------
+
     def _refresh_drives_only(self) -> None:
         if self._sync_in_progress:
             return
+        cloud_folders = list_cloud_folders()
         drives = list_available_drives()
         self._drives_map.clear()
-        values = ["— Выберите диск или укажите папку ниже —"]
+        values = ["— Выберите диск / облако или укажите папку ниже —"]
+        for cld in cloud_folders:
+            self._drives_map[cld["display"]] = cld["suggested_folder"]
+            values.append(cld["display"])
         for drv in drives:
             self._drives_map[drv["display"]] = drv["suggested_folder"]
             values.append(drv["display"])
@@ -3746,13 +4121,19 @@ class PortableSyncDialog(ctk.CTkToplevel):
             self.entry_target.insert(0, saved_target)
             return
 
-        # Если папка еще не задавалась — подставляем первый найденный съемный носитель
+        # Если папка еще не задавалась — подставляем первый найденный съемный носитель или облако
         for drv in list_available_drives():
             if drv["is_removable"] and not drv["is_current"]:
                 self.var_drive.set(drv["display"])
                 self.entry_target.delete(0, "end")
                 self.entry_target.insert(0, drv["suggested_folder"])
-                break
+                return
+        for cld in list_cloud_folders():
+            if not cld["is_current"]:
+                self.var_drive.set(cld["display"])
+                self.entry_target.delete(0, "end")
+                self.entry_target.insert(0, cld["suggested_folder"])
+                return
 
     def _on_drive_selected(self, choice: str) -> None:
         if self._sync_in_progress:
@@ -3776,7 +4157,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         initial = current if (current and os.path.isdir(current)) else os.path.dirname(self.parent_app.db.base_dir)
         selected = filedialog.askdirectory(
             parent=self,
-            title="Выберите папку на внешнем носителе или компьютере",
+            title="Выберите папку на внешнем носителе, в облаке или на компьютере",
             initialdir=initial if os.path.isdir(initial) else get_base_dir(),
         )
         if not selected:
@@ -3798,20 +4179,21 @@ class PortableSyncDialog(ctk.CTkToplevel):
             )
 
         local_info = inspect_planner_folder(self.parent_app.db.base_dir)
-        self.lbl_local_info.configure(
-            text=(
-                f"Папка: {local_info['folder']}\n"
-                f"Задач: {local_info['tasks_count']}  |  Этапов: {local_info['subtasks_count']}  |  Файлов: {local_info['attachments_count']}\n"
-                f"Обновлено: {local_info['last_updated_str']}"
-            )
+        local_summary_text = (
+            f"Папка: {local_info['folder']}\n"
+            f"Задач: {local_info['tasks_count']}  |  Этапов: {local_info['subtasks_count']}  |  Файлов: {local_info['attachments_count']}\n"
+            f"Обновлено: {local_info['last_updated_str']}"
         )
+        self.lbl_local_info.configure(text=local_summary_text)
+        if hasattr(self, "lbl_ya_local_info"):
+            self.lbl_ya_local_info.configure(text=local_summary_text)
 
         target_raw = self.entry_target.get().strip()
         remote_info = inspect_planner_folder(target_raw)
 
         if not target_raw:
             self.lbl_remote_info.configure(
-                text="Укажите папку на флешке, внешнем диске или компьютере."
+                text="Укажите папку на флешке, внешнем диске, в облачной папке (Яндекс.Диск и др.) или на ПК."
             )
             self.lbl_verdict.configure(
                 text="Выберите папку назначения, чтобы сравнить актуальность данных.",
@@ -3866,7 +4248,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
             )
         elif diff_sec < -2.0:
             self.lbl_verdict.configure(
-                text="Актуальнее: В ВЫБРАННОЙ ПАПКЕ (на носителе) — рекомендуется ← забрать данные ОТТУДА сюда",
+                text="Актуальнее: В ВЫБРАННОЙ ПАПКЕ (носитель/облако) — рекомендуется ← забрать данные ОТТУДА сюда",
                 text_color=("#2563eb", "#60a5fa"),
             )
         else:
@@ -3884,14 +4266,13 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not target_dir:
             messagebox.showwarning(
                 "Не указана папка",
-                "Выберите диск или укажите папку назначения для переноса.",
+                "Выберите диск, облачную папку или укажите папку назначения для переноса.",
                 parent=self,
             )
             return
 
         local_info, remote_info = self._refresh_comparison()
 
-        # Защита от случайной перезаписи более свежих данных на носителе
         if remote_info["has_db"] and remote_info["last_updated_ts"] > local_info["last_updated_ts"] + 2.0:
             proceed_newer = messagebox.askyesno(
                 "Внимание: в папке назначения более новые данные!",
@@ -3920,7 +4301,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         include_backups = bool(self.var_include_backups.get())
 
         self._set_sync_busy(True)
-        self._update_progress_ui(0.01, "Запуск переноса на внешний носитель...")
+        self._update_progress_ui(0.01, "Запуск переноса данных...")
 
         def _worker() -> None:
             try:
@@ -3979,7 +4360,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
             f"Перенесено: задач — {res['tasks_count']}, файлов вложений — {res['attachments_count']}\n"
             f"Файлы программы: {prog_note}"
             f"{safety_note}\n\n"
-            "Если переносили на USB-флешку, перед извлечением воспользуйтесь «Безопасным извлечением устройства».\n\n"
+            "Если переносили на USB-флешку — воспользуйтесь безопасным извлечением.\n"
+            "Если в папку облака (Яндекс.Диск / OneDrive и др.) — дождитесь завершения фоновой синхронизации облачного клиента.\n\n"
             "Открыть папку назначения в Проводнике?",
             parent=self,
         )
@@ -3993,7 +4375,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         if not source_dir or not os.path.isdir(source_dir):
             messagebox.showwarning(
                 "Папка не найдена",
-                "Укажите существующую папку на внешнем носителе или другом диске, из которой нужно забрать данные.",
+                "Укажите существующую папку на внешнем носителе, в облаке или на другом диске.",
                 parent=self,
             )
             return
@@ -4011,7 +4393,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         icon_name = "question"
         if local_info["has_db"] and local_info["last_updated_ts"] > remote_info["last_updated_ts"] + 2.0:
             warn_older = (
-                "ВНИМАНИЕ: текущие данные НА ЭТОМ ПК выглядят БОЛЕЕ СВЕЖИМИ, чем данные на носителе!\n\n"
+                "ВНИМАНИЕ: текущие данные НА ЭТОМ ПК выглядят БОЛЕЕ СВЕЖИМИ, чем данные в выбранной папке!\n\n"
             )
             icon_name = "warning"
 
@@ -4031,7 +4413,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         source_folder = remote_info["folder"]
         self._set_sync_busy(True)
-        self._update_progress_ui(0.01, "Запуск загрузки данных с внешнего носителя...")
+        self._update_progress_ui(0.01, "Запуск загрузки данных...")
 
         def _worker() -> None:
             try:
@@ -4081,6 +4463,320 @@ class PortableSyncDialog(ctk.CTkToplevel):
             "Данные обновлены",
             f"Актуальные данные успешно перенесены на этот компьютер!\n\n"
             f"Загружено: задач — {res['restored_tasks']}, файлов вложений — {res['restored_files']}."
+            f"{safety_note}",
+            parent=self,
+        )
+        self.destroy()
+
+    # -------------------------------------------------------------------------
+    # Логика Вкладки 2 (Прямой перенос на Яндекс.Диск по REST API)
+    # -------------------------------------------------------------------------
+
+    def _load_yandex_initial_config(self) -> None:
+        cfg = load_yandex_disk_config()
+        self.entry_ya_folder.delete(0, "end")
+        self.entry_ya_folder.insert(0, cfg["remote_folder"] or YANDEX_DISK_DEFAULT_FOLDER)
+        self.var_ya_remember.set(bool(cfg["remember_token"]))
+        if cfg["token"]:
+            self.entry_ya_token.delete(0, "end")
+            self.entry_ya_token.insert(0, cfg["token"])
+
+    def _toggle_yandex_token_visibility(self) -> None:
+        self._ya_token_visible = not self._ya_token_visible
+        self.entry_ya_token.configure(show="" if self._ya_token_visible else "•")
+        self.btn_ya_toggle_token.configure(
+            text="Скрыть" if self._ya_token_visible else "Показать"
+        )
+
+    def _show_yandex_token_help(self) -> None:
+        open_site = messagebox.askyesno(
+            "Как получить OAuth-токен Яндекс.Диска",
+            "Чтобы переносить данные напрямую в Яндекс.Диск без установки программы Яндекс.Диска:\n\n"
+            "1. Перейдите на официальный «Полигон Яндекс.Диска»:\n"
+            "   https://yandex.ru/dev/disk/poligon/\n"
+            "2. Войдите в свой аккаунт Яндекса и нажмите кнопку «Получить OAuth-токен».\n"
+            "3. Скопируйте полученный токен, вставьте его в поле «OAuth-токен Яндекс.Диска» "
+            "и нажмите «Проверить / Сверить».\n\n"
+            "Совет: если на этом ПК уже установлена программа Яндекс.Диск, OneDrive или Облако Mail.ru, "
+            "можно обойтись вообще без токена — выберите облачную папку на первой вкладке.\n\n"
+            "Открыть страницу Полигона Яндекс.Диска в браузере?",
+            parent=self,
+        )
+        if open_site:
+            try:
+                webbrowser.open("https://yandex.ru/dev/disk/poligon/", new=2)
+            except Exception:
+                pass
+
+    def _get_yandex_inputs(self) -> tuple[str, str]:
+        token = self.entry_ya_token.get().strip()
+        folder = normalize_yandex_disk_folder(self.entry_ya_folder.get().strip())
+        self.entry_ya_folder.delete(0, "end")
+        self.entry_ya_folder.insert(0, folder)
+        return token, folder
+
+    def _check_yandex_cloud(self) -> None:
+        if self._sync_in_progress:
+            return
+        token, folder = self._get_yandex_inputs()
+        if not token:
+            messagebox.showwarning(
+                "Не указан OAuth-токен",
+                "Вставьте OAuth-токен Яндекс.Диска (нажмите «Как получить токен?», если нужна подсказка).",
+                parent=self,
+            )
+            self.entry_ya_token.focus_set()
+            return
+
+        save_yandex_disk_config(token, folder, remember_token=bool(self.var_ya_remember.get()))
+        self._set_sync_busy(True)
+        self._update_progress_ui(0.15, "Проверка подключения к Яндекс.Диску...")
+
+        def _worker() -> None:
+            info = yandex_disk_inspect_folder(token, folder)
+            self.after(0, self._on_yandex_check_finished, info)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_yandex_check_finished(self, info: dict[str, Any]) -> None:
+        if not self.winfo_exists():
+            return
+        self._set_sync_busy(False)
+        self._ya_last_remote_info = info
+        local_info, _ = self._refresh_comparison()
+
+        if info.get("error"):
+            self._update_progress_ui(0.0, "Не удалось подключиться к Яндекс.Диску.")
+            self.lbl_ya_remote_info.configure(text=f"Ошибка:\n{info['error']}")
+            self.lbl_ya_verdict.configure(
+                text="Проверьте OAuth-токен и подключение к интернету.",
+                text_color=("#dc2626", "#f87171"),
+            )
+            return
+
+        self._update_progress_ui(1.0, "Подключение к Яндекс.Диску успешно проверено.")
+        if not info.get("has_backup"):
+            self.lbl_ya_remote_info.configure(
+                text=(
+                    f"Аккаунт: {info['user_name']}  (свободно: {info['free_space_label']})\n"
+                    f"Папка: {info['remote_folder']}\n"
+                    "Облачная копия ещё не загружалась."
+                )
+            )
+            self.lbl_ya_verdict.configure(
+                text="Рекомендация: нажмите «Отправить данные в Яндекс.Диск →», чтобы создать облачную копию.",
+                text_color=("#15803d", "#4ade80"),
+            )
+            return
+
+        tasks_str = str(info["tasks_count"]) if info["tasks_count"] is not None else "—"
+        subs_str = str(info["subtasks_count"]) if info["subtasks_count"] is not None else "—"
+        att_str = str(info["attachments_count"]) if info["attachments_count"] is not None else "—"
+        self.lbl_ya_remote_info.configure(
+            text=(
+                f"Аккаунт: {info['user_name']}  (свободно: {info['free_space_label']})\n"
+                f"Задач: {tasks_str}  |  Этапов: {subs_str}  |  Файлов: {att_str}  ({info['zip_size_label']})\n"
+                f"Обновлено: {info['last_updated_str']}"
+            )
+        )
+
+        diff_sec = local_info["last_updated_ts"] - float(info.get("last_updated_ts") or 0.0)
+        if diff_sec > 5.0:
+            self.lbl_ya_verdict.configure(
+                text="Актуальнее: ЗДЕСЬ (на этом ПК) — рекомендуется отправить данные в Яндекс.Диск →",
+                text_color=("#15803d", "#4ade80"),
+            )
+        elif diff_sec < -5.0:
+            self.lbl_ya_verdict.configure(
+                text="Актуальнее: В ЯНДЕКС.ДИСКЕ (в облаке) — рекомендуется ← забрать данные из Яндекс.Диска",
+                text_color=("#2563eb", "#60a5fa"),
+            )
+        else:
+            self.lbl_ya_verdict.configure(
+                text="Время последнего обновления совпадает (данные синхронизированы с облаком).",
+                text_color=("#64748b", "#94a3b8"),
+            )
+
+    def _push_to_yandex(self) -> None:
+        if self._sync_in_progress:
+            return
+        token, folder = self._get_yandex_inputs()
+        if not token:
+            messagebox.showwarning(
+                "Не указан OAuth-токен",
+                "Введите OAuth-токен Яндекс.Диска перед отправкой данных.",
+                parent=self,
+            )
+            self.entry_ya_token.focus_set()
+            return
+
+        save_yandex_disk_config(token, folder, remember_token=bool(self.var_ya_remember.get()))
+        local_info = inspect_planner_folder(self.parent_app.db.base_dir)
+        remote = self._ya_last_remote_info
+
+        warn_newer = ""
+        icon_name = "question"
+        if (
+            remote
+            and remote.get("has_backup")
+            and remote.get("remote_folder") == folder
+            and float(remote.get("last_updated_ts") or 0.0) > local_info["last_updated_ts"] + 5.0
+        ):
+            warn_newer = (
+                "ВНИМАНИЕ: копия В ЯНДЕКС.ДИСКЕ выглядит БОЛЕЕ СВЕЖЕЙ, чем база на этом ПК!\n"
+                f"Здесь: {local_info['last_updated_str']}  |  В облаке: {remote['last_updated_str']}\n\n"
+            )
+            icon_name = "warning"
+
+        confirmed = messagebox.askyesno(
+            "Отправка данных на Яндекс.Диск",
+            f"{warn_newer}"
+            f"Упаковать актуальную базу данных и вложения и отправить на Яндекс.Диск?\n\n"
+            f"Папка в облаке: {folder}\n"
+            f"Будет отправлено: задач — {local_info['tasks_count']}, этапов — {local_info['subtasks_count']}, файлов вложений — {local_info['attachments_count']}.",
+            icon=icon_name,
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        self._set_sync_busy(True)
+        self._update_progress_ui(0.01, "Подготовка к отправке на Яндекс.Диск...")
+
+        def _worker() -> None:
+            try:
+                res = self.parent_app.db.export_to_yandex_disk(
+                    token=token,
+                    remote_folder=folder,
+                    progress_callback=self._threadsafe_progress,
+                )
+                self.after(0, self._on_yandex_push_finished, res, None)
+            except Exception as exc:
+                self.after(0, self._on_yandex_push_finished, None, exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_yandex_push_finished(
+        self,
+        res: Optional[dict[str, Any]],
+        error: Optional[Exception],
+    ) -> None:
+        if not self.winfo_exists():
+            return
+        self._set_sync_busy(False)
+        if error is not None or res is None:
+            self._update_progress_ui(0.0, "Отправка на Яндекс.Диск прервана из-за ошибки.")
+            messagebox.showerror(
+                "Ошибка отправки на Яндекс.Диск",
+                f"Не удалось отправить данные в облако:\n{error}",
+                parent=self,
+            )
+            return
+
+        self._update_progress_ui(1.0, "Данные успешно отправлены на Яндекс.Диск.")
+        self.parent_app._set_status(
+            f"Данные отправлены на Яндекс.Диск ({res['remote_zip_path']}, {res['zip_size_label']})."
+        )
+        messagebox.showinfo(
+            "Отправка в облако завершена",
+            f"Актуальная копия успешно загружена на Яндекс.Диск!\n\n"
+            f"Путь в облаке: {res['remote_zip_path']}\n"
+            f"Размер архива: {res['zip_size_label']}\n"
+            f"Задач: {res['tasks_count']}, этапов: {res['subtasks_count']}, файлов вложений: {res['attachments_count']}.\n\n"
+            "На другом компьютере откройте «Перенос / Облако → Яндекс.Диск (по сети)» и нажмите «← Забрать данные из Яндекс.Диска».",
+            parent=self,
+        )
+        self._check_yandex_cloud()
+
+    def _pull_from_yandex(self) -> None:
+        if self._sync_in_progress:
+            return
+        token, folder = self._get_yandex_inputs()
+        if not token:
+            messagebox.showwarning(
+                "Не указан OAuth-токен",
+                "Введите OAuth-токен Яндекс.Диска перед загрузкой данных.",
+                parent=self,
+            )
+            self.entry_ya_token.focus_set()
+            return
+
+        save_yandex_disk_config(token, folder, remember_token=bool(self.var_ya_remember.get()))
+        local_info = inspect_planner_folder(self.parent_app.db.base_dir)
+        remote = self._ya_last_remote_info
+
+        warn_older = ""
+        icon_name = "warning"
+        if (
+            remote
+            and remote.get("has_backup")
+            and remote.get("remote_folder") == folder
+            and local_info["has_db"]
+            and local_info["last_updated_ts"] > float(remote.get("last_updated_ts") or 0.0) + 5.0
+        ):
+            warn_older = (
+                "ВНИМАНИЕ: текущая база НА ЭТОМ ПК выглядит БОЛЕЕ СВЕЖЕЙ, чем копия в Яндекс.Диске!\n"
+                f"Здесь: {local_info['last_updated_str']}  |  В облаке: {remote['last_updated_str']}\n\n"
+            )
+
+        confirmed = messagebox.askyesno(
+            "Загрузка данных с Яндекс.Диска",
+            f"{warn_older}"
+            f"Скачать облачную копию из «{folder}» и заменить текущую базу данных и вложения на этом компьютере?\n\n"
+            "Перед заменой программа автоматически сохранит страховочный .zip бэкап текущего состояния в папку backups/.",
+            icon=icon_name,
+            parent=self,
+        )
+        if not confirmed:
+            return
+
+        self._set_sync_busy(True)
+        self._update_progress_ui(0.01, "Подключение к Яндекс.Диску для скачивания...")
+
+        def _worker() -> None:
+            try:
+                res = self.parent_app.db.import_from_yandex_disk(
+                    token=token,
+                    remote_folder=folder,
+                    create_safety_backup=True,
+                    progress_callback=self._threadsafe_progress,
+                )
+                self.after(0, self._on_yandex_pull_finished, res, None)
+            except Exception as exc:
+                self.after(0, self._on_yandex_pull_finished, None, exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_yandex_pull_finished(
+        self,
+        res: Optional[dict[str, Any]],
+        error: Optional[Exception],
+    ) -> None:
+        if not self.winfo_exists():
+            return
+        self._set_sync_busy(False)
+        if error is not None or res is None:
+            self._update_progress_ui(0.0, "Загрузка с Яндекс.Диска прервана из-за ошибки.")
+            messagebox.showerror(
+                "Ошибка загрузки с Яндекс.Диска",
+                f"Не удалось загрузить данные из облака:\n{error}",
+                parent=self,
+            )
+            return
+
+        self._update_progress_ui(1.0, "Данные успешно загружены с Яндекс.Диска.")
+        self.parent_app._reload_ui_after_db_change(
+            f"Данные загружены с Яндекс.Диска ({res['remote_folder']})"
+        )
+        safety_note = (
+            f"\n\nСтраховочный бэкап прежнего состояния сохранен:\n{res['safety_backup_path']}"
+            if res.get("safety_backup_path")
+            else ""
+        )
+        messagebox.showinfo(
+            "Данные обновлены из облака",
+            f"Актуальные данные успешно загружены с Яндекс.Диска!\n\n"
+            f"Загружено: задач — {res['restored_tasks']}, этапов — {res['restored_subtasks']}, файлов вложений — {res['restored_files']}."
             f"{safety_note}",
             parent=self,
         )
@@ -4250,6 +4946,12 @@ class LegalPlannerApp(ctk.CTk):
         self.is_creating_new: bool = False
         self.active_dashboard_filter: str = "all"
         self.task_view_mode: str = "Активные"
+        self.focus_mode: bool = False
+        self._pre_focus_state: Optional[dict[str, str]] = None
+        self.active_date_preset: Optional[int] = 1
+        self._date_preset_buttons: dict[Optional[int], ctk.CTkButton] = {}
+        self._suppress_date_trace: bool = False
+        self._focus_icons: dict[str, Any] = {}
         self.sort_column: str = "id"
         self.sort_reverse: bool = False
         self.displayed_tasks: list[dict[str, Any]] = []
@@ -4330,10 +5032,17 @@ class LegalPlannerApp(ctk.CTk):
         except Exception:
             pass
 
+        # По умолчанию при открытии программы активен фильтр по дате создания: 1 мес
+        self._apply_created_months_preset(1, refresh=False)
         self._refresh_all()
 
         if not self.displayed_tasks:
             self._start_new_task()
+            total_in_db = self.db.get_dashboard_stats().get("total", 0)
+            if total_in_db > 0:
+                self._set_status(
+                    f"Фильтр «1 мес»: задач за последний месяц не найдено (всего в базе: {total_in_db} — выберите 3/6/12 мес или «Все»)."
+                )
         else:
             first_id = self.displayed_tasks[0]["id"]
             self._select_tree_row_by_id(first_id)
@@ -4623,7 +5332,7 @@ class LegalPlannerApp(ctk.CTk):
         # 5. Перенос / Носитель — теплый янтарно-оранжевый
         ctk.CTkButton(
             buttons_box,
-            text="⇄ Перенос / Носитель",
+            text="⇄ Перенос / Облако",
             width=158,
             height=36,
             corner_radius=9,
@@ -4729,7 +5438,7 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *CATEGORIES],
             variable=self.var_filter_cat,
             theme_mode=self.appearance_mode,
-            width=175,
+            width=158,
             height=34,
             command=lambda _v: self._refresh_task_list(),
         )
@@ -4743,9 +5452,9 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *STATUSES],
             variable=self.var_filter_status,
             theme_mode=self.appearance_mode,
-            width=148,
+            width=138,
             height=34,
-            command=lambda _v: self._refresh_task_list(),
+            command=self._on_status_filter_changed,
         )
         wrap_fstat.grid(row=0, column=2, padx=(0, 6), pady=(9, 7))
         self._option_menu_wrappers.append(wrap_fstat)
@@ -4757,11 +5466,11 @@ class LegalPlannerApp(ctk.CTk):
             values=["Все", *PRIORITIES],
             variable=self.var_filter_prio,
             theme_mode=self.appearance_mode,
-            width=175,
+            width=158,
             height=34,
             command=lambda _v: self._refresh_task_list(),
         )
-        wrap_fprio.grid(row=0, column=3, padx=(0, 10), pady=(9, 7))
+        wrap_fprio.grid(row=0, column=3, padx=(0, 8), pady=(9, 7))
         self._option_menu_wrappers.append(wrap_fprio)
         self._tonal_option_menus.append(self.opt_filter_prio)
 
@@ -4775,12 +5484,28 @@ class LegalPlannerApp(ctk.CTk):
             font=ctk.CTkFont(size=12, weight="bold"),
             corner_radius=8,
         )
-        self.seg_view_mode.grid(row=0, column=4, padx=(0, 10), pady=(9, 7))
+        self.seg_view_mode.grid(row=0, column=4, padx=(0, 8), pady=(9, 7))
+
+        # Кнопка «Режим концентрации» — оставляет только задачи со статусом «В работе»
+        self._focus_icons = create_focus_icons()
+        self.btn_focus_mode = ctk.CTkButton(
+            filter_bar,
+            text="Концентрация",
+            image=self._focus_icons.get("inactive"),
+            compound="left",
+            width=136,
+            height=34,
+            corner_radius=12,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._toggle_focus_mode,
+        )
+        self.btn_focus_mode.grid(row=0, column=5, padx=(0, 8), pady=(9, 7))
 
         ctk.CTkButton(
             filter_bar,
             text="Сбросить",
-            width=96,
+            width=86,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -4789,16 +5514,16 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#dbeafe", "#263247"),
             text_color=("#1e293b", "#cbd5e1"),
             command=self._reset_filters,
-        ).grid(row=0, column=5, padx=(0, 10), pady=(9, 7))
+        ).grid(row=0, column=6, padx=(0, 10), pady=(9, 7))
 
         # Тонкий разделитель между строками фильтров
         filter_div = ctk.CTkFrame(filter_bar, height=1, fg_color=DIVIDER_BG)
-        filter_div.grid(row=1, column=0, columnspan=6, sticky="ew", padx=10, pady=(0, 6))
+        filter_div.grid(row=1, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 6))
         self._divider_frames.append(filter_div)
 
         # Вторая строка панели фильтров: независимая выборка по дате создания (С / ПО / диапазон)
         date_filter_row = ctk.CTkFrame(filter_bar, fg_color="transparent")
-        date_filter_row.grid(row=2, column=0, columnspan=6, sticky="ew", padx=10, pady=(0, 8))
+        date_filter_row.grid(row=2, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 8))
         date_filter_row.grid_columnconfigure(10, weight=1)
 
         ctk.CTkLabel(
@@ -4916,21 +5641,26 @@ class LegalPlannerApp(ctk.CTk):
         quick_created_box = ctk.CTkFrame(date_filter_row, fg_color="transparent")
         quick_created_box.grid(row=0, column=11, sticky="e")
 
-        for q_label, q_days in (("Сегодня", 0), ("За 7 дн.", 6), ("За 30 дн.", 29)):
-            ctk.CTkButton(
+        self._date_preset_buttons.clear()
+        for q_label, q_months in (
+            ("1 мес", 1),
+            ("3 мес", 3),
+            ("6 мес", 6),
+            ("12 мес", 12),
+            ("Все", None),
+        ):
+            pbtn = ctk.CTkButton(
                 quick_created_box,
                 text=q_label,
-                width=68,
+                width=58 if q_months is not None else 48,
                 height=26,
-                corner_radius=7,
+                corner_radius=10,
                 border_width=1,
-                font=ctk.CTkFont(size=11),
-                fg_color=("#ffffff", "#1c2432"),
-                hover_color=("#dbeafe", "#263247"),
-                border_color=("#94a3b8", "#2f3b52"),
-                text_color=("#0f172a", "#cbd5e1"),
-                command=lambda d=q_days: self._apply_quick_created_range(d),
-            ).pack(side="left", padx=(5, 0))
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda m=q_months: self._apply_created_months_preset(m, refresh=True),
+            )
+            pbtn.pack(side="left", padx=(5, 0))
+            self._date_preset_buttons[q_months] = pbtn
 
     def _build_main_workspace(self) -> None:
         workspace = ctk.CTkFrame(self, fg_color="transparent")
@@ -5803,6 +6533,9 @@ class LegalPlannerApp(ctk.CTk):
                 text_color=palette["tab_text"],
             )
 
+        self._apply_focus_button_style()
+        self._update_date_preset_styles()
+
         for sf in (self.form_scroll, self.scroll_subtasks, self.scroll_docs, self.scroll_logs):
             sf.configure(fg_color=scroll_bg, bg_color=scroll_bg)
             if hasattr(sf, "_parent_canvas"):
@@ -5848,10 +6581,86 @@ class LegalPlannerApp(ctk.CTk):
             if key in self.dashboard_cards:
                 self.dashboard_cards[key].set_count(stats.get(key, 0))
 
+    def _apply_focus_button_style(self) -> None:
+        if not hasattr(self, "btn_focus_mode") or not self.btn_focus_mode.winfo_exists():
+            return
+        if self.focus_mode:
+            self.btn_focus_mode.configure(
+                text="Концентрация",
+                image=self._focus_icons.get("active"),
+                fg_color=("#d97706", "#d97706"),
+                hover_color=("#b45309", "#f59e0b"),
+                border_color=("#b45309", "#fbbf24"),
+                text_color="#ffffff",
+            )
+        else:
+            self.btn_focus_mode.configure(
+                text="Концентрация",
+                image=self._focus_icons.get("inactive"),
+                fg_color=("#f8fafc", "#1c2432"),
+                hover_color=("#fef3c7", "#2d2416"),
+                border_color=("#d97706", "#b45309"),
+                text_color=("#92400e", "#fbbf24"),
+            )
+
+    def _toggle_focus_mode(self) -> None:
+        if not self.focus_mode:
+            self._pre_focus_state = {
+                "view_mode": self.task_view_mode,
+                "status": self.var_filter_status.get(),
+                "dashboard_filter": self.active_dashboard_filter,
+            }
+            self.focus_mode = True
+            self.task_view_mode = "Активные"
+            self.seg_view_mode.set("Активные")
+            self.var_filter_status.set(STATUS_IN_PROGRESS)
+            if self.active_dashboard_filter in ("completed", "approval"):
+                self.active_dashboard_filter = "all"
+            self._set_status("Режим концентрации включён: показаны только задачи со статусом «В работе».")
+        else:
+            self.focus_mode = False
+            prev = self._pre_focus_state or {}
+            self._pre_focus_state = None
+            prev_status = prev.get("status", "Все")
+            if prev_status == STATUS_IN_PROGRESS:
+                prev_status = "Все"
+            self.var_filter_status.set(prev_status)
+            prev_view = prev.get("view_mode", "Активные")
+            self.task_view_mode = prev_view
+            self.seg_view_mode.set(prev_view)
+            prev_dash = prev.get("dashboard_filter", "all")
+            if prev_view == "Выполненные":
+                prev_dash = "completed"
+            self.active_dashboard_filter = prev_dash
+            self._set_status("Режим концентрации выключен.")
+
+        self._apply_focus_button_style()
+        palette = THEME_PALETTES[self.appearance_mode]
+        for key, card in self.dashboard_cards.items():
+            card.set_active(
+                key == self.active_dashboard_filter,
+                palette,
+                theme_mode=self.appearance_mode,
+            )
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+
+    def _on_status_filter_changed(self, chosen_status: str) -> None:
+        if self.focus_mode and chosen_status != STATUS_IN_PROGRESS:
+            self.focus_mode = False
+            self._pre_focus_state = None
+            self._apply_focus_button_style()
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+
     def _on_view_mode_changed(self, value: str) -> None:
         self.task_view_mode = value
         if value == "Выполненные":
             self.active_dashboard_filter = "completed"
+            if self.focus_mode:
+                self.focus_mode = False
+                self._pre_focus_state = None
+                if self.var_filter_status.get() == STATUS_IN_PROGRESS:
+                    self.var_filter_status.set("Все")
+                self._apply_focus_button_style()
         elif self.active_dashboard_filter == "completed":
             self.active_dashboard_filter = "all"
 
@@ -5878,6 +6687,13 @@ class LegalPlannerApp(ctk.CTk):
             elif self.task_view_mode == "Выполненные":
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
+
+            if self.focus_mode and filter_key in ("completed", "approval"):
+                self.focus_mode = False
+                self._pre_focus_state = None
+                if self.var_filter_status.get() == STATUS_IN_PROGRESS:
+                    self.var_filter_status.set("Все")
+                self._apply_focus_button_style()
 
         palette = THEME_PALETTES[self.appearance_mode]
         for key, card in self.dashboard_cards.items():
@@ -5914,13 +6730,61 @@ class LegalPlannerApp(ctk.CTk):
             on_select=self._set_created_to_date,
         )
 
-    def _apply_quick_created_range(self, days_back: int) -> None:
-        today = date.today()
-        start_day = today - timedelta(days=days_back)
-        self.var_created_from.set(start_day.strftime(DATE_FORMAT_RU))
-        self.var_created_to.set(today.strftime(DATE_FORMAT_RU))
+    def _update_date_preset_styles(self) -> None:
+        if not self._date_preset_buttons:
+            return
+        for preset_key, btn in self._date_preset_buttons.items():
+            if not btn.winfo_exists():
+                continue
+            is_active = self.active_date_preset == preset_key
+            if is_active:
+                btn.configure(
+                    fg_color=("#2563eb", "#2563eb"),
+                    hover_color=("#1d4ed8", "#1d4ed8"),
+                    border_color=("#1d4ed8", "#60a5fa"),
+                    text_color="#ffffff",
+                )
+            else:
+                btn.configure(
+                    fg_color=("#ffffff", "#1c2432"),
+                    hover_color=("#dbeafe", "#263247"),
+                    border_color=("#94a3b8", "#2f3b52"),
+                    text_color=("#0f172a", "#cbd5e1"),
+                )
+
+    def _apply_created_months_preset(
+        self,
+        months: Optional[int],
+        refresh: bool = True,
+    ) -> None:
+        self.active_date_preset = months
+        self._suppress_date_trace = True
+        try:
+            if months is None:
+                self.var_created_from.set("")
+                self.var_created_to.set("")
+            else:
+                today = date.today()
+                start_day = _subtract_months(today, months)
+                self.var_created_from.set(start_day.strftime(DATE_FORMAT_RU))
+                self.var_created_to.set(today.strftime(DATE_FORMAT_RU))
+        finally:
+            self._suppress_date_trace = False
+
+        self._update_date_preset_styles()
+        if refresh:
+            if self._search_after_id is not None:
+                self.after_cancel(self._search_after_id)
+                self._search_after_id = None
+            self._refresh_task_list(keep_selection_id=self.current_task_id)
 
     def _on_created_date_filter_changed(self, *_args: Any) -> None:
+        if self._suppress_date_trace:
+            return
+        raw_from = self.var_created_from.get().strip()
+        raw_to = self.var_created_to.get().strip()
+        self.active_date_preset = None if (not raw_from and not raw_to) else -1
+        self._update_date_preset_styles()
         if self._search_after_id is not None:
             self.after_cancel(self._search_after_id)
         self._search_after_id = self.after(
@@ -5961,21 +6825,24 @@ class LegalPlannerApp(ctk.CTk):
         return valid_from, valid_to
 
     def _reset_filters(self) -> None:
+        self.focus_mode = False
+        self._pre_focus_state = None
         self.var_search.set("")
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
         self.task_view_mode = "Активные"
         self.seg_view_mode.set("Активные")
-        self.var_created_from.set("")
-        self.var_created_to.set("")
+        self._apply_created_months_preset(None, refresh=False)
         self.active_dashboard_filter = "all"
+        self._apply_focus_button_style()
 
         palette = THEME_PALETTES[self.appearance_mode]
         for card in self.dashboard_cards.values():
             card.set_active(False, palette, theme_mode=self.appearance_mode)
 
         self._refresh_task_list(keep_selection_id=self.current_task_id)
+        self._set_status("Фильтры сброшены.")
 
     def _on_column_sort(self, col_id: str) -> None:
         if self.sort_column == col_id:
@@ -6019,12 +6886,13 @@ class LegalPlannerApp(ctk.CTk):
 
     def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
         created_from_iso, created_to_iso = self._parse_created_date_filters()
-        in_completed_view = self.task_view_mode == "Выполненные"
+        in_completed_view = (self.task_view_mode == "Выполненные") and (not self.focus_mode)
+        effective_status = STATUS_IN_PROGRESS if self.focus_mode else self.var_filter_status.get()
         dashboard_filter = "completed" if in_completed_view else self.active_dashboard_filter
         self.displayed_tasks = self.db.get_tasks(
             search_query=self.var_search.get(),
             category=self.var_filter_cat.get(),
-            status=self.var_filter_status.get(),
+            status=effective_status,
             priority=self.var_filter_prio.get(),
             hide_completed=not in_completed_view,
             dashboard_filter=dashboard_filter,
@@ -6084,21 +6952,39 @@ class LegalPlannerApp(ctk.CTk):
                     tags=(row_tag,),
                 )
 
-            if self.task_view_mode == "Выполненные":
+            slice_names = {
+                "all": "",
+                "active": "Срез: Все в работе",
+                "burning": "Срез: Горит (<= 3 дн.)",
+                "overdue": "Срез: Просрочено",
+                "procedural": "Срез: Процессуальный срок",
+                "approval": "Срез: На согласовании",
+                "completed": "Срез: Выполнено",
+            }
+            if self.focus_mode:
+                self.lbl_table_header.configure(
+                    text=f"Концентрация — В работе ({len(self.displayed_tasks)})"
+                )
+                extra_slice = slice_names.get(self.active_dashboard_filter, "")
+                focus_badge = "Режим концентрации: только «В работе»"
+                if extra_slice:
+                    focus_badge += f" • {extra_slice}"
+                self.lbl_active_slice.configure(
+                    text=focus_badge,
+                    text_color=("#d97706", "#fbbf24"),
+                )
+            elif self.task_view_mode == "Выполненные":
                 self.lbl_table_header.configure(text=f"Выполненные ({len(self.displayed_tasks)})")
-                self.lbl_active_slice.configure(text="Раздел: Выполненные")
+                self.lbl_active_slice.configure(
+                    text="Раздел: Выполненные",
+                    text_color=("#15803d", "#4ade80"),
+                )
             else:
                 self.lbl_table_header.configure(text=f"Реестр задач ({len(self.displayed_tasks)})")
-                slice_names = {
-                    "all": "",
-                    "active": "Срез: Все в работе",
-                    "burning": "Срез: Горит (<= 3 дн.)",
-                    "overdue": "Срез: Просрочено",
-                    "procedural": "Срез: Процессуальный срок",
-                    "approval": "Срез: На согласовании",
-                    "completed": "Срез: Выполнено",
-                }
-                self.lbl_active_slice.configure(text=slice_names.get(self.active_dashboard_filter, ""))
+                self.lbl_active_slice.configure(
+                    text=slice_names.get(self.active_dashboard_filter, ""),
+                    text_color=("#2563eb", "#60a5fa"),
+                )
 
             if keep_selection_id is not None and self.tree.exists(str(keep_selection_id)):
                 self.tree.selection_set(str(keep_selection_id))
@@ -7489,7 +8375,11 @@ class LegalPlannerApp(ctk.CTk):
             "approval": "На согласовании",
             "completed": "Выполнено",
         }
-        if self.task_view_mode == "Выполненные":
+        if self.focus_mode:
+            parts.append("Режим концентрации (только «В работе»)")
+            if self.active_dashboard_filter in slice_labels:
+                parts.append(slice_labels[self.active_dashboard_filter])
+        elif self.task_view_mode == "Выполненные":
             parts.append("Раздел: Выполненные")
         elif self.active_dashboard_filter in slice_labels:
             parts.append(slice_labels[self.active_dashboard_filter])
@@ -7497,7 +8387,7 @@ class LegalPlannerApp(ctk.CTk):
             parts.append("Раздел: Активные")
         if self.var_filter_cat.get() != "Все":
             parts.append(f"Категория: {self.var_filter_cat.get()}")
-        if self.var_filter_status.get() != "Все":
+        if (not self.focus_mode) and self.var_filter_status.get() != "Все":
             parts.append(f"Статус: {self.var_filter_status.get()}")
         if self.var_filter_prio.get() != "Все":
             parts.append(f"Приоритет: {self.var_filter_prio.get()}")
@@ -7627,7 +8517,13 @@ class LegalPlannerApp(ctk.CTk):
         BackupManagerDialog(self)
 
     def _open_portable_sync(self) -> None:
-        PortableSyncDialog(self)
+        try:
+            PortableSyncDialog(self)
+        except Exception as exc:
+            messagebox.showerror(
+                "Ошибка открытия окна переноса",
+                f"Не удалось открыть окно «Перенос / Облако»:\n{exc}",
+            )
 
     def _open_database_settings(self) -> None:
         DatabaseSettingsDialog(self)
@@ -7650,20 +8546,25 @@ class LegalPlannerApp(ctk.CTk):
                 pass
 
         self.current_task_id = None
+        self.focus_mode = False
+        self._pre_focus_state = None
         self.var_search.set("")
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
         self.task_view_mode = "Активные"
         self.seg_view_mode.set("Активные")
-        self.var_created_from.set("")
-        self.var_created_to.set("")
+        self._apply_created_months_preset(1, refresh=False)
         self.active_dashboard_filter = "all"
         self.sort_column = "id"
         self.sort_reverse = False
 
         self._apply_theme_styles()
         self._refresh_all()
+
+        # Если после смены/восстановления БД за 1 мес задач нет, но в базе есть более ранние — показываем все
+        if not self.displayed_tasks and self.db.get_dashboard_stats().get("total", 0) > 0:
+            self._apply_created_months_preset(None, refresh=True)
 
         if self.displayed_tasks:
             first_id = self.displayed_tasks[0]["id"]

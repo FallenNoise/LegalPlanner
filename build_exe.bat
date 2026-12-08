@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную больше не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=2.8"
+if not defined APP_VERSION set "APP_VERSION=3.0"
 
 echo ========================================================
 echo   Сборка LegalPlanner v%APP_VERSION% - Юридический планер
@@ -69,7 +69,7 @@ if errorlevel 1 goto :err_venv
 :venv_ok
 echo [3/5] Обновление pip и установка customtkinter + pillow + pyinstaller...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\pip.exe" install customtkinter pillow pyinstaller
+".venv\Scripts\python.exe" -m pip install customtkinter pillow pyinstaller
 if errorlevel 1 goto :err_pip
 
 echo [4/5] Чистая сборка LegalPlanner v%APP_VERSION% с фирменной иконкой...
