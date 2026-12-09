@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.2"
+if not defined APP_VERSION set "APP_VERSION=3.3"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,10 +87,22 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.3" goto :write_v33_msg
 if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v33_msg
+echo Release v3.3: Zero-Scroll Task Card, collapsible requisites block, wrapped inputs and live tab counters> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.3:>> "%COMMIT_MSG_FILE%"
+echo - feat(card): redesign Task Card into compact Zero-Scroll layout where all fields fit on one screen without vertical outer scrolling>> "%COMMIT_MSG_FILE%"
+echo - feat(card): upgrade Title and Counterparty/Case fields to 2-line word-wrapped inputs so text stays visible inside borders>> "%COMMIT_MSG_FILE%"
+echo - feat(card): add 1-click collapsible Requisites block with color-coded summary strip (saved in SQLite settings) to give up to 85%% height to Description>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): add live badge counters on right-panel tabs (Subtasks, Documents, Work Log) and tighten spacing across all tabs>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.3, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v32_msg
