@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.4"
+APP_VERSION: str = "3.5"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -80,6 +80,7 @@ PRIORITY_PROCEDURAL = "Критический (Процессуальный ср
 DATE_FORMAT_RU = "%d.%m.%Y"
 DATE_FORMAT_ISO = "%Y-%m-%d"
 DATETIME_FORMAT_RU = "%d.%m.%Y %H:%M"
+DATETIME_FORMAT_RU_SEC = "%d.%m.%Y %H:%M:%S"
 
 DEFAULT_BACKUP_KEEP_COUNT: int = 10
 DEFAULT_BACKUP_MAX_AGE_DAYS: int = 30
@@ -312,6 +313,25 @@ def now_ru_str() -> str:
     return datetime.now().strftime(DATETIME_FORMAT_RU)
 
 
+def now_ru_sec_str() -> str:
+    """Возвращает текущие дату и время с секундами (ДД.ММ.ГГГГ ЧЧ:ММ:СС) для точной сортировки изменений."""
+    return datetime.now().strftime(DATETIME_FORMAT_RU_SEC)
+
+
+def format_datetime_short(value: Optional[str]) -> str:
+    """Форматирует дату/время в компактный вид ДД.ММ.ГГГГ ЧЧ:ММ (убирая секунды для отображения в UI)."""
+    if not value or not str(value).strip():
+        return ""
+    cleaned = str(value).strip()
+    for fmt in (DATETIME_FORMAT_RU_SEC, DATETIME_FORMAT_RU, "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return dt.strftime(DATETIME_FORMAT_RU)
+        except ValueError:
+            continue
+    return cleaned
+
+
 def parse_date_to_iso(date_str: Optional[str]) -> str:
     """
     Преобразует строку даты (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД) в ISO-формат ГГГГ-ММ-ДД.
@@ -380,19 +400,26 @@ def extract_date_iso(value: Optional[str]) -> str:
 
 def extract_datetime_sort_key(value: Optional[str]) -> str:
     """
-    Преобразует строку даты/времени (ДД.ММ.ГГГГ ЧЧ:ММ) в сортируемый ключ ГГГГ-ММ-ДД ЧЧ:ММ.
+    Преобразует строку даты/времени (ДД.ММ.ГГГГ ЧЧ:ММ[:СС]) в сортируемый ключ ГГГГ-ММ-ДД ЧЧ:ММ:СС.
     """
     if not value or not str(value).strip():
         return ""
     cleaned = str(value).strip()
-    for fmt in (DATETIME_FORMAT_RU, "%Y-%m-%d %H:%M", DATE_FORMAT_RU, DATE_FORMAT_ISO):
+    for fmt in (
+        DATETIME_FORMAT_RU_SEC,
+        DATETIME_FORMAT_RU,
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        DATE_FORMAT_RU,
+        DATE_FORMAT_ISO,
+    ):
         try:
             dt = datetime.strptime(cleaned, fmt)
-            return dt.strftime("%Y-%m-%d %H:%M")
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
         except ValueError:
             continue
     iso = extract_date_iso(cleaned)
-    return f"{iso} 00:00" if iso else cleaned
+    return f"{iso} 00:00:00" if iso else cleaned
 
 
 CONFIG_FILENAME = "planner_config.json"
@@ -1766,12 +1793,16 @@ def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
                 for (val,) in conn.execute(f"SELECT {col} FROM {tbl}").fetchall():
                     if not val:
                         continue
-                    try:
-                        parsed = datetime.strptime(str(val).strip(), DATETIME_FORMAT_RU)
-                        if latest_record_dt is None or parsed > latest_record_dt:
-                            latest_record_dt = parsed
-                    except ValueError:
-                        continue
+                    parsed = None
+                    raw_s = str(val).strip()
+                    for fmt in (DATETIME_FORMAT_RU_SEC, DATETIME_FORMAT_RU):
+                        try:
+                            parsed = datetime.strptime(raw_s, fmt)
+                            break
+                        except ValueError:
+                            continue
+                    if parsed is not None and (latest_record_dt is None or parsed > latest_record_dt):
+                        latest_record_dt = parsed
 
             if latest_record_dt is not None:
                 max_ts = max(max_ts, latest_record_dt.timestamp())
@@ -1878,6 +1909,7 @@ class DatabaseManager:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.create_function("PY_LOWER", 1, _py_lower)
         conn.create_function("PY_DATE_ISO", 1, extract_date_iso)
+        conn.create_function("PY_DATETIME_SORT", 1, extract_datetime_sort_key)
         try:
             yield conn
             conn.commit()
@@ -2017,6 +2049,10 @@ class DatabaseManager:
         data["created_date_iso"] = created_iso
         data["created_date_ru"] = format_iso_to_ru(created_iso)
         data["created_at_sort"] = extract_datetime_sort_key(data.get("created_at", ""))
+        updated_raw = data.get("updated_at") or data.get("created_at") or ""
+        data["updated_at_sort"] = extract_datetime_sort_key(updated_raw)
+        data["updated_at_display"] = format_datetime_short(updated_raw)
+        data["updated_date_ru"] = format_iso_to_ru(extract_date_iso(updated_raw))
         data["deadline_ru"] = format_iso_to_ru(iso_deadline)
         data["days_left"] = days_left
         data["is_completed"] = is_completed
@@ -2110,6 +2146,7 @@ class DatabaseManager:
 
         iso_deadline = parse_date_to_iso(deadline)
         timestamp = now_ru_str()
+        updated_ts = now_ru_sec_str()
 
         if task_id is not None:
             if not isinstance(task_id, int) or task_id <= 0:
@@ -2144,7 +2181,7 @@ class DatabaseManager:
                     entity_ref.strip(),
                     timestamp,
                     iso_deadline,
-                    timestamp,
+                    updated_ts,
                 ),
             )
 
@@ -2175,6 +2212,7 @@ class DatabaseManager:
 
         iso_deadline = parse_date_to_iso(deadline)
         timestamp = now_ru_str()
+        updated_ts = now_ru_sec_str()
 
         with self._connect() as conn:
             existing = conn.execute(
@@ -2205,7 +2243,7 @@ class DatabaseManager:
                     status or STATUSES[0],
                     entity_ref.strip(),
                     iso_deadline,
-                    timestamp,
+                    updated_ts,
                     task_id,
                 ),
             )
@@ -2294,6 +2332,7 @@ class DatabaseManager:
             return new_id
 
         timestamp = now_ru_str()
+        updated_ts = now_ru_sec_str()
         conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         swapped = False
@@ -2313,7 +2352,7 @@ class DatabaseManager:
                 # Перенос на свободный ID
                 conn.execute(
                     "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
-                    (new_id, timestamp, old_id),
+                    (new_id, updated_ts, old_id),
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
@@ -2356,7 +2395,7 @@ class DatabaseManager:
                 # Шаг 2: new_id -> old_id
                 conn.execute(
                     "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
-                    (old_id, timestamp, new_id),
+                    (old_id, updated_ts, new_id),
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (old_id, new_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (old_id, new_id))
@@ -2370,7 +2409,7 @@ class DatabaseManager:
                 # Шаг 3: tmp_id -> new_id
                 conn.execute(
                     "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
-                    (new_id, timestamp, tmp_id),
+                    (new_id, updated_ts, tmp_id),
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
@@ -2451,12 +2490,12 @@ class DatabaseManager:
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
 
-            # Фаза 2: назначаем итоговые номера 1..N без пробелов
+            # Фаза 2: назначаем итоговые номера 1..N без пробелов (сохраняя реальные даты изменения задач)
             for old_id, new_id in changed_pairs:
                 tmp_id = -old_id
                 conn.execute(
-                    "UPDATE tasks SET id = ?, updated_at = ? WHERE id = ?",
-                    (new_id, timestamp, tmp_id),
+                    "UPDATE tasks SET id = ? WHERE id = ?",
+                    (new_id, tmp_id),
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
@@ -2647,7 +2686,8 @@ class DatabaseManager:
             ) a ON a.task_id = t.id
             {where_sql}
             ORDER BY
-                t.id ASC
+                PY_DATETIME_SORT(COALESCE(NULLIF(t.updated_at, ''), t.created_at)) DESC,
+                t.id DESC
         """
 
         with self._connect() as conn:
@@ -2779,7 +2819,7 @@ class DatabaseManager:
 
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return new_subtask_id
 
@@ -2814,7 +2854,7 @@ class DatabaseManager:
 
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
@@ -2876,7 +2916,7 @@ class DatabaseManager:
                 )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
@@ -2897,7 +2937,7 @@ class DatabaseManager:
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
@@ -2918,7 +2958,7 @@ class DatabaseManager:
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
@@ -2936,7 +2976,7 @@ class DatabaseManager:
             self._normalize_subtask_positions(conn, task_id)
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
@@ -3038,7 +3078,7 @@ class DatabaseManager:
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (added_at, task_id),
+                (now_ru_sec_str(), task_id),
             )
 
         return {
@@ -3073,7 +3113,7 @@ class DatabaseManager:
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_str, task_id),
+                (now_ru_sec_str(), task_id),
             )
 
         if os.path.isfile(abs_path):
@@ -3125,7 +3165,7 @@ class DatabaseManager:
             log_id = int(cursor.lastrowid)
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (created_at, task_id),
+                (now_ru_sec_str(), task_id),
             )
 
         return {
@@ -3155,14 +3195,23 @@ class DatabaseManager:
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
-                (now_ru_str(), task_id),
+                (now_ru_sec_str(), task_id),
             )
             return task_id
 
     def delete_log(self, log_id: int) -> bool:
-        """Удаляет запись из журнала хода работы."""
+        """Удаляет запись из журнала хода работы и обновляет метку последнего изменения задачи."""
         with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM logs WHERE id = ?",
+                (log_id,),
+            ).fetchone()
             cursor = conn.execute("DELETE FROM logs WHERE id = ?", (log_id,))
+            if cursor.rowcount > 0 and row is not None:
+                conn.execute(
+                    "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                    (now_ru_sec_str(), int(row["task_id"])),
+                )
             return cursor.rowcount > 0
 
     # -------------------------------------------------------------------------
@@ -3748,7 +3797,7 @@ class DatabaseManager:
             ),
             ("Объект / Дело / Контрагент", html.escape(task.get("entity_ref") or "")),
             ("Создана", html.escape(task.get("created_at") or "—")),
-            ("Обновлена", html.escape(task.get("updated_at") or "—")),
+            ("Обновлена", html.escape(task.get("updated_at_display") or task.get("updated_at") or "—")),
             (
                 "Этапы",
                 (

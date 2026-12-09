@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.4"
+if not defined APP_VERSION set "APP_VERSION=3.5"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,12 +87,25 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.5" goto :write_v35_msg
 if "%APP_VERSION%"=="3.4" goto :write_v34_msg
 if "%APP_VERSION%"=="3.3" goto :write_v33_msg
 if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v35_msg
+echo Release v3.5: Sort by last modified by default (newest first), unified neutral-pastel UI, distinct tactile buttons and instant task switching> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.5 (включая доработки v3.4):>> "%COMMIT_MSG_FILE%"
+echo - feat(registry): add "Последнее изменение" (updated_at) sorting and make it default on app startup and DB reload so the most recently edited task always appears first>> "%COMMIT_MSG_FILE%"
+echo - feat(db,ui): store second-precision timestamps in tasks.updated_at (with clean HH:MM display), update updated_at on every task/subtask/attachment/log change (including delete_log), and auto-promote modified tasks to top in real time>> "%COMMIT_MSG_FILE%"
+echo - feat(registry): show last-modified timestamp ("Изм.") on cards, add "Изменена" column in Table view and show updated time in hover tooltip; add smart "Сначала свежие / Сначала старые" direction toggle>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): unified neutral-pastel design system across the app (8-color task cards, dynamic pastel-synced right detail panel, pastel KPI cards, tonal action buttons, and distinct separated tactile buttons/tabs with borders and HiDPI icons)>> "%COMMIT_MSG_FILE%"
+echo - perf(ui): lazy on-demand rendering for Subtasks, Documents and Work Log tabs plus SmoothScrollableFrame.sync_layout and RichTextDisplay forced recalculation to eliminate blank tab rendering>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.5, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v34_msg

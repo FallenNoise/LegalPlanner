@@ -5611,8 +5611,12 @@ class TreeviewRowTooltip:
         ]
         if task.get("entity_ref"):
             lines.append(f"Контрагент / Дело / Объект: {task['entity_ref']}")
+        upd_tip = task.get("updated_at_display") or task.get("updated_at") or "—"
         lines.append(
-            f"Создана: {task.get('created_at') or '—'}   •   Этапы: {task.get('subtasks_label', '—')}   •   Файлов: {int(task.get('attachments_count', 0))}"
+            f"Изменена: {upd_tip}   •   Создана: {task.get('created_at') or '—'}"
+        )
+        lines.append(
+            f"Этапы: {task.get('subtasks_label', '—')}   •   Файлов: {int(task.get('attachments_count', 0))}"
         )
 
         win = tk.Toplevel(self.tree)
@@ -5802,17 +5806,19 @@ class LegalPlannerApp(ctk.CTk):
 
     TREE_COLUMNS: tuple[tuple[str, str, int, str], ...] = (
         ("id", "ID", 44, "center"),
-        ("created_at", "Создана", 86, "center"),
-        ("priority", "Приоритет", 122, "w"),
+        ("updated_at", "Изменена", 108, "center"),
+        ("created_at", "Создана", 84, "center"),
+        ("priority", "Приоритет", 118, "w"),
         ("deadline", "Дедлайн", 96, "center"),
-        ("category", "Категория", 136, "w"),
-        ("title", "Задача", 230, "w"),
-        ("entity_ref", "Контрагент / Дело", 168, "w"),
-        ("status", "Статус", 108, "w"),
+        ("category", "Категория", 132, "w"),
+        ("title", "Задача", 224, "w"),
+        ("entity_ref", "Контрагент / Дело", 160, "w"),
+        ("status", "Статус", 104, "w"),
         ("subtasks", "Этапы", 56, "center"),
     )
 
     CARD_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("updated_at", "Последнее изменение"),
         ("id", "№ (ID)"),
         ("deadline", "Дедлайн"),
         ("priority", "Приоритет"),
@@ -5875,8 +5881,8 @@ class LegalPlannerApp(ctk.CTk):
         self._suppress_date_trace: bool = False
         self._focus_icons: dict[str, Any] = {}
         self._active_sync_dialog: Optional[PortableSyncDialog] = None
-        self.sort_column: str = "id"
-        self.sort_reverse: bool = False
+        self.sort_column: str = "updated_at"
+        self.sort_reverse: bool = True
         self.displayed_tasks: list[dict[str, Any]] = []
         self._search_after_id: Optional[str] = None
         self._suppress_tree_select: bool = False
@@ -6885,14 +6891,14 @@ class LegalPlannerApp(ctk.CTk):
             cid: lbl for cid, lbl in self.CARD_SORT_OPTIONS
         }
         self.var_card_sort = tk.StringVar(
-            value=self._card_sort_col_to_label.get(self.sort_column, "№ (ID)")
+            value=self._card_sort_col_to_label.get(self.sort_column, "Последнее изменение")
         )
         wrap_csort, self.opt_card_sort = create_bordered_option_menu(
             self.cards_sort_bar,
             values=[lbl for _cid, lbl in self.CARD_SORT_OPTIONS],
             variable=self.var_card_sort,
             theme_mode=self.appearance_mode,
-            width=168,
+            width=190,
             height=28,
             command=self._on_card_sort_field_changed,
         )
@@ -6902,8 +6908,8 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_card_sort_dir = ctk.CTkButton(
             self.cards_sort_bar,
-            text="▲ По возрастанию",
-            width=132,
+            text="▼ Сначала свежие",
+            width=142,
             height=28,
             corner_radius=7,
             border_width=1,
@@ -8605,9 +8611,13 @@ class LegalPlannerApp(ctk.CTk):
     # Обновление дашборда, фильтрация и сортировка таблицы
     # -------------------------------------------------------------------------
 
-    def _refresh_all(self, keep_selection_id: Optional[int] = None) -> None:
+    def _refresh_all(
+        self,
+        keep_selection_id: Optional[int] = None,
+        keep_scroll: bool = True,
+    ) -> None:
         self._refresh_dashboard_stats()
-        self._refresh_task_list(keep_selection_id=keep_selection_id)
+        self._refresh_task_list(keep_selection_id=keep_selection_id, keep_scroll=keep_scroll)
 
     def _refresh_dashboard_stats(self) -> None:
         stats = self.db.get_dashboard_stats()
@@ -8918,44 +8928,54 @@ class LegalPlannerApp(ctk.CTk):
 
     def _sync_sort_controls_ui(self) -> None:
         if hasattr(self, "var_card_sort") and hasattr(self, "_card_sort_col_to_label"):
-            lbl = self._card_sort_col_to_label.get(self.sort_column, "№ (ID)")
+            lbl = self._card_sort_col_to_label.get(self.sort_column, "Последнее изменение")
             if self.var_card_sort.get() != lbl:
                 self.var_card_sort.set(lbl)
         if hasattr(self, "btn_card_sort_dir") and self.btn_card_sort_dir.winfo_exists():
-            self.btn_card_sort_dir.configure(
-                text="▼ По убыванию" if self.sort_reverse else "▲ По возрастанию"
-            )
+            if self.sort_column in ("updated_at", "created_at"):
+                dir_txt = "▼ Сначала свежие" if self.sort_reverse else "▲ Сначала старые"
+            else:
+                dir_txt = "▼ По убыванию" if self.sort_reverse else "▲ По возрастанию"
+            self.btn_card_sort_dir.configure(text=dir_txt)
 
     def _on_card_sort_field_changed(self, chosen_label: str) -> None:
-        col_id = self._card_sort_label_to_col.get(chosen_label, "id")
+        col_id = self._card_sort_label_to_col.get(chosen_label, "updated_at")
         if col_id != self.sort_column:
             self.sort_column = col_id
-            self.sort_reverse = False
-        self._render_tree_rows(keep_selection_id=self.current_task_id)
+            self.sort_reverse = col_id in ("updated_at", "created_at", "priority")
+        self._render_tree_rows(keep_selection_id=self.current_task_id, keep_scroll=False)
 
     def _toggle_card_sort_direction(self) -> None:
         self.sort_reverse = not self.sort_reverse
-        self._render_tree_rows(keep_selection_id=self.current_task_id)
+        self._render_tree_rows(keep_selection_id=self.current_task_id, keep_scroll=False)
 
     def _on_column_sort(self, col_id: str) -> None:
         if self.sort_column == col_id:
             self.sort_reverse = not self.sort_reverse
         else:
             self.sort_column = col_id
-            self.sort_reverse = False
-        self._render_tree_rows(keep_selection_id=self.current_task_id)
+            self.sort_reverse = col_id in ("updated_at", "created_at", "priority")
+        self._render_tree_rows(keep_selection_id=self.current_task_id, keep_scroll=False)
 
     def _sort_tasks_in_place(self, tasks: list[dict[str, Any]]) -> None:
         col = self.sort_column
         rev = self.sort_reverse
 
         def sort_key(item: dict[str, Any]) -> Any:
+            if col == "updated_at":
+                return (
+                    item.get("updated_at_sort") or item.get("created_at_sort") or "",
+                    int(item["id"]),
+                )
             if col == "id":
                 return int(item["id"])
             if col == "created_at":
-                return item.get("created_at_sort") or ""
+                return (item.get("created_at_sort") or "", int(item["id"]))
             if col == "priority":
-                return PRIORITY_WEIGHTS.get(item["priority"], 0)
+                return (
+                    PRIORITY_WEIGHTS.get(item["priority"], 0),
+                    item.get("updated_at_sort") or "",
+                )
             if col == "deadline":
                 iso = item.get("deadline") or ""
                 if not iso:
@@ -8999,7 +9019,7 @@ class LegalPlannerApp(ctk.CTk):
             return
         self._last_tree_width = avail_w
 
-        fixed_widths = {"id": 44, "created_at": 88, "deadline": 100, "subtasks": 56}
+        fixed_widths = {"id": 44, "updated_at": 108, "created_at": 84, "deadline": 98, "subtasks": 56}
         fixed_total = sum(fixed_widths.values())
         flex_avail = max(560, avail_w - fixed_total - 6)
         flex_specs = (
@@ -9027,7 +9047,11 @@ class LegalPlannerApp(ctk.CTk):
         if changed and self.displayed_tasks:
             self._populate_tree_widget(keep_selection_id=self.current_task_id)
 
-    def _refresh_task_list(self, keep_selection_id: Optional[int] = None) -> None:
+    def _refresh_task_list(
+        self,
+        keep_selection_id: Optional[int] = None,
+        keep_scroll: bool = True,
+    ) -> None:
         created_from_iso, created_to_iso = self._parse_created_date_filters()
         in_completed_view = (self.task_view_mode == "Выполненные") and (not self.focus_mode)
         effective_status = STATUS_IN_PROGRESS if self.focus_mode else self.var_filter_status.get()
@@ -9042,7 +9066,7 @@ class LegalPlannerApp(ctk.CTk):
             created_from=created_from_iso,
             created_to=created_to_iso,
         )
-        self._render_tree_rows(keep_selection_id=keep_selection_id)
+        self._render_tree_rows(keep_selection_id=keep_selection_id, keep_scroll=keep_scroll)
 
     def _update_registry_header_labels(self) -> None:
         slice_names = {
@@ -9119,6 +9143,7 @@ class LegalPlannerApp(ctk.CTk):
                     iid=str(task["id"]),
                     values=(
                         task["id"],
+                        (task.get("updated_at_display") or task.get("created_date_ru") or "—").replace(" ", "\n"),
                         task.get("created_date_ru") or "—",
                         prio_text,
                         deadline_display,
@@ -9325,6 +9350,7 @@ class LegalPlannerApp(ctk.CTk):
         for lbl_key, fg_key in (
             ("lbl_title", "title_fg"),
             ("lbl_meta", "meta_fg"),
+            ("lbl_updated", "meta_fg"),
             ("lbl_created", "meta_fg"),
         ):
             lbl = info.get(lbl_key)
@@ -9502,9 +9528,10 @@ class LegalPlannerApp(ctk.CTk):
             lbl_status.pack(side="left")
             pills_list.append(lbl_status)
 
-            lbl_created = ctk.CTkLabel(
+            upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
+            lbl_updated = ctk.CTkLabel(
                 top_row,
-                text=f"Создана: {task.get('created_date_ru') or '—'}",
+                text=f"Изм.: {upd_label_str}",
                 font=fonts["f11"],
                 fg_color=bg,
                 bg_color=bg,
@@ -9512,7 +9539,7 @@ class LegalPlannerApp(ctk.CTk):
                 anchor="e",
                 cursor="hand2",
             )
-            lbl_created.grid(row=0, column=1, sticky="e", padx=(8, 0))
+            lbl_updated.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
             # Строка 1: полное наименование задачи (многострочный перенос, без обрезаний)
             lbl_title = ctk.CTkLabel(
@@ -9594,6 +9621,7 @@ class LegalPlannerApp(ctk.CTk):
             pills_list.append(lbl_sub)
 
             att_cnt = int(task.get("attachments_count") or 0)
+            lbl_files: Optional[ctk.CTkLabel] = None
             if att_cnt > 0:
                 lbl_files = ctk.CTkLabel(
                     bottom_row,
@@ -9609,9 +9637,21 @@ class LegalPlannerApp(ctk.CTk):
                 lbl_files.pack(side="left")
                 pills_list.append(lbl_files)
 
+            lbl_created = ctk.CTkLabel(
+                bottom_row,
+                text=f"Созд.: {task.get('created_date_ru') or '—'}",
+                font=fonts["f10"],
+                fg_color=bg,
+                bg_color=bg,
+                text_color=colors["meta_fg"],
+                anchor="e",
+                cursor="hand2",
+            )
+            lbl_created.pack(side="right", padx=(8, 0))
+
             clickable_widgets = [
                 card, strip, top_row, left_pills, bottom_row,
-                lbl_title, lbl_meta, lbl_created, *pills_list,
+                lbl_title, lbl_meta, lbl_updated, lbl_created, *pills_list,
             ]
             for w in clickable_widgets:
                 w.bind("<Button-1>", lambda _e, t_id=tid: self._on_task_card_click(t_id), add="+")
@@ -9642,8 +9682,10 @@ class LegalPlannerApp(ctk.CTk):
                 "bg_frames": [top_row, left_pills, bottom_row],
                 "lbl_title": lbl_title,
                 "lbl_meta": lbl_meta,
+                "lbl_updated": lbl_updated,
                 "lbl_created": lbl_created,
                 "lbl_subtasks": lbl_sub,
+                "lbl_files": lbl_files,
                 "pills": pills_list,
             }
 
@@ -9658,7 +9700,11 @@ class LegalPlannerApp(ctk.CTk):
                     lambda off=saved_offset, gen=restore_gen: self._restore_cards_scroll(off, gen),
                 )
 
-    def _render_tree_rows(self, keep_selection_id: Optional[int] = None) -> None:
+    def _render_tree_rows(
+        self,
+        keep_selection_id: Optional[int] = None,
+        keep_scroll: bool = True,
+    ) -> None:
         self._sort_tasks_in_place(self.displayed_tasks)
         self._displayed_tasks_by_id = {int(t["id"]): t for t in self.displayed_tasks}
         self._sync_sort_controls_ui()
@@ -9668,7 +9714,7 @@ class LegalPlannerApp(ctk.CTk):
         self._table_dirty = True
 
         if self.registry_view_mode == "cards":
-            self._render_task_cards(keep_selection_id=keep_selection_id, keep_scroll=True)
+            self._render_task_cards(keep_selection_id=keep_selection_id, keep_scroll=keep_scroll)
         else:
             self._populate_tree_widget(keep_selection_id=keep_selection_id)
 
@@ -9761,8 +9807,9 @@ class LegalPlannerApp(ctk.CTk):
         self.is_creating_new = False
 
         self.lbl_detail_title.configure(text=f"Задача #{task['id']}")
+        upd_disp = task.get("updated_at_display") or task.get("updated_at") or "—"
         self.lbl_detail_meta.configure(
-            text=f"Созд.: {task['created_at']}  •  Обн.: {task['updated_at']}"
+            text=f"Созд.: {task['created_at']}  •  Обн.: {upd_disp}"
         )
 
         self.entry_task_id.delete(0, "end")
@@ -9955,7 +10002,8 @@ class LegalPlannerApp(ctk.CTk):
                     deadline=deadline_raw,
                     task_id=requested_id,
                 )
-                self._refresh_all(keep_selection_id=new_id)
+                scroll_top = (self.sort_column == "updated_at" and self.sort_reverse)
+                self._refresh_all(keep_selection_id=new_id, keep_scroll=not scroll_top)
                 self._load_task_into_detail(new_id)
                 if status == STATUS_COMPLETED:
                     self._set_status(
@@ -10008,7 +10056,8 @@ class LegalPlannerApp(ctk.CTk):
                     entity_ref=entity_ref,
                     deadline=deadline_raw,
                 )
-                self._refresh_all(keep_selection_id=target_id)
+                scroll_top = (self.sort_column == "updated_at" and self.sort_reverse)
+                self._refresh_all(keep_selection_id=target_id, keep_scroll=not scroll_top)
                 self._load_task_into_detail(target_id)
                 if status == STATUS_COMPLETED and old_status != STATUS_COMPLETED:
                     if id_changed:
@@ -10156,6 +10205,7 @@ class LegalPlannerApp(ctk.CTk):
         if task_id is None:
             return
         self._render_subtasks(task_id, keep_scroll=True)
+        self._on_task_modified_in_place(task_id)
         if strip_rich_markup(new_comment).strip():
             self._set_status(f"Комментарий к этапу сохранён (задача #{task_id}).")
         else:
@@ -10177,6 +10227,7 @@ class LegalPlannerApp(ctk.CTk):
                 if self.db.move_subtask_to_position(subtask_id, target_index) is not None:
                     moved = True
             self._render_subtasks(task_id, keep_scroll=True)
+            self._on_task_modified_in_place(task_id)
             if moved and target_index is not None:
                 self._set_status(
                     f"Этап обновлён и перемещён на позицию №{target_index + 1} (задача #{task_id})."
@@ -10191,6 +10242,7 @@ class LegalPlannerApp(ctk.CTk):
         if task_id is None:
             return
         self._render_subtasks(task_id, keep_scroll=True)
+        self._on_task_modified_in_place(task_id)
         arrow_note = "вверх" if direction < 0 else "вниз"
         self._set_status(f"Этап перемещён {arrow_note} (задача #{task_id}).")
 
@@ -10199,6 +10251,7 @@ class LegalPlannerApp(ctk.CTk):
         if task_id is None:
             return
         self._render_subtasks(task_id, keep_scroll=True)
+        self._on_task_modified_in_place(task_id)
         self._set_status(
             f"Этап переставлен на позицию №{target_index + 1} (задача #{task_id})."
         )
@@ -10662,40 +10715,92 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._update_tab_badge(self.TAB_SUBTASKS, f"({done_cnt}/{total_cnt})" if total_cnt > 0 else "")
 
-    def _sync_tree_subtasks_cell(self, task_id: int) -> None:
-        done_cnt, total_cnt = self.db.get_subtasks_progress(task_id)
-        label = f"{done_cnt}/{total_cnt}" if total_cnt > 0 else "—"
+    def _on_task_modified_in_place(self, task_id: int) -> None:
+        """
+        Синхронизирует метку последнего изменения, бейджи и порядок задачи в Реестре после
+        правок в этапах, документах или журнале. Если включена сортировка по последнему изменению,
+        изменённая карточка сразу поднимается на 1-е место (без лишней перерисовки, если она уже сверху).
+        """
+        fresh = self.db.get_task_by_id(task_id)
+        if fresh is None:
+            return
 
-        iid = str(task_id)
-        sub_col_idx = next(
-            (i for i, col in enumerate(self.TREE_COLUMNS) if col[0] == "subtasks"),
-            len(self.TREE_COLUMNS) - 1,
-        )
-        if self.tree.exists(iid):
-            values = list(self.tree.item(iid, "values"))
-            if len(values) > sub_col_idx:
-                values[sub_col_idx] = label
-                self.tree.item(iid, values=values)
+        if task_id == self.current_task_id and not self.is_creating_new:
+            upd_disp = fresh.get("updated_at_display") or fresh.get("updated_at") or "—"
+            self.lbl_detail_meta.configure(
+                text=f"Созд.: {fresh['created_at']}  •  Обн.: {upd_disp}"
+            )
 
-        updated_task: Optional[dict[str, Any]] = None
-        for t in self.displayed_tasks:
-            if t["id"] == task_id:
-                t["subtasks_done"] = done_cnt
-                t["subtasks_total"] = total_cnt
-                t["subtasks_label"] = label
-                updated_task = t
+        old_idx: Optional[int] = None
+        old_att_cnt: int = 0
+        for idx, item in enumerate(self.displayed_tasks):
+            if int(item["id"]) == int(task_id):
+                old_idx = idx
+                old_att_cnt = int(item.get("attachments_count") or 0)
+                item.update(
+                    {
+                        "updated_at": fresh["updated_at"],
+                        "updated_at_sort": fresh["updated_at_sort"],
+                        "updated_at_display": fresh["updated_at_display"],
+                        "updated_date_ru": fresh["updated_date_ru"],
+                        "subtasks_done": fresh["subtasks_done"],
+                        "subtasks_total": fresh["subtasks_total"],
+                        "subtasks_label": fresh["subtasks_label"],
+                        "attachments_count": fresh["attachments_count"],
+                        "logs_count": fresh["logs_count"],
+                    }
+                )
                 break
 
+        if old_idx is None:
+            return
+
+        new_att_cnt = int(fresh.get("attachments_count") or 0)
+        att_visibility_changed = (old_att_cnt == 0) != (new_att_cnt == 0)
+
+        reordered = False
+        if self.sort_column in ("updated_at", "subtasks"):
+            old_order = [int(t["id"]) for t in self.displayed_tasks]
+            self._sort_tasks_in_place(self.displayed_tasks)
+            new_order = [int(t["id"]) for t in self.displayed_tasks]
+            reordered = (old_order != new_order)
+
+        if reordered or att_visibility_changed:
+            scroll_top = (self.sort_column == "updated_at" and self.sort_reverse)
+            self._render_tree_rows(keep_selection_id=task_id, keep_scroll=not scroll_top)
+            return
+
+        iid = str(task_id)
+        if self.tree.exists(iid):
+            values = list(self.tree.item(iid, "values"))
+            col_indices = {col[0]: i for i, col in enumerate(self.TREE_COLUMNS)}
+            upd_col = col_indices.get("updated_at")
+            if upd_col is not None and len(values) > upd_col:
+                values[upd_col] = (fresh.get("updated_at_display") or "—").replace(" ", "\n")
+            sub_col = col_indices.get("subtasks")
+            if sub_col is not None and len(values) > sub_col:
+                values[sub_col] = fresh.get("subtasks_label", "—")
+            self.tree.item(iid, values=values)
+
         card_info = self._task_card_widgets.get(task_id)
-        if card_info and updated_task is not None:
+        if card_info:
+            lbl_upd = card_info.get("lbl_updated")
+            if lbl_upd is not None and lbl_upd.winfo_exists():
+                lbl_upd.configure(text=f"Изм.: {fresh.get('updated_at_display') or '—'}")
             lbl_sub = card_info.get("lbl_subtasks")
             if lbl_sub is not None and lbl_sub.winfo_exists():
-                sub_bg, sub_fg = self._get_badge_colors("subtasks", "", updated_task)
+                sub_bg, sub_fg = self._get_badge_colors("subtasks", "", fresh)
                 lbl_sub.configure(
-                    text=f" Этапы: {label} ",
+                    text=f" Этапы: {fresh.get('subtasks_label', '—')} ",
                     fg_color=sub_bg,
                     text_color=sub_fg,
                 )
+            lbl_files = card_info.get("lbl_files")
+            if lbl_files is not None and lbl_files.winfo_exists() and new_att_cnt > 0:
+                lbl_files.configure(text=f" Файлов: {new_att_cnt} ")
+
+    def _sync_tree_subtasks_cell(self, task_id: int) -> None:
+        self._on_task_modified_in_place(task_id)
 
     def _refresh_subtask_input_colors(self) -> None:
         if not hasattr(self, "txt_new_subtask"):
@@ -11007,6 +11112,8 @@ class LegalPlannerApp(ctk.CTk):
         self._dirty_tabs.add(self.TAB_LOGS)
         l_cnt = self.db.get_logs_count(self.current_task_id)
         self._update_tab_badge(self.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+        if added_count > 0:
+            self._on_task_modified_in_place(self.current_task_id)
         self._set_status(f"Прикреплено файлов: {added_count} (задача #{self.current_task_id}).")
 
         if errors:
@@ -11035,6 +11142,7 @@ class LegalPlannerApp(ctk.CTk):
         self._dirty_tabs.add(self.TAB_LOGS)
         l_cnt = self.db.get_logs_count(self.current_task_id)
         self._update_tab_badge(self.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+        self._on_task_modified_in_place(self.current_task_id)
         self._set_status(f"Документ «{filename}» удален.")
 
     # -------------------------------------------------------------------------
@@ -11061,6 +11169,7 @@ class LegalPlannerApp(ctk.CTk):
             if task_id is None:
                 return
             self._render_logs(task_id)
+            self._on_task_modified_in_place(task_id)
             self._set_status(f"Запись журнала в задаче #{task_id} обновлена.")
         except ValueError as exc:
             messagebox.showwarning("Журнал", str(exc))
@@ -11178,6 +11287,7 @@ class LegalPlannerApp(ctk.CTk):
         self.txt_new_log.delete("1.0", "end")
         configure_rich_text_tags(self.txt_new_log._textbox, self.appearance_mode, fallback_px=12)
         self._render_logs(self.current_task_id)
+        self._on_task_modified_in_place(self.current_task_id)
         self._set_status(f"Добавлена запись в журнал задачи #{self.current_task_id}.")
         return "break"
 
@@ -11188,6 +11298,7 @@ class LegalPlannerApp(ctk.CTk):
             return
         self.db.delete_log(log_id)
         self._render_logs(self.current_task_id)
+        self._on_task_modified_in_place(self.current_task_id)
 
     # -------------------------------------------------------------------------
     # Экспорт отчетов (CSV, HTML) и резервное копирование (.zip)
@@ -11403,8 +11514,8 @@ class LegalPlannerApp(ctk.CTk):
             self.card_meta_collapsed = stored_coll in ("1", "true")
             self._apply_card_meta_visibility()
 
-        self.sort_column = "id"
-        self.sort_reverse = False
+        self.sort_column = "updated_at"
+        self.sort_reverse = True
 
         self._apply_theme_styles()
         self._refresh_all()
