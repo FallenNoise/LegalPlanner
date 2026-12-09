@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.3"
+if not defined APP_VERSION set "APP_VERSION=3.4"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,11 +87,23 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.4" goto :write_v34_msg
 if "%APP_VERSION%"=="3.3" goto :write_v33_msg
 if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v34_msg
+echo Release v3.4: Unified neutral-pastel UI (registry, synced detail panel, KPI and toolbar), instant task switching and reliable tab rendering fix> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.4:>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): introduce unified neutral-pastel design system across the entire app (8-color task cards, dynamic pastel-synced right detail panel, pastel KPI cards, tonal action buttons, and distinct separated tactile buttons with individual borders/accents for tabs and view switches in Light and Dark themes)>> "%COMMIT_MSG_FILE%"
+echo - perf(ui): switch Subtasks, Documents and Work Log tabs to lazy on-demand rendering with indexed logs_count in get_task_by_id so switching tasks is instant>> "%COMMIT_MSG_FILE%"
+echo - fix(tabs): add SmoothScrollableFrame.sync_layout and forced RichTextDisplay recalculation on tab switch to eliminate blank/clipped rendering when switching from Card to Subtasks>> "%COMMIT_MSG_FILE%"
+echo - perf(ui): optimize card selection highlight to O(1), reuse shared CTkFont cache and replace unrounded inner layout wrappers with lightweight tk.Frame>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.4, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v33_msg

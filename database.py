@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.3"
+APP_VERSION: str = "3.4"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -2008,6 +2008,7 @@ class DatabaseManager:
         subtasks_done = int(data.get("subtasks_done") or 0)
         subtasks_total = int(data.get("subtasks_total") or 0)
         attachments_count = int(data.get("attachments_count") or 0)
+        logs_count = int(data.get("logs_count") or 0)
 
         is_overdue = (not is_completed) and (days_left is not None) and (days_left < 0)
         is_burning = (not is_completed) and (days_left is not None) and (0 <= days_left <= 3)
@@ -2025,6 +2026,7 @@ class DatabaseManager:
         data["subtasks_total"] = subtasks_total
         data["subtasks_label"] = f"{subtasks_done}/{subtasks_total}" if subtasks_total > 0 else "—"
         data["attachments_count"] = attachments_count
+        data["logs_count"] = logs_count
         return data
 
     # -------------------------------------------------------------------------
@@ -2507,26 +2509,16 @@ class DatabaseManager:
         return mapping
 
     def get_task_by_id(self, task_id: int) -> Optional[dict[str, Any]]:
-        """Возвращает одну задачу по ID со счетчиками этапов и вложений."""
+        """Возвращает одну задачу по ID с быстрыми индексными счетчиками этапов, вложений и журнала."""
         query = """
             SELECT
                 t.*,
-                COALESCE(s.done_cnt, 0)  AS subtasks_done,
-                COALESCE(s.total_cnt, 0) AS subtasks_total,
-                COALESCE(a.att_cnt, 0)   AS attachments_count
+                (SELECT COALESCE(SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END), 0)
+                   FROM subtasks WHERE task_id = t.id) AS subtasks_done,
+                (SELECT COUNT(*) FROM subtasks WHERE task_id = t.id) AS subtasks_total,
+                (SELECT COUNT(*) FROM attachments WHERE task_id = t.id) AS attachments_count,
+                (SELECT COUNT(*) FROM logs WHERE task_id = t.id) AS logs_count
             FROM tasks t
-            LEFT JOIN (
-                SELECT task_id,
-                       SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
-                       COUNT(*) AS total_cnt
-                FROM subtasks
-                GROUP BY task_id
-            ) s ON s.task_id = t.id
-            LEFT JOIN (
-                SELECT task_id, COUNT(*) AS att_cnt
-                FROM attachments
-                GROUP BY task_id
-            ) a ON a.task_id = t.id
             WHERE t.id = ?
         """
         with self._connect() as conn:
@@ -3108,6 +3100,15 @@ class DatabaseManager:
                 (task_id,),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def get_logs_count(self, task_id: int) -> int:
+        """Возвращает количество записей в журнале задачи без загрузки текстов."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM logs WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
 
     def add_log(self, task_id: int, note: str) -> dict[str, Any]:
         """Добавляет новую запись в журнал хода работы с меткой ДД.ММ.ГГГГ ЧЧ:ММ."""
