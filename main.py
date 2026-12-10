@@ -6293,11 +6293,11 @@ class LegalPlannerApp(ctk.CTk):
         sep1.pack(side="left", padx=(0, 8))
         self._divider_frames.append(sep1)
 
-        # 2. Excel (CSV) — небесно-голубая пастель
+        # 2. Excel (.xlsx) — небесно-голубая пастель
         ctk.CTkButton(
             buttons_box,
-            text="Excel (CSV)",
-            width=102,
+            text="Excel (.xlsx)",
+            width=110,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6306,7 +6306,7 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#d5e6fa", "#1e314d"),
             border_color=("#9ebce4", "#304a6e"),
             text_color=("#1e40af", "#93c5fd"),
-            command=self._export_csv,
+            command=self._export_excel,
         ).pack(side="left", padx=(0, 6))
 
         # 3. Печать (HTML) — пыльно-лавандовая пастель
@@ -11343,27 +11343,47 @@ class LegalPlannerApp(ctk.CTk):
             parts.append(f"Поиск: «{self.var_search.get().strip()}»")
         return ", ".join(parts) if parts else "Все задачи"
 
-    def _export_csv(self) -> None:
-        default_name = f"legal_tasks_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+    def _export_excel(self) -> None:
+        """Выгружает полноценный управленческий отчёт Excel (.xlsx) в дизайн-коде планера (либо CSV по выбору)."""
+        default_name = f"legal_report_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
         file_path = filedialog.asksaveasfilename(
-            title="Экспорт реестра задач в Excel (CSV)",
+            title="Экспорт управленческого отчёта в Excel (.xlsx / .csv)",
             initialdir=self.db.base_dir,
             initialfile=default_name,
-            defaultextension=".csv",
-            filetypes=[("CSV для Excel (*.csv)", "*.csv")],
+            defaultextension=".xlsx",
+            filetypes=[
+                ("Книга Excel — Управленческий отчёт (*.xlsx)", "*.xlsx"),
+                ("Таблица CSV для Excel (*.csv)", "*.csv"),
+            ],
         )
         if not file_path:
             return
         try:
-            saved_path = self.db.export_to_csv(file_path, tasks=self.displayed_tasks)
-            self._set_status(f"Экспорт CSV завершен: {saved_path}")
+            if file_path.lower().endswith(".csv"):
+                saved_path = self.db.export_to_csv(file_path, tasks=self.displayed_tasks)
+                fmt_label = "CSV"
+            else:
+                if not file_path.lower().endswith(".xlsx"):
+                    file_path += ".xlsx"
+                saved_path = self.db.export_to_xlsx(
+                    file_path,
+                    tasks=self.displayed_tasks,
+                    filter_summary=self._build_filter_summary(),
+                )
+                fmt_label = "Excel (.xlsx)"
+            self._set_status(f"Экспорт {fmt_label} завершен: {saved_path}")
             if messagebox.askyesno(
                 "Экспорт завершен",
-                f"Выгружено задач: {len(self.displayed_tasks)}\nФайл: {saved_path}\n\nОткрыть файл сейчас?",
+                f"Выгружено задач: {len(self.displayed_tasks)}\n"
+                f"Формат: {fmt_label}\n"
+                f"Файл: {saved_path}\n\nОткрыть файл сейчас?",
             ):
                 open_path_in_os(saved_path)
         except Exception as exc:
-            messagebox.showerror("Ошибка экспорта CSV", str(exc))
+            messagebox.showerror("Ошибка экспорта в Excel", str(exc))
+
+    def _export_csv(self) -> None:
+        self._export_excel()
 
     def _export_html(self) -> None:
         """Формирует HTML-отчет во временном каталоге и сразу открывает его в браузере по умолчанию."""

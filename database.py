@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.5"
+APP_VERSION: str = "3.6"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -84,6 +84,32 @@ DATETIME_FORMAT_RU_SEC = "%d.%m.%Y %H:%M:%S"
 
 DEFAULT_BACKUP_KEEP_COUNT: int = 10
 DEFAULT_BACKUP_MAX_AGE_DAYS: int = 30
+
+
+# 8-цветная нейтрально-пастельная палитра карточек (синхронизирована со Светлой темой планера)
+EXCEL_TASK_PASTEL_PALETTE: tuple[tuple[str, str], ...] = (
+    ("E8F1FC", "9EBCE4"),  # 1. Небесно-голубой
+    ("F8F0E2", "DCC39B"),  # 2. Тёплый песочный
+    ("E7F5ED", "9ECFB6"),  # 3. Мятно-шалфейный
+    ("F1EBFA", "C3AFE2"),  # 4. Пыльно-лавандовый
+    ("FAEEE6", "E3BA9F"),  # 5. Персиково-кремовый
+    ("E5F4F6", "9ACBD2"),  # 6. Бирюзово-дымчатый
+    ("F1F5E5", "C2CE9B"),  # 7. Оливково-льняной
+    ("F8EBF0", "DDB0C2"),  # 8. Пудрово-розовый
+)
+
+
+def format_subtasks_progress_text(done: Any, total: Any) -> str:
+    """
+    Форматирует прогресс этапов в текстовом виде «X из Y» (или «—»),
+    чтобы Microsoft Excel не превращал дробь вроде «5/6» в дату «05.июн».
+    """
+    try:
+        d = max(0, int(done or 0))
+        t = max(0, int(total or 0))
+    except (TypeError, ValueError):
+        return "—"
+    return f"{d} из {t}" if t > 0 else "—"
 
 
 def format_file_size(num_bytes: int) -> str:
@@ -3270,15 +3296,992 @@ class DatabaseManager:
                         item["title"],
                         item.get("entity_ref", ""),
                         item["status"],
-                        item.get("subtasks_label", "—"),
+                        format_subtasks_progress_text(
+                            item.get("subtasks_done", 0),
+                            item.get("subtasks_total", 0),
+                        ),
                         item.get("attachments_count", 0),
                         strip_rich_markup(item.get("description") or "").replace("\r\n", "\n"),
                         item.get("created_at", ""),
-                        item.get("updated_at", ""),
+                        item.get("updated_at_display") or item.get("updated_at", ""),
                     ]
                 )
 
         return os.path.abspath(output_path)
+
+    def export_to_xlsx(
+        self,
+        output_path: str,
+        tasks: Optional[list[dict[str, Any]]] = None,
+        report_title: str = "Управленческий отчёт — Реестр задач юрисконсульта",
+        filter_summary: str = "Все задачи",
+    ) -> str:
+        """
+        Формирует полноценную книгу Microsoft Excel (.xlsx) — «Управленческий отчёт с дашбордом»
+        в едином нейтрально-пастельном дизайн-коде Юридического планера:
+          - Лист 1 «Сводка»: шапка, 6 пастельных KPI-карточек (живые формулы Excel + база),
+            сводные таблицы по категориям и статусам, 2 нативные диаграммы Excel;
+          - Лист 2 «Реестр задач»: 8-цветная пастель строк как в карточках левой панели планера,
+            сигнальные подсветки просрочки/горящих сроков, семантические бейджи приоритета и статуса,
+            текстовый формат колонки «Этапы» («5 из 6», без превращения в даты), числовой «Прогресс %»,
+            автофильтр, закреплённая шапка и готовая печать A4 альбомный;
+          - Лист 3 «Этапы и журнал»: подробная расшифровка всех этапов с комментариями к выполнению
+            и последних записей журнала хода работы в тон пастельным карточкам задач.
+        """
+        try:
+            from openpyxl import Workbook
+            from openpyxl.chart import BarChart, DoughnutChart, Reference
+            from openpyxl.chart.label import DataLabelList
+            from openpyxl.chart.series import DataPoint
+            from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+            from openpyxl.utils import get_column_letter
+        except ImportError as exc:
+            raise RuntimeError(
+                "Для экспорта в формат Excel (.xlsx) требуется библиотека openpyxl.\n"
+                "Установите её командой: pip install openpyxl (или пересоберите .exe через build_exe.bat)."
+            ) from exc
+
+        records = tasks if tasks is not None else self.get_tasks()
+        stats = self.get_dashboard_stats()
+        generated_at = now_ru_str()
+        task_ids = [int(t["id"]) for t in records]
+
+        subtasks_map: dict[int, list[dict[str, Any]]] = {tid: [] for tid in task_ids}
+        logs_map: dict[int, list[dict[str, Any]]] = {tid: [] for tid in task_ids}
+
+        if task_ids:
+            placeholders = ",".join("?" for _ in task_ids)
+            with self._connect() as conn:
+                sub_rows = conn.execute(
+                    f"""
+                    SELECT task_id, title, is_done, position, COALESCE(comment, '') AS comment
+                    FROM subtasks
+                    WHERE task_id IN ({placeholders})
+                    ORDER BY position ASC, id ASC
+                    """,
+                    task_ids,
+                ).fetchall()
+                for srow in sub_rows:
+                    subtasks_map[int(srow["task_id"])].append(dict(srow))
+
+                log_rows = conn.execute(
+                    f"""
+                    SELECT task_id, note, created_at
+                    FROM logs
+                    WHERE task_id IN ({placeholders})
+                    ORDER BY id DESC
+                    """,
+                    task_ids,
+                ).fetchall()
+                for lrow in log_rows:
+                    tid = int(lrow["task_id"])
+                    if len(logs_map[tid]) < 5:
+                        logs_map[tid].append(dict(lrow))
+
+        wb = Workbook()
+        ws_dash = wb.active
+        ws_dash.title = "Сводка"
+        ws_reg = wb.create_sheet(title="Реестр задач")
+        ws_det = wb.create_sheet(title="Этапы и журнал")
+
+        ws_dash.sheet_properties.tabColor = "1D4ED8"
+        ws_reg.sheet_properties.tabColor = "0E7490"
+        ws_det.sheet_properties.tabColor = "6D28D9"
+
+        # -----------------------------------------------------------------
+        # Общие стили в дизайн-коде Юридического планера
+        # -----------------------------------------------------------------
+        FONT_NAME = "Segoe UI"
+
+        def _fill(hex_color: str) -> PatternFill:
+            return PatternFill(start_color=hex_color, end_color=hex_color, fill_type="solid")
+
+        def _border(color: str = "C5D3E6", style: str = "thin") -> Border:
+            s = Side(border_style=style, color=color)
+            return Border(left=s, right=s, top=s, bottom=s)
+
+        def _estimate_row_height(texts_and_widths: list[tuple[str, float]], min_h: float = 24.0, max_h: float = 135.0, line_h: float = 14.5) -> float:
+            max_lines = 1
+            for txt, col_w in texts_and_widths:
+                if not txt:
+                    continue
+                eff_chars = max(8, int(col_w * 0.92))
+                lines_cnt = 0
+                for para in str(txt).splitlines() or [""]:
+                    if not para:
+                        lines_cnt += 1
+                    else:
+                        lines_cnt += max(1, (len(para) + eff_chars - 1) // eff_chars)
+                if lines_cnt > max_lines:
+                    max_lines = lines_cnt
+            return min(max_h, max(min_h, max_lines * line_h + 10.0))
+
+        def _task_pastel_colors(item: dict[str, Any], row_idx: int) -> tuple[str, str, str]:
+            """Возвращает (bg_hex, border_hex, text_hex) в стиле 8-цветных карточек планера."""
+            if item.get("is_completed"):
+                return "F1F5F9", "CBD5E1", "64748B"
+            if item.get("is_overdue"):
+                return "FCECEF", "E6B5BE", "0F172A"
+            if item.get("is_burning"):
+                return "FBF3E4", "E2C89D", "0F172A"
+            bg_hex, bd_hex = EXCEL_TASK_PASTEL_PALETTE[row_idx % len(EXCEL_TASK_PASTEL_PALETTE)]
+            return bg_hex, bd_hex, "0F172A"
+
+        prio_badge_styles: dict[str, tuple[str, str]] = {
+            PRIORITY_PROCEDURAL: ("EDE9FE", "5B21B6"),
+            "Высокий": ("FEE2E2", "B91C1C"),
+            "Средний": ("DBEAFE", "1E40AF"),
+            "Низкий": ("E2E8F0", "334155"),
+        }
+        status_badge_styles: dict[str, tuple[str, str]] = {
+            STATUS_COMPLETED: ("DCFCE7", "15803D"),
+            STATUS_IN_PROGRESS: ("DBEAFE", "1D4ED8"),
+            STATUS_APPROVAL: ("CFFAFE", "0E7490"),
+            "Ожидание ответа": ("FEF3C7", "92400E"),
+            "Отложена": ("E2E8F0", "475569"),
+            "Новая": ("E0E7FF", "3730A3"),
+        }
+
+        fill_navy = _fill("142238")
+        fill_head = _fill("1E3A5F")
+        fill_sub_blue = _fill("E8F1FC")
+        fill_sub_lav = _fill("F1EBFA")
+        fill_total = _fill("DCE8F8")
+
+        font_banner = Font(name=FONT_NAME, size=14, bold=True, color="FFFFFF")
+        font_subbanner = Font(name=FONT_NAME, size=9.5, bold=True, color="1E3A5F")
+        font_th = Font(name=FONT_NAME, size=10, bold=True, color="FFFFFF")
+        font_sec_hdr = Font(name=FONT_NAME, size=11, bold=True, color="142238")
+        font_total = Font(name=FONT_NAME, size=10, bold=True, color="0F172A")
+        font_footer = Font(name=FONT_NAME, size=9, italic=True, color="64748B")
+
+        align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        align_left_top = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        align_right = Alignment(horizontal="right", vertical="center", wrap_text=True)
+
+        # =================================================================
+        # ЛИСТ 2: «Реестр задач» (заполняем первым, чтобы знать точный диапазон для формул Сводки)
+        # =================================================================
+        reg_cols: list[tuple[str, float, str]] = [
+            ("ID", 7.5, "center"),
+            ("Приоритет", 21.0, "center"),
+            ("Дедлайн", 13.0, "center"),
+            ("Статус срока", 19.0, "center"),
+            ("Категория", 23.0, "left"),
+            ("Наименование задачи", 38.0, "left"),
+            ("Контрагент / Дело / Объект", 28.0, "left"),
+            ("Статус", 17.5, "center"),
+            ("Этапы", 12.0, "center"),
+            ("Прогресс", 11.5, "center"),
+            ("Файлов", 9.5, "center"),
+            ("Описание / Правовая позиция", 46.0, "left"),
+            ("Создана", 16.5, "center"),
+            ("Изменена", 16.5, "center"),
+        ]
+        n_reg_cols = len(reg_cols)
+        last_reg_col_ltr = get_column_letter(n_reg_cols)
+
+        # Шапка листа «Реестр задач»
+        ws_reg.merge_cells(f"A1:{last_reg_col_ltr}1")
+        c_r1 = ws_reg["A1"]
+        c_r1.value = "РЕЕСТР ЗАДАЧ ЮРИСКОНСУЛЬТА"
+        c_r1.font = font_banner
+        c_r1.fill = fill_navy
+        c_r1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_reg.row_dimensions[1].height = 30
+
+        ws_reg.merge_cells(f"A2:{last_reg_col_ltr}2")
+        c_r2 = ws_reg["A2"]
+        c_r2.value = (
+            f"Юридический планер v{APP_VERSION}  •  Сформировано: {generated_at}  •  "
+            f"Выборка: {filter_summary}  •  Задач в отчёте: {len(records)}"
+        )
+        c_r2.font = font_subbanner
+        c_r2.fill = fill_sub_blue
+        c_r2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_reg.row_dimensions[2].height = 22
+        ws_reg.row_dimensions[3].height = 8
+
+        # Заголовки таблицы (строка 4)
+        ws_reg.row_dimensions[4].height = 28
+        head_border = _border("142238", "thin")
+        for col_idx, (col_title, col_w, _anc) in enumerate(reg_cols, start=1):
+            cell = ws_reg.cell(row=4, column=col_idx, value=col_title)
+            cell.font = font_th
+            cell.fill = fill_head
+            cell.alignment = align_center
+            cell.border = head_border
+            ws_reg.column_dimensions[get_column_letter(col_idx)].width = col_w
+
+        task_palette_by_id: dict[int, tuple[str, str, str]] = {}
+        reg_start_row = 5
+        cur_row = reg_start_row
+
+        if records:
+            for idx, item in enumerate(records):
+                tid = int(item["id"])
+                row_bg, row_bd, row_fg = _task_pastel_colors(item, idx)
+                task_palette_by_id[tid] = (row_bg, row_bd, row_fg)
+
+                # Форматированный статус срока (единый стандарт для формул на Сводке)
+                dl_status = "Без срока"
+                dl_fg = row_fg
+                dl_bold = False
+                if item.get("is_completed"):
+                    dl_status = "Выполнено"
+                    dl_fg = "15803D"
+                elif item.get("days_left") is not None:
+                    d_left = int(item["days_left"])
+                    if d_left < 0:
+                        dl_status = f"Просрочено ({abs(d_left)} дн.)"
+                        dl_fg = "BE123C"
+                        dl_bold = True
+                    elif d_left == 0:
+                        dl_status = "Горит (сегодня)"
+                        dl_fg = "B45309"
+                        dl_bold = True
+                    elif d_left <= 3:
+                        dl_status = f"Горит (+{d_left} дн.)"
+                        dl_fg = "B45309"
+                        dl_bold = True
+                    else:
+                        dl_status = f"Осталось {d_left} дн."
+
+                done_cnt = int(item.get("subtasks_done") or 0)
+                tot_cnt = int(item.get("subtasks_total") or 0)
+                stages_text = format_subtasks_progress_text(done_cnt, tot_cnt)
+                prog_val: Any = (done_cnt / tot_cnt) if tot_cnt > 0 else "—"
+                desc_clean = strip_rich_markup(item.get("description") or "").replace("\r\n", "\n").strip()
+                upd_clean = item.get("updated_at_display") or item.get("updated_at") or "—"
+                created_clean = item.get("created_at") or "—"
+
+                row_values: list[Any] = [
+                    tid,
+                    item["priority"],
+                    item.get("deadline_ru") or "—",
+                    dl_status,
+                    item["category"],
+                    item["title"],
+                    item.get("entity_ref") or "—",
+                    item["status"],
+                    stages_text,
+                    prog_val,
+                    int(item.get("attachments_count") or 0),
+                    desc_clean or "—",
+                    created_clean,
+                    upd_clean,
+                ]
+
+                row_fill = _fill(row_bg)
+                row_border = _border(row_bd, "thin")
+
+                for col_idx, val in enumerate(row_values, start=1):
+                    cell = ws_reg.cell(row=cur_row, column=col_idx, value=val)
+                    cell.fill = row_fill
+                    cell.border = row_border
+                    anc = reg_cols[col_idx - 1][2]
+                    cell.alignment = align_center if anc == "center" else align_left_top
+                    cell.font = Font(name=FONT_NAME, size=9.5, color=row_fg)
+
+                    if col_idx == 1:  # ID
+                        cell.font = Font(name=FONT_NAME, size=10, bold=True, color="1E40AF" if not item.get("is_completed") else "64748B")
+                        cell.number_format = "0"
+                    elif col_idx == 2:  # Приоритет
+                        p_bg, p_fg = prio_badge_styles.get(item["priority"], (row_bg, row_fg))
+                        cell.fill = _fill(p_bg)
+                        cell.font = Font(name=FONT_NAME, size=9, bold=True, color=p_fg)
+                    elif col_idx == 3:  # Дедлайн
+                        cell.number_format = "@"
+                        if dl_bold:
+                            cell.font = Font(name=FONT_NAME, size=9.5, bold=True, color=dl_fg)
+                    elif col_idx == 4:  # Статус срока
+                        cell.font = Font(name=FONT_NAME, size=9, bold=dl_bold, color=dl_fg)
+                    elif col_idx == 6:  # Наименование задачи
+                        cell.font = Font(
+                            name=FONT_NAME,
+                            size=10,
+                            bold=True,
+                            strike=bool(item.get("is_completed")),
+                            color=row_fg,
+                        )
+                    elif col_idx == 8:  # Статус
+                        s_bg, s_fg = status_badge_styles.get(item["status"], (row_bg, row_fg))
+                        cell.fill = _fill(s_bg)
+                        cell.font = Font(name=FONT_NAME, size=9, bold=True, color=s_fg)
+                    elif col_idx == 9:  # Этапы — СТРОГО текстовый формат «5 из 6» (никогда не дата!)
+                        cell.number_format = "@"
+                        cell.font = Font(name=FONT_NAME, size=9.5, bold=True, color="1E3A5F" if tot_cnt > 0 else "64748B")
+                    elif col_idx == 10:  # Прогресс %
+                        if isinstance(prog_val, float):
+                            cell.number_format = "0%"
+                            if prog_val >= 1.0:
+                                cell.fill = _fill("DCFCE7")
+                                cell.font = Font(name=FONT_NAME, size=9.5, bold=True, color="15803D")
+                            elif prog_val > 0.0:
+                                cell.fill = _fill("DBEAFE")
+                                cell.font = Font(name=FONT_NAME, size=9.5, bold=True, color="1D4ED8")
+                            else:
+                                cell.fill = _fill("FEF3C7")
+                                cell.font = Font(name=FONT_NAME, size=9.5, bold=True, color="92400E")
+                        else:
+                            cell.number_format = "@"
+                            cell.font = Font(name=FONT_NAME, size=9.5, color="64748B")
+                    elif col_idx == 11:  # Файлов
+                        cell.number_format = "0"
+                    elif col_idx in (13, 14):  # Создана / Изменена
+                        cell.number_format = "@"
+                        cell.font = Font(name=FONT_NAME, size=9, color="475569")
+
+                ws_reg.row_dimensions[cur_row].height = _estimate_row_height(
+                    [
+                        (str(item["category"]), reg_cols[4][1]),
+                        (str(item["title"]), reg_cols[5][1]),
+                        (str(item.get("entity_ref") or ""), reg_cols[6][1]),
+                        (desc_clean, reg_cols[11][1]),
+                    ],
+                    min_h=28.0,
+                    max_h=140.0,
+                )
+                cur_row += 1
+            reg_end_row = cur_row - 1
+        else:
+            ws_reg.merge_cells(f"A{reg_start_row}:{last_reg_col_ltr}{reg_start_row}")
+            empty_c = ws_reg.cell(row=reg_start_row, column=1, value="Нет задач по выбранным условиям фильтрации.")
+            empty_c.font = Font(name=FONT_NAME, size=10, italic=True, color="64748B")
+            empty_c.alignment = align_center
+            ws_reg.row_dimensions[reg_start_row].height = 30
+            reg_end_row = reg_start_row
+            cur_row = reg_start_row + 1
+
+        # Итоговая строка листа «Реестр задач»
+        tot_row = cur_row
+        tot_border = Border(
+            top=Side(border_style="medium", color="1E3A5F"),
+            bottom=Side(border_style="medium", color="1E3A5F"),
+            left=Side(border_style="thin", color="9EBCE4"),
+            right=Side(border_style="thin", color="9EBCE4"),
+        )
+        for col_idx in range(1, n_reg_cols + 1):
+            c = ws_reg.cell(row=tot_row, column=col_idx)
+            c.fill = fill_total
+            c.border = tot_border
+            c.font = font_total
+            c.alignment = align_center
+
+        ws_reg.cell(row=tot_row, column=1, value="ИТОГО").alignment = align_center
+        ws_reg.cell(
+            row=tot_row,
+            column=6,
+            value=(f'=COUNTA(A{reg_start_row}:A{reg_end_row})&" задач(и) в выборке"' if records else "0 задач"),
+        ).alignment = align_left
+        if records:
+            c_avg_prog = ws_reg.cell(
+                row=tot_row,
+                column=10,
+                value=f"=IFERROR(AVERAGE(J{reg_start_row}:J{reg_end_row}),0)",
+            )
+            c_avg_prog.number_format = "0%"
+            c_sum_files = ws_reg.cell(
+                row=tot_row,
+                column=11,
+                value=f"=SUM(K{reg_start_row}:K{reg_end_row})",
+            )
+            c_sum_files.number_format = "0"
+        ws_reg.row_dimensions[tot_row].height = 25
+
+        # Автофильтр, закрепление шапки и настройки печати листа «Реестр задач»
+        ws_reg.auto_filter.ref = f"A4:{last_reg_col_ltr}{reg_end_row}"
+        ws_reg.freeze_panes = "A5"
+        ws_reg.views.sheetView[0].showGridLines = True
+        ws_reg.page_setup.orientation = ws_reg.ORIENTATION_LANDSCAPE
+        ws_reg.page_setup.paperSize = ws_reg.PAPERSIZE_A4
+        ws_reg.sheet_properties.pageSetUpPr.fitToPage = True
+        ws_reg.page_setup.fitToWidth = 1
+        ws_reg.page_setup.fitToHeight = 0
+        ws_reg.print_title_rows = "1:4"
+
+        # =================================================================
+        # ЛИСТ 1: «Сводка» (Управленческий дашборд: 6 KPI-карточек, 2 сводные таблицы, 2 диаграммы)
+        # =================================================================
+        ws_dash.views.sheetView[0].showGridLines = False
+        dash_col_widths = {
+            "A": 2.5,
+            "B": 13.0, "C": 12.0,
+            "D": 13.0, "E": 12.0,
+            "F": 13.0, "G": 12.0,
+            "H": 3.0,
+            "I": 13.0, "J": 12.0,
+            "K": 13.0, "L": 12.0,
+            "M": 13.0, "N": 12.0,
+            "O": 2.5,
+        }
+        for col_l, cw in dash_col_widths.items():
+            ws_dash.column_dimensions[col_l].width = cw
+
+        # Заголовочный баннер дашборда (B2:N3)
+        ws_dash.row_dimensions[1].height = 8
+        ws_dash.merge_cells("B2:N2")
+        c_d1 = ws_dash["B2"]
+        c_d1.value = f"⚖  {report_title.upper()}"
+        c_d1.font = Font(name=FONT_NAME, size=15, bold=True, color="FFFFFF")
+        c_d1.fill = fill_navy
+        c_d1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_dash.row_dimensions[2].height = 34
+
+        ws_dash.merge_cells("B3:N3")
+        c_d2 = ws_dash["B3"]
+        c_d2.value = (
+            f"Юридический планер v{APP_VERSION}   •   Сформировано: {generated_at}   •   "
+            f"Выборка: {filter_summary}   •   В отчёте задач: {len(records)} (всего в базе: {stats['total']})"
+        )
+        c_d2.font = font_subbanner
+        c_d2.fill = fill_sub_blue
+        c_d2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_dash.row_dimensions[3].height = 22
+        ws_dash.row_dimensions[4].height = 10
+
+        # 6 пастельных KPI-карточек (строки 5–7, точный дизайн-код верхнего дашборда планера)
+        reg_rng_a = f"'Реестр задач'!$A${reg_start_row}:$A${reg_end_row}"
+        reg_rng_b = f"'Реестр задач'!$B${reg_start_row}:$B${reg_end_row}"
+        reg_rng_d = f"'Реестр задач'!$D${reg_start_row}:$D${reg_end_row}"
+        reg_rng_e = f"'Реестр задач'!$E${reg_start_row}:$E${reg_end_row}"
+        reg_rng_h = f"'Реестр задач'!$H${reg_start_row}:$H${reg_end_row}"
+
+        kpi_cards_spec = [
+            (
+                2, 3, "ВСЕГО В РАБОТЕ",
+                (f'=COUNTIFS({reg_rng_a},"<>",{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
+                f"Всего в базе: {stats['active']}",
+                "EEF4FC", "1D4ED8", "B4CBE8", "3B5270",
+            ),
+            (
+                4, 5, "ГОРИТ (<= 3 ДН.)",
+                (f'=COUNTIF({reg_rng_d},"Горит*")' if records else 0),
+                f"Всего в базе: {stats['burning']}",
+                "FBF3E4", "B45309", "E2C89D", "5C4728",
+            ),
+            (
+                6, 7, "ПРОСРОЧЕНО",
+                (f'=COUNTIF({reg_rng_d},"Просрочено*")' if records else 0),
+                f"Всего в базе: {stats['overdue']}",
+                "FCECEF", "BE123C", "E6B5BE", "6B3844",
+            ),
+            (
+                9, 10, "ПРОЦЕССУАЛЬНЫЙ СРОК",
+                (f'=COUNTIFS({reg_rng_b},"{PRIORITY_PROCEDURAL}",{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
+                f"Всего в базе: {stats['procedural']}",
+                "F3EEFB", "6D28D9", "CAB8E6", "53416E",
+            ),
+            (
+                11, 12, "НА СОГЛАСОВАНИИ",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_APPROVAL}")' if records else 0),
+                f"Всего в базе: {stats['approval']}",
+                "EAF5F7", "0E7490", "A6CFD6", "395860",
+            ),
+            (
+                13, 14, "ВЫПОЛНЕНО",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_COMPLETED}")' if records else 0),
+                f"Всего в базе: {stats['completed']}",
+                "EBF6F0", "15803D", "A6D4BC", "375946",
+            ),
+        ]
+
+        ws_dash.row_dimensions[5].height = 20
+        ws_dash.row_dimensions[6].height = 34
+        ws_dash.row_dimensions[7].height = 18
+
+        for c1, c2, lbl_t, formula_val, sub_txt, bg_h, acc_h, bd_h, ttl_h in kpi_cards_spec:
+            l1, l2 = get_column_letter(c1), get_column_letter(c2)
+            ws_dash.merge_cells(f"{l1}5:{l2}5")
+            ws_dash.merge_cells(f"{l1}6:{l2}6")
+            ws_dash.merge_cells(f"{l1}7:{l2}7")
+
+            card_fill = _fill(bg_h)
+            side_top = Side(border_style="thick", color=acc_h)
+            side_bd = Side(border_style="thin", color=bd_h)
+
+            for r_i in (5, 6, 7):
+                for cc in (c1, c2):
+                    cell = ws_dash.cell(row=r_i, column=cc)
+                    cell.fill = card_fill
+                    cell.border = Border(
+                        top=side_top if r_i == 5 else None,
+                        bottom=side_bd if r_i == 7 else None,
+                        left=side_bd if cc == c1 else None,
+                        right=side_bd if cc == c2 else None,
+                    )
+
+            ct = ws_dash.cell(row=5, column=c1, value=lbl_t)
+            ct.font = Font(name=FONT_NAME, size=8.5, bold=True, color=ttl_h)
+            ct.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+            cv = ws_dash.cell(row=6, column=c1, value=formula_val)
+            cv.font = Font(name=FONT_NAME, size=22, bold=True, color=acc_h)
+            cv.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+            cv.number_format = "0"
+
+            cs = ws_dash.cell(row=7, column=c1, value=sub_txt)
+            cs.font = Font(name=FONT_NAME, size=8.5, color="64748B")
+            cs.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        ws_dash.row_dimensions[8].height = 12
+
+        # Сводная таблица 1 (слева, B9:G17): Распределение по категориям
+        ws_dash.merge_cells("B9:G9")
+        c_t1 = ws_dash["B9"]
+        c_t1.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО КАТЕГОРИЯМ (В ВЫБОРКЕ)"
+        c_t1.font = font_sec_hdr
+        c_t1.fill = fill_sub_blue
+        c_t1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_dash.row_dimensions[9].height = 24
+
+        # Заголовки таблицы категорий (строка 10)
+        ws_dash.merge_cells("B10:D10")
+        cat_headers = [
+            (2, "Категория"),
+            (5, "Всего"),
+            (6, "В работе"),
+            (7, "Доля"),
+        ]
+        for cc in range(2, 8):
+            cell = ws_dash.cell(row=10, column=cc)
+            cell.fill = fill_head
+            cell.border = head_border
+        for cc, txt in cat_headers:
+            cell = ws_dash.cell(row=10, column=cc, value=txt)
+            cell.font = font_th
+            cell.alignment = align_left if cc == 2 else align_center
+        ws_dash.row_dimensions[10].height = 24
+
+        cat_start_row = 11
+        for idx, cat_name in enumerate(CATEGORIES):
+            rr = cat_start_row + idx
+            ws_dash.row_dimensions[rr].height = 22
+            ws_dash.merge_cells(f"B{rr}:D{rr}")
+            p_bg, p_bd = EXCEL_TASK_PASTEL_PALETTE[idx % len(EXCEL_TASK_PASTEL_PALETTE)]
+            r_fill = _fill(p_bg)
+            r_bd = _border(p_bd, "thin")
+
+            for cc in range(2, 8):
+                c = ws_dash.cell(row=rr, column=cc)
+                c.fill = r_fill
+                c.border = r_bd
+                c.font = Font(name=FONT_NAME, size=9.5, color="0F172A")
+
+            c_name = ws_dash.cell(row=rr, column=2, value=cat_name)
+            c_name.font = Font(name=FONT_NAME, size=9.5, bold=True, color="0F172A")
+            c_name.alignment = align_left
+
+            c_cnt = ws_dash.cell(
+                row=rr,
+                column=5,
+                value=(f'=COUNTIF({reg_rng_e},B{rr})' if records else 0),
+            )
+            c_cnt.alignment = align_center
+            c_cnt.number_format = "0"
+            c_cnt.font = Font(name=FONT_NAME, size=10, bold=True, color="1E3A5F")
+
+            c_act = ws_dash.cell(
+                row=rr,
+                column=6,
+                value=(f'=COUNTIFS({reg_rng_e},B{rr},{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
+            )
+            c_act.alignment = align_center
+            c_act.number_format = "0"
+
+            cat_tot_r = cat_start_row + len(CATEGORIES)
+            c_pct = ws_dash.cell(
+                row=rr,
+                column=7,
+                value=f"=IFERROR(E{rr}/$E${cat_tot_r},0)",
+            )
+            c_pct.alignment = align_center
+            c_pct.number_format = "0%"
+
+        cat_end_row = cat_start_row + len(CATEGORIES) - 1
+        cat_tot_row = cat_end_row + 1
+        ws_dash.row_dimensions[cat_tot_row].height = 24
+        ws_dash.merge_cells(f"B{cat_tot_row}:D{cat_tot_row}")
+        for cc in range(2, 8):
+            c = ws_dash.cell(row=cat_tot_row, column=cc)
+            c.fill = fill_total
+            c.border = tot_border
+            c.font = font_total
+            c.alignment = align_center
+        ws_dash.cell(row=cat_tot_row, column=2, value="Итого по категориям").alignment = align_left
+        ws_dash.cell(row=cat_tot_row, column=5, value=f"=SUM(E{cat_start_row}:E{cat_end_row})").number_format = "0"
+        ws_dash.cell(row=cat_tot_row, column=6, value=f"=SUM(F{cat_start_row}:F{cat_end_row})").number_format = "0"
+        ws_dash.cell(row=cat_tot_row, column=7, value=f"=IFERROR(SUM(G{cat_start_row}:G{cat_end_row}),0)").number_format = "0%"
+
+        # Сводная таблица 2 (справа, I9:N17): Распределение по статусам
+        ws_dash.merge_cells("I9:N9")
+        c_t2 = ws_dash["I9"]
+        c_t2.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО СТАТУСАМ (В ВЫБОРКЕ)"
+        c_t2.font = font_sec_hdr
+        c_t2.fill = fill_sub_lav
+        c_t2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        ws_dash.merge_cells("I10:L10")
+        for cc in range(9, 15):
+            cell = ws_dash.cell(row=10, column=cc)
+            cell.fill = fill_head
+            cell.border = head_border
+        ws_dash.cell(row=10, column=9, value="Статус").font = font_th
+        ws_dash.cell(row=10, column=9).alignment = align_left
+        ws_dash.cell(row=10, column=13, value="Задач").font = font_th
+        ws_dash.cell(row=10, column=13).alignment = align_center
+        ws_dash.cell(row=10, column=14, value="Доля").font = font_th
+        ws_dash.cell(row=10, column=14).alignment = align_center
+
+        st_start_row = 11
+        for idx, st_name in enumerate(STATUSES):
+            rr = st_start_row + idx
+            ws_dash.merge_cells(f"I{rr}:L{rr}")
+            s_bg, s_fg = status_badge_styles.get(st_name, ("EEF4FC", "0F172A"))
+            r_fill = _fill(s_bg)
+            r_bd = _border("C5D3E6", "thin")
+
+            for cc in range(9, 15):
+                c = ws_dash.cell(row=rr, column=cc)
+                c.fill = r_fill
+                c.border = r_bd
+                c.font = Font(name=FONT_NAME, size=9.5, bold=True, color=s_fg)
+
+            c_sn = ws_dash.cell(row=rr, column=9, value=st_name)
+            c_sn.alignment = align_left
+
+            c_sc = ws_dash.cell(
+                row=rr,
+                column=13,
+                value=(f'=COUNTIF({reg_rng_h},I{rr})' if records else 0),
+            )
+            c_sc.alignment = align_center
+            c_sc.number_format = "0"
+
+            st_tot_r = st_start_row + len(STATUSES)
+            c_sp = ws_dash.cell(
+                row=rr,
+                column=14,
+                value=f"=IFERROR(M{rr}/$M${st_tot_r},0)",
+            )
+            c_sp.alignment = align_center
+            c_sp.number_format = "0%"
+
+        st_end_row = st_start_row + len(STATUSES) - 1
+        st_tot_row = st_end_row + 1
+        ws_dash.merge_cells(f"I{st_tot_row}:L{st_tot_row}")
+        for cc in range(9, 15):
+            c = ws_dash.cell(row=st_tot_row, column=cc)
+            c.fill = fill_total
+            c.border = tot_border
+            c.font = font_total
+            c.alignment = align_center
+        ws_dash.cell(row=st_tot_row, column=9, value="Итого по статусам").alignment = align_left
+        ws_dash.cell(row=st_tot_row, column=13, value=f"=SUM(M{st_start_row}:M{st_end_row})").number_format = "0"
+        ws_dash.cell(row=st_tot_row, column=14, value=f"=IFERROR(SUM(N{st_start_row}:N{st_end_row}),0)").number_format = "0%"
+
+        # 2 нативные диаграммы Excel под сводными таблицами
+        chart_anchor_row = max(cat_tot_row, st_tot_row) + 2
+
+        # Диаграмма 1: Горизонтальная гистограмма по категориям
+        bar_chart = BarChart()
+        bar_chart.type = "bar"
+        bar_chart.style = 10
+        bar_chart.title = "Количество задач по категориям"
+        bar_chart.legend = None
+        bar_chart.y_axis.delete = False
+        bar_chart.x_axis.delete = False
+        bar_chart.y_axis.scaling.orientation = "maxMin"
+        bar_data = Reference(ws_dash, min_col=5, min_row=10, max_row=cat_end_row)
+        bar_cats = Reference(ws_dash, min_col=2, min_row=cat_start_row, max_row=cat_end_row)
+        bar_chart.add_data(bar_data, titles_from_data=True)
+        bar_chart.set_categories(bar_cats)
+        bar_chart.width = 16.5
+        bar_chart.height = 9.5
+        if bar_chart.series:
+            s0 = bar_chart.series[0]
+            s0.graphicalProperties.solidFill = "2563EB"
+            s0.graphicalProperties.line.solidFill = "1E40AF"
+            s0.dLbls = DataLabelList()
+            s0.dLbls.showVal = True
+            bar_colors = ["2563EB", "D97706", "1E824C", "6D48C7", "EA580C", "0E7490"]
+            for p_idx, hex_c in enumerate(bar_colors[: len(CATEGORIES)]):
+                pt = DataPoint(idx=p_idx)
+                pt.graphicalProperties.solidFill = hex_c
+                pt.graphicalProperties.line.solidFill = hex_c
+                s0.data_points.append(pt)
+        ws_dash.add_chart(bar_chart, f"B{chart_anchor_row}")
+
+        # Диаграмма 2: Кольцевая диаграмма по статусам
+        doughnut = DoughnutChart()
+        doughnut.title = "Структура задач по статусам"
+        doughnut.holeSize = 52
+        st_data = Reference(ws_dash, min_col=13, min_row=10, max_row=st_end_row)
+        st_cats = Reference(ws_dash, min_col=9, min_row=st_start_row, max_row=st_end_row)
+        doughnut.add_data(st_data, titles_from_data=True)
+        doughnut.set_categories(st_cats)
+        doughnut.width = 15.5
+        doughnut.height = 9.5
+        if doughnut.series:
+            ds0 = doughnut.series[0]
+            ds0.dLbls = DataLabelList()
+            ds0.dLbls.showVal = True
+            ds0.dLbls.showPercent = True
+            ds0.dLbls.showCatName = False
+            status_chart_colors = ["6366F1", "2563EB", "0891B2", "D97706", "16A34A", "94A3B8"]
+            for p_idx, hex_c in enumerate(status_chart_colors[: len(STATUSES)]):
+                pt = DataPoint(idx=p_idx)
+                pt.graphicalProperties.solidFill = hex_c
+                ds0.data_points.append(pt)
+        ws_dash.add_chart(doughnut, f"I{chart_anchor_row}")
+
+        # Подвал дашборда
+        footer_row = chart_anchor_row + 19
+        ws_dash.merge_cells(f"B{footer_row}:N{footer_row}")
+        c_ft = ws_dash.cell(
+            row=footer_row,
+            column=2,
+            value=f"Юридический планер v{APP_VERSION}   •   © Разработчик: {DEVELOPER_COPYRIGHT}",
+        )
+        c_ft.font = font_footer
+        c_ft.alignment = align_right
+
+        ws_dash.page_setup.orientation = ws_dash.ORIENTATION_LANDSCAPE
+        ws_dash.page_setup.paperSize = ws_dash.PAPERSIZE_A4
+        ws_dash.sheet_properties.pageSetUpPr.fitToPage = True
+        ws_dash.page_setup.fitToWidth = 1
+        ws_dash.page_setup.fitToHeight = 1
+
+        # =================================================================
+        # ЛИСТ 3: «Этапы и журнал» (расшифровка этапов с комментариями + последние записи журнала)
+        # =================================================================
+        det_cols: list[tuple[str, float, str]] = [
+            ("ID задачи", 11.0, "center"),
+            ("Наименование задачи", 34.0, "left"),
+            ("№ этапа", 10.0, "center"),
+            ("Статус этапа", 16.0, "center"),
+            ("Содержание этапа", 46.0, "left"),
+            ("Комментарий к выполнению", 38.0, "left"),
+        ]
+        n_det_cols = len(det_cols)
+        last_det_col = get_column_letter(n_det_cols)
+
+        ws_det.merge_cells(f"A1:{last_det_col}1")
+        c_dt1 = ws_det["A1"]
+        c_dt1.value = "ЭТАПЫ ВЫПОЛНЕНИЯ И ХОД РАБОТЫ ПО ЗАДАЧАМ"
+        c_dt1.font = font_banner
+        c_dt1.fill = fill_navy
+        c_dt1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_det.row_dimensions[1].height = 30
+
+        ws_det.merge_cells(f"A2:{last_det_col}2")
+        c_dt2 = ws_det["A2"]
+        c_dt2.value = (
+            f"Подробная расшифровка этапов, комментариев и последних записей журнала   •   "
+            f"Сформировано: {generated_at}   •   Выборка: {filter_summary}"
+        )
+        c_dt2.font = Font(name=FONT_NAME, size=9.5, bold=True, color="4C228A")
+        c_dt2.fill = fill_sub_lav
+        c_dt2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_det.row_dimensions[2].height = 22
+        ws_det.row_dimensions[3].height = 8
+
+        # Секция А: Промежуточные этапы
+        ws_det.merge_cells(f"A4:{last_det_col}4")
+        c_sa = ws_det["A4"]
+        c_sa.value = "1. ПРОМЕЖУТОЧНЫЕ ЭТАПЫ И КОММЕНТАРИИ К ВЫПОЛНЕНИЮ"
+        c_sa.font = font_sec_hdr
+        c_sa.fill = fill_sub_blue
+        c_sa.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_det.row_dimensions[4].height = 23
+
+        ws_det.row_dimensions[5].height = 26
+        for col_idx, (col_title, col_w, _anc) in enumerate(det_cols, start=1):
+            c = ws_det.cell(row=5, column=col_idx, value=col_title)
+            c.font = font_th
+            c.fill = fill_head
+            c.alignment = align_center
+            c.border = head_border
+            ws_det.column_dimensions[get_column_letter(col_idx)].width = col_w
+
+        det_row = 6
+        any_subtasks = False
+        for idx, item in enumerate(records):
+            tid = int(item["id"])
+            subs = subtasks_map.get(tid, [])
+            if not subs:
+                continue
+            any_subtasks = True
+            t_bg, t_bd, t_fg = task_palette_by_id.get(tid, _task_pastel_colors(item, idx))
+            r_fill = _fill(t_bg)
+            r_bd = _border(t_bd, "thin")
+
+            for s_idx, sub in enumerate(subs, start=1):
+                is_done_s = bool(sub.get("is_done"))
+                st_title = strip_rich_markup(sub.get("title") or "").replace("\r\n", "\n").strip()
+                st_comm = strip_rich_markup(sub.get("comment") or "").replace("\r\n", "\n").strip()
+
+                vals = [
+                    tid,
+                    item["title"],
+                    s_idx,
+                    "☑ Выполнен" if is_done_s else "☐ В работе",
+                    st_title,
+                    st_comm or "—",
+                ]
+                for col_idx, val in enumerate(vals, start=1):
+                    c = ws_det.cell(row=det_row, column=col_idx, value=val)
+                    c.fill = r_fill
+                    c.border = r_bd
+                    anc = det_cols[col_idx - 1][2]
+                    c.alignment = align_center if anc == "center" else align_left_top
+                    c.font = Font(name=FONT_NAME, size=9.5, color=t_fg)
+
+                    if col_idx == 1:
+                        c.font = Font(name=FONT_NAME, size=9.5, bold=True, color="1E40AF")
+                        c.number_format = "0"
+                    elif col_idx == 2:
+                        c.font = Font(name=FONT_NAME, size=9.5, bold=True, color=t_fg)
+                    elif col_idx == 3:
+                        c.number_format = "0"
+                        c.font = Font(name=FONT_NAME, size=9.5, bold=True, color="334155")
+                    elif col_idx == 4:
+                        if is_done_s:
+                            c.fill = _fill("DCFCE7")
+                            c.font = Font(name=FONT_NAME, size=9, bold=True, color="15803D")
+                        else:
+                            c.fill = _fill("DBEAFE")
+                            c.font = Font(name=FONT_NAME, size=9, bold=True, color="1D4ED8")
+                    elif col_idx == 5 and is_done_s:
+                        c.font = Font(name=FONT_NAME, size=9.5, strike=True, color="64748B")
+                    elif col_idx == 6:
+                        if st_comm:
+                            c.fill = _fill("FBF5E6")
+                            c.border = _border("E0B354", "thin")
+                            c.font = Font(name=FONT_NAME, size=9.5, color="78350F")
+                        else:
+                            c.alignment = align_center
+                            c.font = Font(name=FONT_NAME, size=9, color="94A3B8")
+
+                ws_det.row_dimensions[det_row].height = _estimate_row_height(
+                    [
+                        (item["title"], det_cols[1][1]),
+                        (st_title, det_cols[4][1]),
+                        (st_comm, det_cols[5][1]),
+                    ],
+                    min_h=24.0,
+                    max_h=120.0,
+                )
+                det_row += 1
+
+        if not any_subtasks:
+            ws_det.merge_cells(f"A{det_row}:{last_det_col}{det_row}")
+            c_no_sub = ws_det.cell(row=det_row, column=1, value="По задачам в текущей выборке этапы ещё не добавлены.")
+            c_no_sub.font = Font(name=FONT_NAME, size=9.5, italic=True, color="64748B")
+            c_no_sub.alignment = align_center
+            ws_det.row_dimensions[det_row].height = 26
+            det_row += 1
+
+        # Секция Б: Последние записи журнала хода работы (до 5 последних по каждой задаче)
+        det_row += 1
+        ws_det.merge_cells(f"A{det_row}:{last_det_col}{det_row}")
+        c_sb = ws_det.cell(
+            row=det_row,
+            column=1,
+            value="2. ПОСЛЕДНИЕ ЗАПИСИ ЖУРНАЛА ХОДА РАБОТЫ (ДО 5 ПОСЛЕДНИХ ПО КАЖДОЙ ЗАДАЧЕ)",
+        )
+        c_sb.font = font_sec_hdr
+        c_sb.fill = fill_sub_lav
+        c_sb.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_det.row_dimensions[det_row].height = 23
+        det_row += 1
+
+        ws_det.row_dimensions[det_row].height = 25
+        ws_det.merge_cells(f"E{det_row}:F{det_row}")
+        for col_idx in range(1, n_det_cols + 1):
+            c = ws_det.cell(row=det_row, column=col_idx)
+            c.fill = fill_head
+            c.border = head_border
+            c.font = font_th
+            c.alignment = align_center
+        ws_det.cell(row=det_row, column=1, value="ID задачи")
+        ws_det.cell(row=det_row, column=2, value="Наименование задачи")
+        ws_det.cell(row=det_row, column=3, value="№")
+        ws_det.cell(row=det_row, column=4, value="Дата и время")
+        ws_det.cell(row=det_row, column=5, value="Запись журнала хода работы")
+        det_row += 1
+
+        any_logs = False
+        for idx, item in enumerate(records):
+            tid = int(item["id"])
+            t_logs = logs_map.get(tid, [])
+            if not t_logs:
+                continue
+            any_logs = True
+            t_bg, t_bd, t_fg = task_palette_by_id.get(tid, _task_pastel_colors(item, idx))
+            r_fill = _fill(t_bg)
+            r_bd = _border(t_bd, "thin")
+
+            for l_idx, l_entry in enumerate(t_logs, start=1):
+                note_clean = strip_rich_markup(l_entry.get("note") or "").replace("\r\n", "\n").strip()
+                ws_det.merge_cells(f"E{det_row}:F{det_row}")
+                for col_idx in range(1, n_det_cols + 1):
+                    c = ws_det.cell(row=det_row, column=col_idx)
+                    c.fill = r_fill
+                    c.border = r_bd
+                    c.font = Font(name=FONT_NAME, size=9.5, color=t_fg)
+
+                c1 = ws_det.cell(row=det_row, column=1, value=tid)
+                c1.alignment = align_center
+                c1.number_format = "0"
+                c1.font = Font(name=FONT_NAME, size=9.5, bold=True, color="1E40AF")
+
+                c2 = ws_det.cell(row=det_row, column=2, value=item["title"])
+                c2.alignment = align_left_top
+                c2.font = Font(name=FONT_NAME, size=9.5, bold=True, color=t_fg)
+
+                c3 = ws_det.cell(row=det_row, column=3, value=l_idx)
+                c3.alignment = align_center
+                c3.number_format = "0"
+
+                c4 = ws_det.cell(row=det_row, column=4, value=l_entry.get("created_at") or "—")
+                c4.alignment = align_center
+                c4.number_format = "@"
+                c4.font = Font(name=FONT_NAME, size=9, bold=True, color="1D4ED8")
+
+                c5 = ws_det.cell(row=det_row, column=5, value=note_clean)
+                c5.alignment = align_left_top
+
+                ws_det.row_dimensions[det_row].height = _estimate_row_height(
+                    [
+                        (item["title"], det_cols[1][1]),
+                        (note_clean, det_cols[4][1] + det_cols[5][1]),
+                    ],
+                    min_h=24.0,
+                    max_h=120.0,
+                )
+                det_row += 1
+
+        if not any_logs:
+            ws_det.merge_cells(f"A{det_row}:{last_det_col}{det_row}")
+            c_no_log = ws_det.cell(row=det_row, column=1, value="Записи журнала по задачам текущей выборки отсутствуют.")
+            c_no_log.font = Font(name=FONT_NAME, size=9.5, italic=True, color="64748B")
+            c_no_log.alignment = align_center
+            ws_det.row_dimensions[det_row].height = 26
+
+        ws_det.freeze_panes = "A6"
+        ws_det.page_setup.orientation = ws_det.ORIENTATION_LANDSCAPE
+        ws_det.page_setup.paperSize = ws_det.PAPERSIZE_A4
+        ws_det.sheet_properties.pageSetUpPr.fitToPage = True
+        ws_det.page_setup.fitToWidth = 1
+        ws_det.page_setup.fitToHeight = 0
+        ws_det.print_title_rows = "1:5"
+
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        wb.save(abs_out)
+        return abs_out
 
     def export_to_html(
         self,

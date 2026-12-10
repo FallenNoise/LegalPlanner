@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную больше не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.5"
+if not defined APP_VERSION set "APP_VERSION=3.6"
 
 echo ========================================================
 echo   Сборка LegalPlanner v%APP_VERSION% - Юридический планер
@@ -67,13 +67,13 @@ if exist ".venv\Scripts\python.exe" goto :venv_ok
 if errorlevel 1 goto :err_venv
 
 :venv_ok
-echo [3/5] Обновление pip и установка customtkinter + pillow + pyinstaller...
+echo [3/5] Обновление pip и установка customtkinter + pillow + openpyxl + pyinstaller...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\python.exe" -m pip install customtkinter pillow pyinstaller
+".venv\Scripts\python.exe" -m pip install customtkinter pillow openpyxl pyinstaller
 if errorlevel 1 goto :err_pip
 
 echo [4/5] Чистая сборка LegalPlanner v%APP_VERSION% с фирменной иконкой...
-".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onefile --windowed --name "LegalPlanner" --icon="app_icon.ico" --add-data "app_icon.ico;." --collect-all customtkinter main.py
+".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onefile --windowed --name "LegalPlanner" --icon="app_icon.ico" --add-data "app_icon.ico;." --collect-all customtkinter --collect-all openpyxl main.py
 if errorlevel 1 goto :err_build
 
 if exist "LegalPlanner_Guide.html" copy /y "LegalPlanner_Guide.html" "dist\LegalPlanner_Guide.html" >nul
