@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.9"
+APP_VERSION: str = "4.0"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -3039,7 +3039,8 @@ class DatabaseManager:
 
             t_rows = conn.execute(
                 f"""
-                SELECT t.id, t.title, t.category, t.priority, t.status, t.entity_ref, t.deadline
+                SELECT t.id, t.title, COALESCE(t.description, '') AS description,
+                       t.category, t.priority, t.status, t.entity_ref, t.deadline
                 FROM tasks t
                 WHERE {task_where}
                 ORDER BY t.deadline ASC, t.id ASC
@@ -3059,6 +3060,7 @@ class DatabaseManager:
                         "task_id": int(row["id"]),
                         "title": row["title"],
                         "task_title": row["title"],
+                        "description": " ".join(strip_rich_markup(row["description"] or "").split()),
                         "category": row["category"],
                         "priority": row["priority"],
                         "status": row["status"],
@@ -3081,8 +3083,9 @@ class DatabaseManager:
             s_rows = conn.execute(
                 f"""
                 SELECT s.id AS subtask_id, s.task_id, s.title AS subtask_title,
+                       COALESCE(s.comment, '') AS comment,
                        s.is_done, s.deadline, t.title AS task_title, t.status AS task_status,
-                       t.priority, t.category
+                       t.priority, t.category, t.entity_ref
                 FROM subtasks s
                 INNER JOIN tasks t ON t.id = s.task_id
                 WHERE {sub_where}
@@ -3104,10 +3107,11 @@ class DatabaseManager:
                         "task_id": int(row["task_id"]),
                         "title": strip_rich_markup(row["subtask_title"]).replace("\n", " ").strip(),
                         "task_title": row["task_title"],
+                        "description": " ".join(strip_rich_markup(row["comment"] or "").split()),
                         "category": row["category"],
                         "priority": row["priority"],
                         "status": "Выполнен" if row["is_done"] else "Этап в работе",
-                        "entity_ref": "",
+                        "entity_ref": row["entity_ref"] or "",
                         "deadline": iso_d,
                         "deadline_ru": format_iso_to_ru(iso_d),
                         "days_left": d_left,
@@ -3735,15 +3739,22 @@ class DatabaseManager:
         )
         return dk.hex()
 
+    def has_app_lock_secret(self) -> bool:
+        """Возвращает True, если в базе сохранён PIN-код или пароль (даже если запрос при входе сейчас выключен)."""
+        salt_hex = self.get_setting("app_lock_salt", "").strip()
+        hash_hex = self.get_setting("app_lock_hash", "").strip()
+        return bool(salt_hex and hash_hex)
+
     def is_app_lock_enabled(self) -> bool:
+        """Возвращает True, если при запуске программы требуется ввод PIN-кода / пароля."""
         enabled = self.get_setting("app_lock_enabled", "0").strip() == "1"
-        has_hash = bool(self.get_setting("app_lock_hash", "").strip())
-        return enabled and has_hash
+        return enabled and self.has_app_lock_secret()
 
     def get_app_lock_hint(self) -> str:
         return self.get_setting("app_lock_hint", "").strip()
 
-    def set_app_lock(self, pin_or_password: str, hint: str = "") -> None:
+    def set_app_lock(self, pin_or_password: str, hint: str = "", enable: bool = True) -> None:
+        """Сохраняет новый PIN-код / пароль (PBKDF2-HMAC-SHA256) и при enable=True включает запрос при входе."""
         clean_secret = (pin_or_password or "").strip()
         if len(clean_secret) < 4:
             raise ValueError("PIN-код или пароль должен содержать не менее 4 символов.")
@@ -3752,11 +3763,31 @@ class DatabaseManager:
         self.set_setting("app_lock_salt", salt_hex)
         self.set_setting("app_lock_hash", hash_hex)
         self.set_setting("app_lock_hint", (hint or "").strip())
-        self.set_setting("app_lock_enabled", "1")
+        self.set_setting("app_lock_enabled", "1" if enable else "0")
 
-    def verify_app_lock(self, pin_or_password: str) -> bool:
-        if not self.is_app_lock_enabled():
+    def set_app_lock_enabled(self, enabled: bool) -> bool:
+        """
+        Включает или отключает запрос PIN-кода / пароля при входе в программу.
+        При enabled=False активируется свободный вход без ввода PIN (сохранённый PIN остаётся в базе
+        на случай повторного включения в 1 клик). При enabled=True требует наличия сохранённого PIN.
+        """
+        if enabled:
+            if not self.has_app_lock_secret():
+                raise ValueError("Сначала задайте PIN-код или пароль (от 4 символов).")
+            self.set_setting("app_lock_enabled", "1")
             return True
+        self.set_setting("app_lock_enabled", "0")
+        return False
+
+    def clear_app_lock(self) -> None:
+        """Полностью удаляет установленный PIN-код / пароль и включает свободный вход без PIN."""
+        self.set_setting("app_lock_enabled", "0")
+        self.set_setting("app_lock_hash", "")
+        self.set_setting("app_lock_salt", "")
+        self.set_setting("app_lock_hint", "")
+
+    def verify_stored_app_secret(self, pin_or_password: str) -> bool:
+        """Проверяет введённый PIN / пароль по сохранённому хэшу независимо от флага app_lock_enabled."""
         salt_hex = self.get_setting("app_lock_salt", "").strip()
         expected = self.get_setting("app_lock_hash", "").strip()
         if not salt_hex or not expected:
@@ -3767,13 +3798,26 @@ class DatabaseManager:
         except ValueError:
             return False
 
-    def disable_app_lock(self, current_pin_or_password: str) -> bool:
-        if not self.verify_app_lock(current_pin_or_password):
+    def verify_app_lock(self, pin_or_password: str) -> bool:
+        if not self.is_app_lock_enabled():
+            return True
+        return self.verify_stored_app_secret(pin_or_password)
+
+    def disable_app_lock(
+        self,
+        current_pin_or_password: Optional[str] = None,
+        clear_secret: bool = True,
+    ) -> bool:
+        """
+        Отключает защиту входа по PIN-коду / паролю (включает свободный вход).
+        Если передан current_pin_or_password — предварительно проверяет его; если None — отключает напрямую.
+        """
+        if current_pin_or_password is not None and not self.verify_app_lock(current_pin_or_password):
             return False
-        self.set_setting("app_lock_enabled", "0")
-        self.set_setting("app_lock_hash", "")
-        self.set_setting("app_lock_salt", "")
-        self.set_setting("app_lock_hint", "")
+        if clear_secret:
+            self.clear_app_lock()
+        else:
+            self.set_app_lock_enabled(False)
         return True
 
     # -------------------------------------------------------------------------
@@ -3982,6 +4026,32 @@ class DatabaseManager:
                 (now_ru_sec_str(), new_id),
             )
         return new_id
+
+    def get_task_links_map(self) -> dict[int, list[int]]:
+        """
+        Возвращает карту всех активных двунаправленных связей между неудалёнными задачами
+        за один SQL-запрос: {task_id: [linked_id_1, linked_id_2, ...]} (отсортировано по ID).
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT l.task_id_1, l.task_id_2
+                FROM task_links l
+                INNER JOIN tasks t1 ON t1.id = l.task_id_1
+                INNER JOIN tasks t2 ON t2.id = l.task_id_2
+                WHERE COALESCE(t1.deleted_at, '') = ''
+                  AND COALESCE(t2.deleted_at, '') = ''
+                ORDER BY l.task_id_1 ASC, l.task_id_2 ASC
+                """
+            ).fetchall()
+        links_map: dict[int, list[int]] = {}
+        for r in rows:
+            a, b = int(r["task_id_1"]), int(r["task_id_2"])
+            links_map.setdefault(a, []).append(b)
+            links_map.setdefault(b, []).append(a)
+        for k in links_map:
+            links_map[k].sort()
+        return links_map
 
     def get_linked_tasks(self, task_id: int) -> list[dict[str, Any]]:
         """Возвращает список связанных дел (двунаправленные связи task_links)."""

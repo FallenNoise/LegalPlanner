@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.9"
+if not defined APP_VERSION set "APP_VERSION=4.0"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,11 +87,29 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
-if "%APP_VERSION%"=="3.9" goto :write_v39_msg
-if "%APP_VERSION%"=="3.8" goto :write_v38_msg
-if "%APP_VERSION%"=="3.7" goto :write_v37_msg
-if "%APP_VERSION%"=="3.6" goto :write_v36_msg
+if "%APP_VERSION%"=="4.0" goto :write_v40_msg
 if "%APP_VERSION%"=="3.5" goto :write_v35_msg
+if "%APP_VERSION%"=="3.4" goto :write_v34_msg
+if "%APP_VERSION%"=="3.3" goto :write_v33_msg
+if "%APP_VERSION%"=="3.2" goto :write_v32_msg
+if "%APP_VERSION%"=="3.1" goto :write_v31_msg
+if "%APP_VERSION%"=="3.0" goto :write_v30_msg
+echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v40_msg
+echo Release v4.0: Major consolidated release (Excel .xlsx Dashboard, redesigned Calendar of Affairs, Subtask Deadlines, Morning Briefing, Templates, Pinning, Clipboard/DnD Attachments, Linked Affairs, Ctrl+K Search, 30-day Trash Bin and USB PIN Lock)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения мажорного релиза v4.0 (объединяет все доработки после v3.5):>> "%COMMIT_MSG_FILE%"
+echo - feat(export): full 3-sheet Microsoft Excel (.xlsx) Management Report in pastel planner design (Summary Dashboard with 6 live-formula KPI cards and 2 native charts, 8-color pastel Task Registry, Subtasks and Work Log) plus fixed "X из Y" text format for stages in .xlsx and .csv>> "%COMMIT_MSG_FILE%"
+echo - feat(calendar): completely redesigned Calendar of Affairs (CalendarOverviewDialog) in pastel planner theme with guaranteed 62/38 two-column split, monthly KPI pills, color-coded day cells, Today pill, Russian holidays, color legend and interactive Day Events panel with full titles, task description previews, quick date jumps and fixed rendering for completed, overdue and burning tasks>> "%COMMIT_MSG_FILE%"
+echo - feat(deadlines): intermediate deadlines per subtask (subtasks.deadline migration) with urgent badges on registry cards, Morning Briefing summary dialog and Russian working-days calculator (Art. 112 LC RF)>> "%COMMIT_MSG_FILE%"
+echo - feat(productivity): built-in Legal Templates library (task_templates), task pinning (tasks.is_pinned), task cloning dialog, bidirectional Linked Affairs (task_links) with graphical connector brackets, color-coded link badges and partner card highlighting in the Task Registry, Ctrl+V clipboard screenshots and native Win32 Drag-and-Drop file attachment>> "%COMMIT_MSG_FILE%"
+echo - feat(search,safety): Global Search (Ctrl+K on RU/EN layouts across cards, subtasks, full logs and attachment filenames), 30-day soft-delete Trash Bin (tasks.deleted_at) with 1-click restore, and optional PBKDF2-HMAC-SHA256 PIN/password launch lock for USB flash drives with 1-click toggle to disable PIN prompt, free login without PIN and complete PIN removal>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 4.0, update build_exe.bat (openpyxl), publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v35_msg
 if "%APP_VERSION%"=="3.4" goto :write_v34_msg
 if "%APP_VERSION%"=="3.3" goto :write_v33_msg
 if "%APP_VERSION%"=="3.2" goto :write_v32_msg

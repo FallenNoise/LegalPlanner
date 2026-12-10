@@ -96,6 +96,22 @@ RUSSIAN_MONTHS: tuple[str, ...] = (
     "Декабрь",
 )
 
+RUSSIAN_MONTHS_GENITIVE: tuple[str, ...] = (
+    "",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+
 RUSSIAN_WEEKDAYS: tuple[str, ...] = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 # Явные кортежи цветов (Светлая, Темная) для панелей, вкладок и прокручиваемых областей
@@ -251,6 +267,28 @@ TASK_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
         ("#15282f", "#2b505d"),  # 6. Глубокий петрольно-бирюзовый
         ("#23281a", "#454f33"),  # 7. Оливково-сланцевый
         ("#2c1c26", "#57364a"),  # 8. Дымчато-сливовый
+    ),
+}
+
+
+# 6-цветная акцентная палитра для графического выделения связанных дел в реестре
+# Формат: active (яркий цвет активной связи/скобки), soft (спокойная линия), pill_bg/pill_fg (бейдж 🔗 #ID)
+LINK_GROUP_PALETTES: dict[str, tuple[dict[str, str], ...]] = {
+    "Light": (
+        {"active": "#0e7490", "soft": "#54a8ba", "pill_bg": "#d2f1f6", "pill_fg": "#0b586e"},  # 1. Бирюзовый
+        {"active": "#7c3aed", "soft": "#a383e8", "pill_bg": "#ebe3fe", "pill_fg": "#5b21b6"},  # 2. Фиолетовый
+        {"active": "#e11d48", "soft": "#e87891", "pill_bg": "#ffe1e8", "pill_fg": "#9f1239"},  # 3. Малиновый
+        {"active": "#4338ca", "soft": "#7f86db", "pill_bg": "#e0e5ff", "pill_fg": "#312e81"},  # 4. Индиго
+        {"active": "#d97706", "soft": "#e0a552", "pill_bg": "#fef0c7", "pill_fg": "#92400e"},  # 5. Янтарный
+        {"active": "#059669", "soft": "#57be9c", "pill_bg": "#d1fae5", "pill_fg": "#065f46"},  # 6. Изумрудный
+    ),
+    "Dark": (
+        {"active": "#22d3ee", "soft": "#348496", "pill_bg": "#12343d", "pill_fg": "#67e8f9"},  # 1. Бирюзовый
+        {"active": "#a78bfa", "soft": "#6c569e", "pill_bg": "#2b1e4a", "pill_fg": "#ddd6fe"},  # 2. Фиолетовый
+        {"active": "#fb7185", "soft": "#994657", "pill_bg": "#451924", "pill_fg": "#fecdd3"},  # 3. Малиновый
+        {"active": "#818cf8", "soft": "#545da6", "pill_bg": "#1f2554", "pill_fg": "#c7d2fe"},  # 4. Индиго
+        {"active": "#fbbf24", "soft": "#9e7730", "pill_bg": "#422c0c", "pill_fg": "#fde68a"},  # 5. Янтарный
+        {"active": "#34d399", "soft": "#338c6e", "pill_bg": "#10382a", "pill_fg": "#a7f3d0"},  # 6. Изумрудный
     ),
 }
 
@@ -3547,8 +3585,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.parent_app = parent
 
         self.title("Управление базой данных")
-        self.geometry("640x590")
-        self.minsize(560, 565)
+        self.geometry("640x610")
+        self.minsize(560, 585)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -3583,7 +3621,7 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
         width = 640
-        height = 590
+        height = 610
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -3786,12 +3824,31 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
             self.btn_manage_backups.configure(
                 text=f"Управление и очистка архивов backups/ ({b_sum['count']} • {b_sum['total_label']})..."
             )
+        if hasattr(self, "btn_app_lock"):
+            if db.is_app_lock_enabled():
+                self.btn_app_lock.configure(
+                    text="🔒 Защита входа: ВКЛ (вход по PIN / паролю)...",
+                    fg_color=("#6d48c7", "#5b21b6"),
+                    hover_color=("#5b38b0", "#6d28d9"),
+                )
+            elif db.has_app_lock_secret():
+                self.btn_app_lock.configure(
+                    text="🔓 Защита входа: ВЫКЛ (свободный вход, PIN сохранён)...",
+                    fg_color=("#0f766e", "#0f766e"),
+                    hover_color=("#115e59", "#115e59"),
+                )
+            else:
+                self.btn_app_lock.configure(
+                    text="🔓 Защита входа: ВЫКЛ (свободный вход без PIN)...",
+                    fg_color=("#475569", "#334155"),
+                    hover_color=("#334155", "#475569"),
+                )
 
     def _open_backup_manager(self) -> None:
         BackupManagerDialog(self.parent_app, on_changed=self._refresh_path_display, owner=self)
 
     def _open_app_lock_settings(self) -> None:
-        AppLockSettingsDialog(self.parent_app, owner=self)
+        AppLockSettingsDialog(self.parent_app, owner=self, on_changed=self._refresh_path_display)
 
     def _choose_existing_db(self) -> None:
         selected = filedialog.askopenfilename(
@@ -5772,6 +5829,9 @@ class TreeviewRowTooltip:
         lines.append(
             f"Этапы: {task.get('subtasks_label', '—')}   •   Файлов: {int(task.get('attachments_count', 0))}"
         )
+        linked_ids = task.get("linked_ids") or []
+        if linked_ids:
+            lines.append("🔗 Связанные дела: " + ", ".join(f"#{lid}" for lid in linked_ids))
 
         win = tk.Toplevel(self.tree)
         win.wm_overrideredirect(True)
@@ -6219,28 +6279,79 @@ class PinUnlockDialog(ctk.CTkToplevel):
 
 
 class AppLockSettingsDialog(ctk.CTkToplevel):
-    """Настройка необязательной защиты входа PIN-кодом / паролем (для USB-флешки)."""
+    """
+    Настройка защиты входа PIN-кодом / паролем (для USB-флешки и ПК):
+      - Переключатель 1-клик «Запрашивать PIN / пароль при входе в программу» (вкл/выкл свободного входа);
+      - Полное удаление сохранённого PIN-кода (свободный вход без установленного PIN);
+      - Установка нового или смена действующего PIN-кода / пароля и подсказки.
+    """
 
-    def __init__(self, parent: "LegalPlannerApp", owner: Optional[tk.Misc] = None) -> None:
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: Optional[tk.Misc] = None,
+        on_changed: Optional[Callable[[], None]] = None,
+    ) -> None:
         self._owner = owner if owner is not None else parent
         super().__init__(self._owner)
         self.parent_app = parent
+        self.on_changed = on_changed
+        self._show_secret: bool = False
+        self._syncing_switch: bool = False
 
         self.title("Защита входа PIN-кодом / паролем")
-        self.geometry("470x375")
+        self.minsize(500, 440)
         self.resizable(False, False)
         self.transient(self._owner)
         self.grab_set()
         apply_window_icon(self)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
 
         self._build_ui()
+        self._refresh_state()
+
         self.update_idletasks()
+        w = max(520, self.winfo_reqwidth() + 12)
+        h = max(480, self.winfo_reqheight() + 14)
         px, py = self._owner.winfo_rootx(), self._owner.winfo_rooty()
         pw, ph = self._owner.winfo_width(), self._owner.winfo_height()
-        self.geometry(f"470x375+{max(20, px + (pw - 470) // 2)}+{max(20, py + (ph - 375) // 2)}")
+        x = max(20, px + (pw - w) // 2)
+        y = max(20, py + (ph - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
         self.after(25, self.focus_force)
+
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    def _notify_changed(self) -> None:
+        if self.on_changed is not None:
+            try:
+                self.on_changed()
+            except Exception:
+                pass
 
     def _close(self) -> None:
         owner = self._owner
@@ -6253,117 +6364,356 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
                 pass
 
     def _build_ui(self) -> None:
-        is_on = self.parent_app.db.is_app_lock_enabled()
-        box = ctk.CTkFrame(self, corner_radius=10)
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+
+        box = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
         box.pack(fill="both", expand=True, padx=12, pady=12)
         box.grid_columnconfigure(0, weight=1)
 
+        # Заголовок
         ctk.CTkLabel(
-            box, text="🔒  Защита запуска (PIN / пароль)", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
-        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+            box,
+            text="🔒  Защита запуска (PIN-код / пароль)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
 
-        st_txt = "Статус: ЗАЩИТА ВКЛЮЧЕНА (запрос PIN/пароля при каждом запуске)" if is_on else "Статус: защита отключена (свободный вход)"
-        st_col = ("#15803d", "#4ade80") if is_on else ("#64748b", "#94a3b8")
+        # Карточка режима входа (включение / отключение запроса PIN + свободный вход)
+        self.mode_card = ctk.CTkFrame(
+            box,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.mode_card.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+        self.mode_card.grid_columnconfigure(0, weight=1)
+
+        self.lbl_status = ctk.CTkLabel(
+            self.mode_card,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+            justify="left",
+            wraplength=455,
+        )
+        self.lbl_status.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        self.var_lock_enabled = tk.BooleanVar(value=self.parent_app.db.is_app_lock_enabled())
+        self.sw_lock_enabled = ctk.CTkSwitch(
+            self.mode_card,
+            text="Запрашивать PIN-код / пароль при входе в программу",
+            variable=self.var_lock_enabled,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            progress_color=("#6d48c7", "#7c3aed"),
+            button_color=("#ffffff", "#f8fafc"),
+            button_hover_color=("#e2e8f0", "#cbd5e1"),
+            command=self._on_toggle_lock_switch,
+        )
+        self.sw_lock_enabled.grid(row=1, column=0, sticky="w", padx=12, pady=(2, 4))
+
+        self.lbl_switch_note = ctk.CTkLabel(
+            self.mode_card,
+            text="Выключите переключатель, чтобы программа открывалась сразу без ввода PIN-кода.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=455,
+        )
+        self.lbl_switch_note.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        self.btn_clear_pin = ctk.CTkButton(
+            self.mode_card,
+            text="🔓 Отключить и удалить PIN (свободный вход без PIN)",
+            height=32,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#fcecef", "#361720"),
+            hover_color=("#f9d4dc", "#4a1e2b"),
+            border_width=1,
+            border_color=("#e6a8b5", "#7f293b"),
+            text_color=("#b91c1c", "#fda4af"),
+            command=self._clear_pin_completely,
+        )
+        self.btn_clear_pin.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        # Карточка установки / смены PIN-кода
+        form_card = ctk.CTkFrame(
+            box,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        form_card.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 10))
+        form_card.grid_columnconfigure(0, weight=1)
+
+        form_head = ctk.CTkFrame(form_card, fg_color="transparent")
+        form_head.grid(row=0, column=0, sticky="ew", padx=12, pady=(9, 4))
+        form_head.grid_columnconfigure(0, weight=1)
+
+        self.lbl_form_title = ctk.CTkLabel(
+            form_head,
+            text="Установка / смена PIN-кода или пароля",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_form_title.grid(row=0, column=0, sticky="w")
+
+        self.btn_toggle_show = ctk.CTkButton(
+            form_head,
+            text="Показать",
+            width=82,
+            height=24,
+            corner_radius=6,
+            font=ctk.CTkFont(size=11),
+            fg_color=("#e2e8f0", "#263247"),
+            hover_color=("#cbd5e1", "#334155"),
+            text_color=("#0f172a", "#e2e8f0"),
+            command=self._toggle_show_secret,
+        )
+        self.btn_toggle_show.grid(row=0, column=1, sticky="e")
+
         ctk.CTkLabel(
-            box, text=st_txt, font=ctk.CTkFont(size=12, weight="bold"), text_color=st_col, anchor="w"
-        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+            form_card,
+            text="Новый PIN / пароль (от 4 символов):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=12)
 
-        row_i = 2
-        self.entry_cur: Optional[ctk.CTkEntry] = None
-        if is_on:
-            ctk.CTkLabel(box, text="Текущий PIN / пароль:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
-            row_i += 1
-            self.entry_cur = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
-            self.entry_cur.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 8))
-            row_i += 1
+        self.entry_new1 = ctk.CTkEntry(
+            form_card, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER
+        )
+        self.entry_new1.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 6))
+        self.parent_app._bind_context_menu(self.entry_new1)
 
-        ctk.CTkLabel(box, text="Новый PIN / пароль (от 4 символов):", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
-        row_i += 1
-        self.entry_new1 = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
-        self.entry_new1.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 6))
-        row_i += 1
+        ctk.CTkLabel(
+            form_card,
+            text="Повторите PIN / пароль:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=3, column=0, sticky="ew", padx=12)
 
-        ctk.CTkLabel(box, text="Повторите PIN / пароль:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
-        row_i += 1
-        self.entry_new2 = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
-        self.entry_new2.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 6))
-        row_i += 1
+        self.entry_new2 = ctk.CTkEntry(
+            form_card, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER
+        )
+        self.entry_new2.grid(row=4, column=0, sticky="ew", padx=12, pady=(2, 6))
+        self.parent_app._bind_context_menu(self.entry_new2)
 
-        ctk.CTkLabel(box, text="Подсказка (необязательно):", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
-        row_i += 1
-        self.entry_hint = ctk.CTkEntry(box, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Например: рабочий PIN")
+        ctk.CTkLabel(
+            form_card,
+            text="Подсказка (необязательно):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=5, column=0, sticky="ew", padx=12)
+
+        self.entry_hint = ctk.CTkEntry(
+            form_card,
+            height=30,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="Например: рабочий PIN для флешки",
+        )
         cur_hint = self.parent_app.db.get_app_lock_hint()
         if cur_hint:
             self.entry_hint.insert(0, cur_hint)
-        self.entry_hint.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 12))
-        row_i += 1
+        self.entry_hint.grid(row=6, column=0, sticky="ew", padx=12, pady=(2, 10))
+        self.parent_app._bind_context_menu(self.entry_hint)
 
+        for ent in (self.entry_new1, self.entry_new2, self.entry_hint):
+            ent.bind("<Return>", lambda _e: self._save_lock())
+
+        # Нижняя панель кнопок (всегда видна)
         btns = ctk.CTkFrame(box, fg_color="transparent")
-        btns.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 12))
         btns.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkButton(
+        self.btn_save = ctk.CTkButton(
             btns,
-            text="Сохранить защиту" if not is_on else "Сменить PIN / пароль",
-            height=34,
+            text="Сохранить PIN и включить защиту",
+            height=36,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff",
             command=self._save_lock,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-
-        if is_on:
-            ctk.CTkButton(
-                btns,
-                text="Отключить",
-                width=102,
-                height=34,
-                font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=("#fcecef", "#361720"),
-                hover_color=("#f9d4dc", "#4a1e2b"),
-                border_width=1,
-                border_color=("#e6a8b5", "#7f293b"),
-                text_color=("#b91c1c", "#fda4af"),
-                command=self._disable_lock,
-            ).grid(row=0, column=1, padx=(0, 6))
+        )
+        self.btn_save.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         ctk.CTkButton(
-            btns, text="Закрыть", width=84, height=34,
-            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
-            text_color=("#0f172a", "#f8fafc"), command=self._close
-        ).grid(row=0, column=2)
+            btns,
+            text="Закрыть",
+            width=100,
+            height=36,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._close,
+        ).grid(row=0, column=1)
+
+    def _toggle_show_secret(self) -> None:
+        self._show_secret = not self._show_secret
+        ch = "" if self._show_secret else "•"
+        self.entry_new1.configure(show=ch)
+        self.entry_new2.configure(show=ch)
+        self.btn_toggle_show.configure(text="Скрыть" if self._show_secret else "Показать")
+
+    def _refresh_state(self) -> None:
+        db = self.parent_app.db
+        is_on = db.is_app_lock_enabled()
+        has_secret = db.has_app_lock_secret()
+
+        self._syncing_switch = True
+        try:
+            self.var_lock_enabled.set(is_on)
+        finally:
+            self._syncing_switch = False
+
+        if is_on:
+            self.lbl_status.configure(
+                text="Статус: 🔒 ЗАЩИТА ВКЛЮЧЕНА — при запуске запрашивается PIN / пароль",
+                text_color=("#6d28d9", "#c4b5fd"),
+            )
+            self.lbl_switch_note.configure(
+                text="Переведите переключатель влево для свободного входа без PIN (или удалите PIN кнопкой ниже)."
+            )
+            self.lbl_form_title.configure(text="Сменить действующий PIN-код / пароль")
+            self.btn_save.configure(text="Сохранить новый PIN / пароль")
+            self.btn_clear_pin.configure(
+                state="normal",
+                text="🔓 Отключить и удалить PIN (свободный вход без PIN)",
+            )
+        elif has_secret:
+            self.lbl_status.configure(
+                text="Статус: 🔓 СВОБОДНЫЙ ВХОД — ввод PIN отключён (сохранённый PIN в базе есть)",
+                text_color=("#15803d", "#4ade80"),
+            )
+            self.lbl_switch_note.configure(
+                text="Программа открывается сразу без PIN-кода. Можно снова включить защиту переключателем выше или удалить PIN полностью."
+            )
+            self.lbl_form_title.configure(text="Задать другой PIN-код / пароль")
+            self.btn_save.configure(text="Сохранить новый PIN и включить защиту")
+            self.btn_clear_pin.configure(
+                state="normal",
+                text="🗑 Удалить сохранённый PIN из базы полностью",
+            )
+        else:
+            self.lbl_status.configure(
+                text="Статус: 🔓 СВОБОДНЫЙ ВХОД — PIN-код не установлен, вход без пароля",
+                text_color=("#15803d", "#4ade80"),
+            )
+            self.lbl_switch_note.configure(
+                text="Программа открывается свободно без ввода PIN-кода. Чтобы включить защиту, задайте PIN ниже."
+            )
+            self.lbl_form_title.configure(text="Установить PIN-код / пароль (необязательно)")
+            self.btn_save.configure(text="Сохранить PIN и включить защиту")
+            self.btn_clear_pin.configure(
+                state="disabled",
+                text="🔓 PIN-код не установлен (включён свободный вход)",
+            )
+
+    def _on_toggle_lock_switch(self) -> None:
+        if self._syncing_switch:
+            return
+        db = self.parent_app.db
+        want_on = bool(self.var_lock_enabled.get())
+        if not want_on:
+            db.set_app_lock_enabled(False)
+            self._refresh_state()
+            self._notify_changed()
+            self.parent_app._set_status("Ввод PIN-кода отключён: включён свободный вход в программу без PIN.")
+            return
+
+        if db.has_app_lock_secret():
+            db.set_app_lock_enabled(True)
+            self._refresh_state()
+            self._notify_changed()
+            self.parent_app._set_status("Защита входа по сохранённому PIN-коду снова включена.")
+        else:
+            self._syncing_switch = True
+            try:
+                self.var_lock_enabled.set(False)
+            finally:
+                self._syncing_switch = False
+            self.lbl_switch_note.configure(
+                text="PIN-код ещё не задан: введите новый PIN (от 4 символов) ниже и нажмите «Сохранить PIN и включить защиту».",
+                text_color=("#b45309", "#fbbf24"),
+            )
+            self.entry_new1.focus_set()
 
     def _save_lock(self) -> None:
-        if self.entry_cur is not None:
-            if not self.parent_app.db.verify_app_lock(self.entry_cur.get().strip()):
-                messagebox.showerror("Ошибка", "Текущий PIN / пароль указан неверно.", parent=self)
-                return
         p1 = self.entry_new1.get().strip()
         p2 = self.entry_new2.get().strip()
+        if not p1 and not p2:
+            if self.parent_app.db.has_app_lock_secret():
+                self.parent_app.db.set_setting("app_lock_hint", self.entry_hint.get().strip())
+                self.parent_app._set_status("Подсказка для PIN-кода обновлена.")
+                messagebox.showinfo("Сохранено", "Подсказка для PIN-кода обновлена.", parent=self)
+                return
+            messagebox.showwarning(
+                "Введите PIN / пароль",
+                "Укажите новый PIN-код или пароль (от 4 символов), чтобы включить защиту входа.\n"
+                "Для свободного входа без PIN оставьте переключатель выключенным.",
+                parent=self,
+            )
+            self.entry_new1.focus_set()
+            return
         if p1 != p2:
             messagebox.showwarning("Несовпадение", "Введённые PIN-коды / пароли не совпадают.", parent=self)
             return
         try:
-            self.parent_app.db.set_app_lock(p1, hint=self.entry_hint.get().strip())
+            self.parent_app.db.set_app_lock(p1, hint=self.entry_hint.get().strip(), enable=True)
+            self.entry_new1.delete(0, "end")
+            self.entry_new2.delete(0, "end")
+            self._refresh_state()
+            self._notify_changed()
             self.parent_app._set_status("Защита входа PIN-кодом / паролем включена (PBKDF2-SHA256).")
             messagebox.showinfo(
                 "Защита сохранена",
-                "Вход по PIN-коду / паролю активирован.\nПри следующем запуске программа запросит его перед открытием базы.",
+                "Вход по PIN-коду / паролю активирован.\n"
+                "При следующем запуске программа запросит его перед открытием базы.\n\n"
+                "Вы в любой момент можете отключить запрос PIN или удалить его в этом окне.",
                 parent=self,
             )
-            self._close()
         except ValueError as exc:
             messagebox.showwarning("Проверка", str(exc), parent=self)
 
-    def _disable_lock(self) -> None:
-        if self.entry_cur is None:
+    def _clear_pin_completely(self) -> None:
+        if not self.parent_app.db.has_app_lock_secret() and not self.parent_app.db.is_app_lock_enabled():
             return
-        if not self.parent_app.db.disable_app_lock(self.entry_cur.get().strip()):
-            messagebox.showerror("Ошибка", "Укажите верный текущий PIN / пароль для отключения защиты.", parent=self)
+        if not messagebox.askyesno(
+            "Включить свободный вход без PIN",
+            "Отключить запрос PIN-кода и полностью удалить установленный PIN / пароль из базы?\n\n"
+            "После этого программа будет открываться сразу — без запроса PIN-кода.",
+            parent=self,
+        ):
             return
-        self.parent_app._set_status("Защита входа PIN-кодом / паролем отключена.")
-        messagebox.showinfo("Защита отключена", "Вход в программу снова свободный.", parent=self)
-        self._close()
+        self.parent_app.db.clear_app_lock()
+        self.entry_new1.delete(0, "end")
+        self.entry_new2.delete(0, "end")
+        self.entry_hint.delete(0, "end")
+        self._refresh_state()
+        self._notify_changed()
+        self.parent_app._set_status("PIN-код удалён. Включён свободный вход в программу без PIN-кода.")
+        messagebox.showinfo(
+            "Свободный вход включён",
+            "PIN-код удалён. При следующем запуске программа откроется сразу без запроса пароля.",
+            parent=self,
+        )
 
 
 # =============================================================================
@@ -6952,7 +7302,7 @@ class LinkTaskDialog(ctk.CTkToplevel):
         try:
             self.parent_app.db.add_task_link(self.source_task_id, target_id)
             self.destroy()
-            self.parent_app._render_linked_tasks_bar(self.source_task_id)
+            self.parent_app._refresh_links_visuals()
             self.parent_app._dirty_tabs.add(self.parent_app.TAB_LOGS)
             l_cnt = self.parent_app.db.get_logs_count(self.source_task_id)
             self.parent_app._update_tab_badge(self.parent_app.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
@@ -6962,11 +7312,14 @@ class LinkTaskDialog(ctk.CTkToplevel):
 
 
 # =============================================================================
-# Визуальный «Календарь дел» (дедлайны задач и промежуточных этапов) — v3.7
+# Визуальный «Календарь дел и промежуточных сроков» в пастельном дизайн-коде (v4.0)
 # =============================================================================
 
 class CalendarOverviewDialog(ctk.CTkToplevel):
-    """Интерактивный месячный календарь сроков задач и промежуточных этапов."""
+    """
+    Интерактивный месячный календарь сроков задач и промежуточных этапов
+    в едином нейтрально-пастельном дизайн-коде Юридического планера (Light / Dark).
+    """
 
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
@@ -6977,13 +7330,20 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         self.selected_iso = today_d.strftime("%Y-%m-%d")
         self._events_by_iso: dict[str, list[dict[str, Any]]] = {}
 
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        self._win_w = min(1180, max(980, sw - 80))
+        self._win_h = min(700, max(580, sh - 100))
+
         self.title("Календарь дел и промежуточных сроков")
-        self.geometry("960x640")
-        self.minsize(820, 560)
+        self.geometry(f"{self._win_w}x{self._win_h}")
+        self.minsize(960, 560)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Left>", lambda _e: self._shift_month(-1))
+        self.bind("<Right>", lambda _e: self._shift_month(1))
 
         self._build_ui()
         self._render_month()
@@ -6992,60 +7352,142 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        w, h = 960, 640
+        w, h = self._win_w, self._win_h
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+        x = max(16, px + (pw - w) // 2)
+        y = max(16, py + (ph - h) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build_ui(self) -> None:
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
         self.configure(fg_color=palette["app_bg"])
-        self.grid_columnconfigure(0, weight=3)
-        self.grid_columnconfigure(1, weight=2)
+
+        # Гарантированное разделение 62% / 38% (uniform исключает выталкивание правой панели!)
+        self.grid_columnconfigure(0, weight=13, uniform="cal_split")
+        self.grid_columnconfigure(1, weight=8, uniform="cal_split")
+        self.grid_rowconfigure(0, weight=0)
         self.grid_rowconfigure(1, weight=1)
 
+        # -----------------------------------------------------------------
+        # ROW 0: Верхняя бренд-панель навигации и сводки за месяц
+        # -----------------------------------------------------------------
         top_bar = ctk.CTkFrame(
             self,
-            corner_radius=10,
+            corner_radius=12,
             border_width=1,
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
         top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 8))
-        top_bar.grid_columnconfigure(3, weight=1)
+        top_bar.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkButton(top_bar, text="«", width=32, height=30, command=lambda: self._shift_year(-1)).grid(row=0, column=0, padx=(10, 3), pady=8)
-        ctk.CTkButton(top_bar, text="‹", width=32, height=30, command=lambda: self._shift_month(-1)).grid(row=0, column=1, padx=(0, 8), pady=8)
-        self.lbl_month = ctk.CTkLabel(top_bar, text="", font=ctk.CTkFont(size=16, weight="bold"), width=180)
-        self.lbl_month.grid(row=0, column=2, padx=4, pady=8)
-        ctk.CTkButton(top_bar, text="›", width=32, height=30, command=lambda: self._shift_month(1)).grid(row=0, column=4, padx=(8, 3), pady=8)
-        ctk.CTkButton(top_bar, text="»", width=32, height=30, command=lambda: self._shift_year(1)).grid(row=0, column=5, padx=(0, 8), pady=8)
+        # Тонкая верхняя акцентная полоска (фирменный стиль планера)
+        ctk.CTkFrame(
+            top_bar, height=4, corner_radius=2, fg_color=("#2563eb", "#3b82f6")
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(6, 4))
+
+        # Левая группа: компактная навигация по месяцам/годам + «Сегодня»
+        nav_group = ctk.CTkFrame(top_bar, fg_color="transparent")
+        nav_group.grid(row=1, column=0, sticky="w", padx=(12, 8), pady=(2, 9))
+
+        nav_btn_kw: dict[str, Any] = {
+            "width": 32,
+            "height": 32,
+            "corner_radius": 8,
+            "border_width": 1,
+            "font": ctk.CTkFont(size=14, weight="bold"),
+            "fg_color": ("#e8f1fc", "#172438"),
+            "hover_color": ("#d5e6fa", "#1e314d"),
+            "border_color": ("#9ebce4", "#304a6e"),
+            "text_color": ("#1e40af", "#93c5fd"),
+        }
+        ctk.CTkButton(nav_group, text="«", command=lambda: self._shift_year(-1), **nav_btn_kw).pack(side="left", padx=(0, 3))
+        ctk.CTkButton(nav_group, text="‹", command=lambda: self._shift_month(-1), **nav_btn_kw).pack(side="left", padx=(0, 6))
+
+        month_pill = ctk.CTkFrame(
+            nav_group,
+            corner_radius=9,
+            border_width=1,
+            height=32,
+            fg_color=("#ffffff", "#0f1520"),
+            border_color=("#9ebce4", "#304a6e"),
+        )
+        month_pill.pack(side="left", padx=(0, 6))
+        self.lbl_month = ctk.CTkLabel(
+            month_pill,
+            text="",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=("#0f172a", "#f8fafc"),
+            width=168,
+            height=28,
+            anchor="center",
+        )
+        self.lbl_month.pack(padx=6, pady=1)
+
+        ctk.CTkButton(nav_group, text="›", command=lambda: self._shift_month(1), **nav_btn_kw).pack(side="left", padx=(0, 3))
+        ctk.CTkButton(nav_group, text="»", command=lambda: self._shift_year(1), **nav_btn_kw).pack(side="left", padx=(0, 8))
 
         ctk.CTkButton(
-            top_bar,
-            text="Сегодня",
-            width=82,
-            height=30,
-            fg_color=("#e8f1fc", "#172438"),
-            hover_color=("#d5e6fa", "#1e314d"),
+            nav_group,
+            text="● Сегодня",
+            width=92,
+            height=32,
+            corner_radius=8,
             border_width=1,
-            border_color=("#9ebce4", "#304a6e"),
-            text_color=("#1e40af", "#93c5fd"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e7f5ed", "#162923"),
+            hover_color=("#d2edde", "#1e3a30"),
+            border_color=("#9ecfb6", "#2d5246"),
+            text_color=("#166534", "#86efac"),
             command=self._go_today,
-        ).grid(row=0, column=6, padx=(4, 10), pady=8)
+        ).pack(side="left")
 
+        # Центральная группа: живые пастельные счётчики событий за открытый месяц
+        self.month_kpi_box = ctk.CTkFrame(top_bar, fg_color="transparent")
+        self.month_kpi_box.grid(row=1, column=1, sticky="w", padx=6, pady=(2, 9))
+        self._month_kpi_pills: dict[str, ctk.CTkLabel] = {}
+        for k_key, k_bg, k_fg in (
+            ("tasks",   ("#e8f1fc", "#172438"), ("#1e40af", "#93c5fd")),
+            ("subtasks", ("#f1ebfa", "#241d36"), ("#5b21b6", "#d8b4fe")),
+            ("burning", ("#fbf3e4", "#2a2216"), ("#b45309", "#fbbf24")),
+            ("overdue", ("#fcecef", "#2e171f"), ("#be123c", "#fda4af")),
+        ):
+            pill = ctk.CTkLabel(
+                self.month_kpi_box,
+                text="",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=k_bg,
+                text_color=k_fg,
+                corner_radius=7,
+                height=26,
+            )
+            pill.pack(side="left", padx=(0, 6))
+            self._month_kpi_pills[k_key] = pill
+
+        # Правая группа: чекбокс выполненных
         self.var_show_done = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             top_bar,
             text="Показывать выполненные",
             variable=self.var_show_done,
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
             command=self._render_month,
-        ).grid(row=0, column=7, padx=(0, 12), pady=8)
+        ).grid(row=1, column=2, sticky="e", padx=(6, 14), pady=(2, 9))
 
+        # -----------------------------------------------------------------
+        # ROW 1 COL 0: Левая карточка — Сетка месяца + Цветная легенда
+        # -----------------------------------------------------------------
         cal_card = ctk.CTkFrame(
             self,
-            corner_radius=10,
+            corner_radius=12,
             border_width=1,
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
@@ -7054,55 +7496,141 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         cal_card.grid_columnconfigure(0, weight=1)
         cal_card.grid_rowconfigure(1, weight=1)
 
+        # Шапка дней недели в аккуратных пастельных плашках
         wk_row = ctk.CTkFrame(cal_card, fg_color="transparent")
-        wk_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        wk_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 5))
         for idx, wd in enumerate(RUSSIAN_WEEKDAYS):
             wk_row.grid_columnconfigure(idx, weight=1, uniform="cal_wk")
+            is_wknd = idx >= 5
+            wk_bg = ("#2c1c26" if is_dark else "#fcecef") if is_wknd else ("#192334" if is_dark else "#eaf0f8")
+            wk_fg = ("#fda4af" if is_dark else "#be123c") if is_wknd else ("#cbd5e1" if is_dark else "#334155")
             ctk.CTkLabel(
                 wk_row,
                 text=wd,
+                height=26,
+                corner_radius=6,
+                fg_color=wk_bg,
                 font=ctk.CTkFont(size=12, weight="bold"),
-                text_color=("#dc2626", "#f87171") if idx >= 5 else ("#475569", "#94a3b8"),
-            ).grid(row=0, column=idx, sticky="ew")
+                text_color=wk_fg,
+            ).grid(row=0, column=idx, sticky="ew", padx=2)
 
+        # Сетка ячеек дней
         self.grid_days = ctk.CTkFrame(cal_card, fg_color="transparent")
-        self.grid_days.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 8))
+        self.grid_days.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 6))
 
-        legend = ctk.CTkLabel(
-            cal_card,
-            text="● Красный: просрочено   •   ● Янтарный: ≤ 3 дн.   •   ● Синий: срок задачи   •   ● Фиолетовый: этап",
-            font=ctk.CTkFont(size=10),
-            text_color=palette["muted_text"],
+        # Разделитель + реальная цветная пастельная легенда (а не серый текст)
+        ctk.CTkFrame(cal_card, height=1, fg_color=palette["divider_bg"]).grid(
+            row=2, column=0, sticky="ew", padx=12, pady=(2, 6)
         )
-        legend.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        legend_bar = ctk.CTkFrame(cal_card, fg_color="transparent")
+        legend_bar.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 9))
 
+        legend_specs = (
+            ("● Просрочено",     ("#fcecef", "#381620"), ("#be123c", "#fda4af")),
+            ("● Горит ≤ 3 дн.",  ("#fbf3e4", "#36260d"), ("#b45309", "#fbbf24")),
+            ("● Задача",         ("#e3effd", "#17273f"), ("#1e40af", "#93c5fd")),
+            ("● Этап",           ("#f1ebfa", "#251d38"), ("#5b21b6", "#d8b4fe")),
+            ("● Выполнено",      ("#e7f5ed", "#162923"), ("#15803d", "#86efac")),
+            ("● Выходной / РФ",  ("#f9f1f4", "#241b25"), ("#be123c", "#fda4af")),
+        )
+        for leg_txt, leg_bg, leg_fg in legend_specs:
+            ctk.CTkLabel(
+                legend_bar,
+                text=f" {leg_txt} ",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=leg_bg,
+                text_color=leg_fg,
+                corner_radius=6,
+                height=22,
+            ).pack(side="left", padx=(0, 5))
+
+        # -----------------------------------------------------------------
+        # ROW 1 COL 1: Правая карточка — «События дня» (всегда видима!)
+        # -----------------------------------------------------------------
         day_card = ctk.CTkFrame(
             self,
-            corner_radius=10,
+            corner_radius=12,
             border_width=1,
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
         day_card.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
         day_card.grid_columnconfigure(0, weight=1)
-        day_card.grid_rowconfigure(1, weight=1)
+        day_card.grid_rowconfigure(2, weight=1)
+
+        self.day_accent_bar = ctk.CTkFrame(
+            day_card, height=4, corner_radius=2, fg_color=("#2563eb", "#3b82f6")
+        )
+        self.day_accent_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(7, 4))
+
+        day_head = ctk.CTkFrame(day_card, fg_color="transparent")
+        day_head.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 6))
+        day_head.grid_columnconfigure(0, weight=1)
 
         self.lbl_day_title = ctk.CTkLabel(
-            day_card,
+            day_head,
             text="События дня",
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
             anchor="w",
         )
-        self.lbl_day_title.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        self.lbl_day_title.grid(row=0, column=0, sticky="w")
+
+        self.lbl_day_badge = ctk.CTkLabel(
+            day_head,
+            text="",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            corner_radius=6,
+            height=22,
+        )
+        self.lbl_day_badge.grid(row=0, column=1, sticky="e", padx=(6, 0))
+
+        self.lbl_day_subtitle = ctk.CTkLabel(
+            day_head,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self.lbl_day_subtitle.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
         self.scroll_day_events = SmoothScrollableFrame(
             day_card,
-            corner_radius=8,
+            corner_radius=9,
+            border_width=1,
             fg_color=palette["scroll_bg"],
             bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
         )
-        self.scroll_day_events.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.scroll_day_events.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 8))
         self.scroll_day_events.grid_columnconfigure(0, weight=1)
+
+        day_footer = ctk.CTkFrame(day_card, fg_color="transparent")
+        day_footer.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 10))
+        day_footer.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            day_footer,
+            text="Клик по карточке открывает дело",
+            font=ctk.CTkFont(size=10),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            day_footer,
+            text="Закрыть (Esc)",
+            width=110,
+            height=28,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#b2c3d9", "#2f3f59"),
+            fg_color=("#ffffff", "#172132"),
+            hover_color=("#e8f1fc", "#23324a"),
+            text_color=("#1e293b", "#e2e8f0"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self.destroy,
+        ).grid(row=0, column=1, sticky="e")
 
     def _shift_month(self, delta: int) -> None:
         m = self.view_month + delta
@@ -7124,6 +7652,18 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         self.selected_iso = t.strftime("%Y-%m-%d")
         self._render_month()
 
+    def _update_month_kpis(self) -> None:
+        all_evs = [ev for evs in self._events_by_iso.values() for ev in evs]
+        t_cnt = sum(1 for e in all_evs if e["kind"] == "task")
+        s_cnt = sum(1 for e in all_evs if e["kind"] == "subtask")
+        b_cnt = sum(1 for e in all_evs if e["is_burning"])
+        o_cnt = sum(1 for e in all_evs if e["is_overdue"])
+
+        self._month_kpi_pills["tasks"].configure(text=f"  Задач: {t_cnt}  ")
+        self._month_kpi_pills["subtasks"].configure(text=f"  Этапов: {s_cnt}  ")
+        self._month_kpi_pills["burning"].configure(text=f"  Горит: {b_cnt}  ")
+        self._month_kpi_pills["overdue"].configure(text=f"  Просрочено: {o_cnt}  ")
+
     def _render_month(self) -> None:
         for ch in self.grid_days.winfo_children():
             ch.destroy()
@@ -7135,6 +7675,7 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         self._events_by_iso = self.parent_app.db.get_calendar_events(
             self.view_year, self.view_month, include_completed=bool(self.var_show_done.get())
         )
+        self._update_month_kpis()
 
         cal = calendar.Calendar(firstweekday=0)
         weeks = cal.monthdayscalendar(self.view_year, self.view_month)
@@ -7142,15 +7683,28 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
 
         for c in range(7):
             self.grid_days.grid_columnconfigure(c, weight=1, uniform="cal_c")
-        for r in range(len(weeks)):
-            self.grid_days.grid_rowconfigure(r, weight=1, uniform="cal_r")
+        for r in range(6):
+            if r < len(weeks):
+                self.grid_days.grid_rowconfigure(r, weight=1, uniform="cal_r")
+            else:
+                self.grid_days.grid_rowconfigure(r, weight=0, uniform="")
+
+        empty_bg = "#101622" if is_dark else "#f1f5fb"
+        empty_bd = "#1c2638" if is_dark else "#dde6f2"
 
         for r_idx, week in enumerate(weeks):
             for c_idx, day_num in enumerate(week):
                 if day_num == 0:
-                    ctk.CTkFrame(self.grid_days, fg_color="transparent").grid(
-                        row=r_idx, column=c_idx, sticky="nsew", padx=2, pady=2
-                    )
+                    # ВАЖНО: задаем компактные width/height, чтобы CTkFrame не брал дефолтные 200x200!
+                    ctk.CTkFrame(
+                        self.grid_days,
+                        width=54,
+                        height=54,
+                        corner_radius=8,
+                        border_width=1,
+                        fg_color=empty_bg,
+                        border_color=empty_bd,
+                    ).grid(row=r_idx, column=c_idx, sticky="nsew", padx=2, pady=2)
                     continue
 
                 cur_d = date(self.view_year, self.view_month, day_num)
@@ -7160,28 +7714,50 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
                 is_sel = iso_str == self.selected_iso
                 is_non_work = is_ru_non_working_day(cur_d)
 
-                has_ov = any(e["is_overdue"] for e in ev_list)
-                has_burn = any(e["is_burning"] for e in ev_list)
+                t_cnt = sum(1 for e in ev_list if e["kind"] == "task")
+                s_cnt = sum(1 for e in ev_list if e["kind"] == "subtask")
+                ov_cnt = sum(1 for e in ev_list if e["is_overdue"])
+                burn_cnt = sum(1 for e in ev_list if e["is_burning"])
+                active_cnt = sum(1 for e in ev_list if not e["is_completed"])
 
-                if has_ov:
-                    bg = "#3b1720" if is_dark else "#fcecef"
-                    bd = "#ef4444" if is_sel else ("#7f293b" if is_dark else "#e6a8b5")
-                elif has_burn:
-                    bg = "#36260d" if is_dark else "#fbf3e4"
-                    bd = "#f59e0b" if is_sel else ("#6b4e1e" if is_dark else "#e2c89d")
-                elif ev_list:
-                    bg = "#172438" if is_dark else "#e8f1fc"
-                    bd = "#2563eb" if is_sel else ("#304a6e" if is_dark else "#9ebce4")
+                # Определяем пастельную заливку, рамку и верхнюю полоску срочности
+                strip_color: Optional[str] = None
+                if ov_cnt > 0:
+                    bg = "#381620" if is_dark else "#fde8ec"
+                    bd = "#f43f5e" if is_sel else ("#8f2d44" if is_dark else "#e6a0af")
+                    strip_color = "#dc2626"
+                elif burn_cnt > 0:
+                    bg = "#36260d" if is_dark else "#fef3db"
+                    bd = "#f59e0b" if is_sel else ("#7c5821" if is_dark else "#e0be85")
+                    strip_color = "#d97706"
+                elif ev_list and active_cnt == 0:
+                    bg = "#162923" if is_dark else "#e7f5ed"
+                    bd = "#22c55e" if is_sel else ("#2d5246" if is_dark else "#9ecfb6")
+                    strip_color = "#16a34a"
+                elif t_cnt > 0:
+                    bg = "#17273f" if is_dark else "#e3effd"
+                    bd = "#3b82f6" if is_sel else ("#32517d" if is_dark else "#8cb4e8")
+                    strip_color = "#2563eb"
+                elif s_cnt > 0:
+                    bg = "#251d38" if is_dark else "#f1ebfa"
+                    bd = "#8b5cf6" if is_sel else ("#4e3e75" if is_dark else "#bfa7e6")
+                    strip_color = "#7c3aed"
+                elif is_today:
+                    bg = "#162338" if is_dark else "#eef5ff"
+                    bd = "#3b82f6" if is_dark else "#2563eb"
+                    strip_color = "#2563eb"
+                elif is_non_work:
+                    bg = "#211922" if is_dark else "#faf2f5"
+                    bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else ("#3b2b38" if is_dark else "#e0cbd3")
                 else:
-                    bg = ("#161f2e" if is_dark else "#ffffff") if not is_non_work else ("#1a1b24" if is_dark else "#f8fafc")
-                    bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else palette["card_border"]
-
-                if is_today and not is_sel:
-                    bd = "#60a5fa" if is_dark else "#2563eb"
+                    bg = "#161f2e" if is_dark else "#ffffff"
+                    bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else ("#29374f" if is_dark else "#c8d6e8")
 
                 cell = ctk.CTkFrame(
                     self.grid_days,
-                    corner_radius=8,
+                    width=54,
+                    height=54,
+                    corner_radius=9,
                     border_width=2 if (is_sel or is_today) else 1,
                     fg_color=bg,
                     border_color=bd,
@@ -7189,45 +7765,145 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
                 )
                 cell.grid(row=r_idx, column=c_idx, sticky="nsew", padx=2, pady=2)
                 cell.grid_columnconfigure(0, weight=1)
+                cell.grid_rowconfigure(2, weight=1)
 
-                day_fg = ("#fda4af" if is_dark else "#be123c") if is_non_work else palette["label_fg"]
-                lbl_num = ctk.CTkLabel(
-                    cell,
-                    text=str(day_num) + (" •" if is_today else ""),
-                    font=ctk.CTkFont(size=12, weight="bold"),
-                    fg_color=bg,
-                    text_color=day_fg,
-                    anchor="w",
-                )
-                lbl_num.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 0))
+                # Верхняя цветная акцентная полоска (единый стиль с KPI-карточками)
+                if strip_color is not None:
+                    bar = ctk.CTkFrame(cell, height=4, corner_radius=2, fg_color=strip_color, bg_color=bg)
+                    bar.grid(row=0, column=0, sticky="ew", padx=5, pady=(4, 2))
+                else:
+                    bar = ctk.CTkFrame(cell, height=3, fg_color=bg, bg_color=bg)
+                    bar.grid(row=0, column=0, sticky="ew", padx=5, pady=(3, 0))
 
-                if ev_list:
-                    badges = []
-                    t_cnt = sum(1 for e in ev_list if e["kind"] == "task")
-                    s_cnt = sum(1 for e in ev_list if e["kind"] == "subtask")
-                    if t_cnt:
-                        badges.append(f"Зад: {t_cnt}")
-                    if s_cnt:
-                        badges.append(f"Эт: {s_cnt}")
-                    badge_fg = (
-                        ("#fda4af" if is_dark else "#b91c1c")
-                        if has_ov
-                        else (("#fbbf24" if is_dark else "#b45309") if has_burn else ("#93c5fd" if is_dark else "#1d4ed8"))
+                # Верхняя строка: число дня (+ яркий бейдж Сегодня / пометка выходного)
+                hdr = tk.Frame(cell, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+                hdr.grid(row=1, column=0, sticky="ew", padx=5, pady=(1, 2))
+                hdr.grid_columnconfigure(1, weight=1)
+
+                click_widgets: list[Any] = [cell, bar, hdr]
+
+                if is_today:
+                    lbl_num = ctk.CTkLabel(
+                        hdr,
+                        text=f" {day_num} ",
+                        font=ctk.CTkFont(size=12, weight="bold"),
+                        fg_color="#2563eb",
+                        bg_color=bg,
+                        text_color="#ffffff",
+                        corner_radius=6,
+                        height=21,
+                        cursor="hand2",
                     )
-                    lbl_cnt = ctk.CTkLabel(
-                        cell,
-                        text="\n".join(badges),
-                        font=ctk.CTkFont(size=10, weight="bold"),
+                    lbl_num.grid(row=0, column=0, sticky="w")
+                    lbl_tag = ctk.CTkLabel(
+                        hdr,
+                        text="Сегодня",
+                        font=ctk.CTkFont(size=9, weight="bold"),
                         fg_color=bg,
-                        text_color=badge_fg,
-                        anchor="w",
-                        justify="left",
+                        bg_color=bg,
+                        text_color="#93c5fd" if is_dark else "#1d4ed8",
+                        height=18,
+                        anchor="e",
+                        cursor="hand2",
                     )
-                    lbl_cnt.grid(row=1, column=0, sticky="w", padx=6, pady=(0, 3))
-                    lbl_cnt.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+                    lbl_tag.grid(row=0, column=1, sticky="e")
+                    click_widgets.extend([lbl_num, lbl_tag])
+                else:
+                    day_fg = ("#fda4af" if is_dark else "#be123c") if is_non_work else ("#f1f5f9" if is_dark else "#0f172a")
+                    lbl_num = ctk.CTkLabel(
+                        hdr,
+                        text=str(day_num),
+                        font=ctk.CTkFont(size=13, weight="bold"),
+                        fg_color=bg,
+                        bg_color=bg,
+                        text_color=day_fg,
+                        height=20,
+                        anchor="w",
+                        cursor="hand2",
+                    )
+                    lbl_num.grid(row=0, column=0, sticky="w")
+                    click_widgets.append(lbl_num)
 
-                cell.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
-                lbl_num.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+                    if is_non_work and not ev_list:
+                        wk_note = "вых." if cur_d.weekday() >= 5 else "празд."
+                        lbl_wk = ctk.CTkLabel(
+                            hdr,
+                            text=wk_note,
+                            font=ctk.CTkFont(size=9),
+                            fg_color=bg,
+                            bg_color=bg,
+                            text_color="#d495a5" if is_dark else "#c06c84",
+                            height=16,
+                            anchor="e",
+                            cursor="hand2",
+                        )
+                        lbl_wk.grid(row=0, column=1, sticky="e")
+                        click_widgets.append(lbl_wk)
+
+                # Нижняя зона ячейки: контрастные цветные пилюли-бейджи задач и этапов
+                if ev_list:
+                    pills_box = tk.Frame(cell, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+                    pills_box.grid(row=2, column=0, sticky="nsew", padx=5, pady=(1, 4))
+                    click_widgets.append(pills_box)
+
+                    if t_cnt > 0:
+                        if ov_cnt > 0:
+                            t_pbg, t_pfg = ("#be123c", "#ffffff")
+                            t_txt = f" 🔴 Зад: {t_cnt} "
+                        elif burn_cnt > 0:
+                            t_pbg, t_pfg = ("#d97706", "#ffffff")
+                            t_txt = f" 🟠 Зад: {t_cnt} "
+                        elif active_cnt == 0:
+                            t_pbg, t_pfg = ("#15803d", "#ffffff")
+                            t_txt = f" ✓ Зад: {t_cnt} "
+                        else:
+                            t_pbg, t_pfg = ("#2563eb", "#ffffff")
+                            t_txt = f" 📋 Зад: {t_cnt} "
+                        lbl_t = ctk.CTkLabel(
+                            pills_box,
+                            text=t_txt,
+                            font=ctk.CTkFont(size=10, weight="bold"),
+                            fg_color=t_pbg,
+                            bg_color=bg,
+                            text_color=t_pfg,
+                            corner_radius=5,
+                            height=20,
+                            anchor="w",
+                            cursor="hand2",
+                        )
+                        lbl_t.pack(anchor="w", pady=(0, 2))
+                        click_widgets.append(lbl_t)
+
+                    if s_cnt > 0:
+                        s_pbg, s_pfg = ("#6d28d9", "#ffffff") if not is_dark else ("#7c3aed", "#ffffff")
+                        lbl_s = ctk.CTkLabel(
+                            pills_box,
+                            text=f" ⏱ Этап: {s_cnt} ",
+                            font=ctk.CTkFont(size=10, weight="bold"),
+                            fg_color=s_pbg,
+                            bg_color=bg,
+                            text_color=s_pfg,
+                            corner_radius=5,
+                            height=20,
+                            anchor="w",
+                            cursor="hand2",
+                        )
+                        lbl_s.pack(anchor="w")
+                        click_widgets.append(lbl_s)
+
+                for w in click_widgets:
+                    w.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+                    if len(ev_list) == 1:
+                        only_ev = ev_list[0]
+                        only_tab = (
+                            self.parent_app.TAB_SUBTASKS
+                            if only_ev["kind"] == "subtask"
+                            else self.parent_app.TAB_CARD
+                        )
+                        w.bind(
+                            "<Double-Button-1>",
+                            lambda _e, tid=only_ev["task_id"], tab=only_tab: self._jump_to(tid, tab),
+                        )
 
         self._render_selected_day()
 
@@ -7241,84 +7917,364 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
 
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
         is_dark = self.parent_app.appearance_mode == "Dark"
-        ru_str = self.selected_iso
+        scroll_bg = palette["scroll_bg"]
+        today_d = date.today()
+
+        sel_date: Optional[date] = None
         try:
-            ru_str = datetime.strptime(self.selected_iso, "%Y-%m-%d").strftime(DATE_FORMAT_RU)
+            sel_date = datetime.strptime(self.selected_iso, "%Y-%m-%d").date()
         except ValueError:
-            pass
+            sel_date = None
+
+        if sel_date is not None:
+            wd_name = RUSSIAN_WEEKDAYS[sel_date.weekday()]
+            day_header_txt = f"{sel_date.day} {RUSSIAN_MONTHS_GENITIVE[sel_date.month]} {sel_date.year} ({wd_name})"
+            if sel_date == today_d:
+                self.lbl_day_badge.configure(
+                    text=" Сегодня ",
+                    fg_color=("#dbeafe", "#1e3a63"),
+                    text_color=("#1d4ed8", "#93c5fd"),
+                )
+            elif is_ru_non_working_day(sel_date):
+                self.lbl_day_badge.configure(
+                    text=" Выходной / РФ ",
+                    fg_color=("#fcecef", "#381620"),
+                    text_color=("#be123c", "#fda4af"),
+                )
+            else:
+                self.lbl_day_badge.configure(
+                    text=" Рабочий день ",
+                    fg_color=("#e7f5ed", "#162923"),
+                    text_color=("#15803d", "#86efac"),
+                )
+        else:
+            day_header_txt = self.selected_iso
+            self.lbl_day_badge.configure(text="")
+
         ev_list = self._events_by_iso.get(self.selected_iso, [])
-        self.lbl_day_title.configure(text=f"События на {ru_str} ({len(ev_list)})")
+        self.lbl_day_title.configure(text=day_header_txt)
+
+        if any(e["is_overdue"] for e in ev_list):
+            self.day_accent_bar.configure(fg_color="#dc2626")
+        elif any(e["is_burning"] for e in ev_list):
+            self.day_accent_bar.configure(fg_color="#d97706")
+        elif ev_list:
+            self.day_accent_bar.configure(fg_color="#2563eb")
+        else:
+            self.day_accent_bar.configure(fg_color="#64748b" if is_dark else "#94a3b8")
+
+        t_cnt = sum(1 for e in ev_list if e["kind"] == "task")
+        s_cnt = sum(1 for e in ev_list if e["kind"] == "subtask")
+        if ev_list:
+            parts = []
+            if t_cnt:
+                parts.append(f"задач: {t_cnt}")
+            if s_cnt:
+                parts.append(f"этапов: {s_cnt}")
+            self.lbl_day_subtitle.configure(text=f"Назначено событий — {len(ev_list)} ({', '.join(parts)})")
+        else:
+            self.lbl_day_subtitle.configure(text="На эту дату дедлайнов задач и этапов не назначено")
 
         if not ev_list:
-            ctk.CTkLabel(
+            # Дружелюбная карточка + кликабельный список дат с делами в текущем месяце
+            empty_card = ctk.CTkFrame(
                 self.scroll_day_events,
-                text="На выбранную дату дедлайнов задач и этапов нет.\nКликните по подсвеченной дате в календаре.",
+                corner_radius=9,
+                border_width=1,
+                fg_color=palette["item_bg"],
+                border_color=palette["item_border"],
+                bg_color=scroll_bg,
+            )
+            empty_card.grid(row=0, column=0, sticky="ew", padx=3, pady=(4, 10))
+            ctk.CTkLabel(
+                empty_card,
+                text="На выбранную дату сроков нет.",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"],
+                text_color=palette["label_fg"],
+            ).pack(anchor="w", padx=12, pady=(10, 2))
+            ctk.CTkLabel(
+                empty_card,
+                text="Выберите подсвеченную дату слева или кликните по дате ниже:",
+                font=ctk.CTkFont(size=11),
+                fg_color=palette["item_bg"],
                 text_color=palette["muted_text"],
-                justify="center",
-            ).grid(row=0, column=0, pady=36, padx=10)
+                justify="left",
+                wraplength=340,
+            ).pack(anchor="w", padx=12, pady=(0, 10))
+
+            dated_days = sorted(self._events_by_iso.items())
+            if dated_days:
+                ctk.CTkLabel(
+                    self.scroll_day_events,
+                    text=f"ДАТЫ СО СРОКАМИ В ЭТОМ МЕСЯЦЕ ({len(dated_days)})",
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=scroll_bg,
+                    text_color=palette["muted_text"],
+                    anchor="w",
+                ).grid(row=1, column=0, sticky="ew", padx=5, pady=(2, 5))
+
+                for d_idx, (d_iso, d_evs) in enumerate(dated_days, start=2):
+                    try:
+                        dd = datetime.strptime(d_iso, "%Y-%m-%d").date()
+                        d_label = f"{dd.strftime(DATE_FORMAT_RU)} ({RUSSIAN_WEEKDAYS[dd.weekday()]})"
+                    except ValueError:
+                        d_label = d_iso
+                    d_ov = any(x["is_overdue"] for x in d_evs)
+                    d_burn = any(x["is_burning"] for x in d_evs)
+                    d_bg = (
+                        ("#381620" if is_dark else "#fde8ec")
+                        if d_ov
+                        else (("#36260d" if is_dark else "#fef3db") if d_burn else ("#17273f" if is_dark else "#e8f1fc"))
+                    )
+                    d_bd = (
+                        ("#8f2d44" if is_dark else "#e6a0af")
+                        if d_ov
+                        else (("#7c5821" if is_dark else "#e0be85") if d_burn else ("#304a6e" if is_dark else "#9ebce4"))
+                    )
+                    d_fg = (
+                        ("#fda4af" if is_dark else "#be123c")
+                        if d_ov
+                        else (("#fbbf24" if is_dark else "#b45309") if d_burn else ("#93c5fd" if is_dark else "#1e40af"))
+                    )
+                    dt_cnt = sum(1 for x in d_evs if x["kind"] == "task")
+                    ds_cnt = sum(1 for x in d_evs if x["kind"] == "subtask")
+                    summary_parts = []
+                    if dt_cnt:
+                        summary_parts.append(f"Зад: {dt_cnt}")
+                    if ds_cnt:
+                        summary_parts.append(f"Этап: {ds_cnt}")
+
+                    row_btn = ctk.CTkFrame(
+                        self.scroll_day_events,
+                        corner_radius=8,
+                        border_width=1,
+                        fg_color=d_bg,
+                        border_color=d_bd,
+                        bg_color=scroll_bg,
+                        cursor="hand2",
+                    )
+                    row_btn.grid(row=d_idx, column=0, sticky="ew", padx=3, pady=(0, 5))
+                    row_btn.grid_columnconfigure(0, weight=1)
+
+                    rl1 = ctk.CTkLabel(
+                        row_btn,
+                        text=f"📅  {d_label}",
+                        font=ctk.CTkFont(size=12, weight="bold"),
+                        fg_color=d_bg,
+                        text_color=d_fg,
+                        anchor="w",
+                        cursor="hand2",
+                    )
+                    rl1.grid(row=0, column=0, sticky="w", padx=(10, 6), pady=7)
+
+                    rl2 = ctk.CTkLabel(
+                        row_btn,
+                        text=" • ".join(summary_parts) + "  →",
+                        font=ctk.CTkFont(size=11, weight="bold"),
+                        fg_color=d_bg,
+                        text_color=palette["label_fg"],
+                        anchor="e",
+                        cursor="hand2",
+                    )
+                    rl2.grid(row=0, column=1, sticky="e", padx=(4, 10), pady=7)
+
+                    for w in (row_btn, rl1, rl2):
+                        w.bind("<Button-1>", lambda _e, target_d=d_iso: self._select_day(target_d))
+
             self.scroll_day_events.sync_layout(reset_scroll=True)
             return
 
+        # Карточки событий дня в точном пастельном дизайн-коде карточек реестра планера
         for idx, ev in enumerate(ev_list):
             is_sub = ev["kind"] == "subtask"
-            card_bg = ("#241d36" if is_dark else "#f1ebfa") if is_sub else ("#172438" if is_dark else "#e8f1fc")
-            card_bd = ("#473a66" if is_dark else "#c3afe2") if is_sub else ("#304a6e" if is_dark else "#9ebce4")
-            if ev["is_overdue"]:
-                card_bg = "#38141c" if is_dark else "#fcecef"
-                card_bd = "#b91c1c" if is_dark else "#e6a8b5"
+            is_comp = bool(ev.get("is_completed"))
+            if is_comp:
+                card_bg = "#162923" if is_dark else "#e7f5ed"
+                card_bd = "#2d5246" if is_dark else "#9ecfb6"
+                strip_c = "#16a34a"
+            elif ev["is_overdue"]:
+                card_bg = "#381620" if is_dark else "#fde8ec"
+                card_bd = "#8f2d44" if is_dark else "#e6a0af"
+                strip_c = "#dc2626"
             elif ev["is_burning"]:
-                card_bg = "#36260d" if is_dark else "#fbf3e4"
-                card_bd = "#b45309" if is_dark else "#e2c89d"
+                card_bg = "#36260d" if is_dark else "#fef3db"
+                card_bd = "#7c5821" if is_dark else "#e0be85"
+                strip_c = "#d97706"
+            elif is_sub:
+                card_bg = "#251d38" if is_dark else "#f1ebfa"
+                card_bd = "#4e3e75" if is_dark else "#c3afe2"
+                strip_c = "#7c3aed"
+            else:
+                card_bg = "#17273f" if is_dark else "#e8f1fc"
+                card_bd = "#32517d" if is_dark else "#9ebce4"
+                strip_c = "#2563eb"
 
             box = ctk.CTkFrame(
                 self.scroll_day_events,
-                corner_radius=8,
+                corner_radius=10,
                 border_width=1,
                 fg_color=card_bg,
+                bg_color=scroll_bg,
                 border_color=card_bd,
                 cursor="hand2",
             )
-            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 7))
-            box.grid_columnconfigure(0, weight=1)
+            box.grid(row=idx, column=0, sticky="ew", padx=3, pady=(0, 7))
+            box.grid_columnconfigure(0, weight=0)
+            box.grid_columnconfigure(1, weight=1)
 
-            kind_lbl = f"⏱ Этап задачи #{ev['task_id']}" if is_sub else f"📋 Задача #{ev['task_id']} • {ev['status']}"
-            l1 = ctk.CTkLabel(
-                box,
-                text=kind_lbl,
-                font=ctk.CTkFont(size=11, weight="bold"),
-                fg_color=card_bg,
-                text_color=("#d8b4fe" if is_dark else "#5b21b6") if is_sub else ("#93c5fd" if is_dark else "#1e40af"),
-                anchor="w",
+            desc_raw = str(ev.get("description") or "").strip()
+            if len(desc_raw) > 150:
+                desc_preview = desc_raw[:147].rstrip() + "…"
+            else:
+                desc_preview = desc_raw
+            has_desc = bool(desc_preview)
+
+            strip = ctk.CTkFrame(box, width=5, corner_radius=3, fg_color=strip_c, bg_color=card_bg)
+            strip.grid(row=0, column=0, rowspan=4 if has_desc else 3, sticky="ns", padx=(5, 8), pady=6)
+
+            top_pills = tk.Frame(box, bg=card_bg, bd=0, highlightthickness=0, cursor="hand2")
+            top_pills.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(7, 3))
+
+            id_bg, id_fg = ("#1e3a63", "#bfdbfe") if is_dark else ("#cfe2ff", "#1e40af")
+            l_id = ctk.CTkLabel(
+                top_pills,
+                text=f" #{ev['task_id']} ",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=id_bg,
+                bg_color=card_bg,
+                text_color=id_fg,
+                corner_radius=5,
+                height=20,
+                cursor="hand2",
             )
-            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 2))
+            l_id.pack(side="left", padx=(0, 5))
 
-            l2 = ctk.CTkLabel(
+            k_bg = "#15803d" if is_comp else ("#6d28d9" if is_sub else "#2563eb")
+            k_txt = (
+                (" ✓ Этап выполнен " if is_sub else f" ✓ {ev['status']} ")
+                if is_comp
+                else (" ⏱ Этап " if is_sub else f" 📋 {ev['status']} ")
+            )
+            l_kind = ctk.CTkLabel(
+                top_pills,
+                text=k_txt,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=k_bg,
+                bg_color=card_bg,
+                text_color="#ffffff",
+                corner_radius=5,
+                height=20,
+                cursor="hand2",
+            )
+            l_kind.pack(side="left", padx=(0, 5))
+
+            d_left = ev.get("days_left")
+            if is_comp:
+                urg_txt, urg_bg, urg_fg = " Выполнено ", ("#1e4633" if is_dark else "#dcfce7"), ("#86efac" if is_dark else "#166534")
+            elif d_left is not None and d_left < 0:
+                urg_txt, urg_bg, urg_fg = f" Просрочено {abs(d_left)} дн. ", "#dc2626", "#ffffff"
+            elif d_left == 0:
+                urg_txt, urg_bg, urg_fg = " Сегодня ", "#d97706", "#ffffff"
+            elif d_left is not None and d_left <= 3:
+                urg_txt, urg_bg, urg_fg = f" Через {d_left} дн. ", "#d97706", "#ffffff"
+            elif d_left is not None:
+                urg_txt = f" Через {d_left} дн. "
+                urg_bg, urg_fg = ("#263449", "#cbd5e1") if is_dark else ("#ffffff", "#334155")
+            else:
+                urg_txt, urg_bg, urg_fg = "", card_bg, card_bg
+
+            click_targets: list[Any] = [box, strip, top_pills, l_id, l_kind]
+            if urg_txt:
+                l_urg = ctk.CTkLabel(
+                    top_pills,
+                    text=urg_txt,
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=urg_bg,
+                    bg_color=card_bg,
+                    text_color=urg_fg,
+                    corner_radius=5,
+                    height=20,
+                    cursor="hand2",
+                )
+                l_urg.pack(side="right")
+                click_targets.append(l_urg)
+
+            title_fg = ("#cbd5e1" if is_dark else "#334155") if is_comp else palette["label_fg"]
+            l_title = ctk.CTkLabel(
                 box,
                 text=ev["title"],
-                font=ctk.CTkFont(size=12, weight="bold"),
+                font=ctk.CTkFont(size=12, weight="bold", overstrike=is_comp),
                 fg_color=card_bg,
-                text_color=palette["label_fg"],
+                bg_color=card_bg,
+                text_color=title_fg,
                 anchor="w",
                 justify="left",
-                wraplength=310,
+                wraplength=330,
+                cursor="hand2",
             )
-            l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 2))
+            l_title.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 3))
+            click_targets.append(l_title)
 
-            sub_meta = f"Задача: {ev['task_title']}" if is_sub else f"{ev['category']} • {ev['priority']}"
-            l3 = ctk.CTkLabel(
-                box,
-                text=sub_meta,
+            meta_row_idx = 2
+            if has_desc:
+                l_desc = ctk.CTkLabel(
+                    box,
+                    text=desc_preview,
+                    font=ctk.CTkFont(size=11),
+                    fg_color=card_bg,
+                    bg_color=card_bg,
+                    text_color=palette["muted_text"],
+                    anchor="w",
+                    justify="left",
+                    wraplength=330,
+                    cursor="hand2",
+                )
+                l_desc.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=(0, 4))
+                click_targets.append(l_desc)
+                meta_row_idx = 3
+
+            meta_row = tk.Frame(box, bg=card_bg, bd=0, highlightthickness=0, cursor="hand2")
+            meta_row.grid(row=meta_row_idx, column=1, sticky="ew", padx=(0, 8), pady=(0, 7))
+            meta_row.grid_columnconfigure(0, weight=1)
+
+            if is_sub:
+                meta_txt = f"Задача: {ev['task_title']}"
+            else:
+                meta_parts = [ev["category"]]
+                if ev.get("entity_ref"):
+                    meta_parts.append(ev["entity_ref"])
+                meta_txt = "  •  ".join(meta_parts)
+
+            l_meta = ctk.CTkLabel(
+                meta_row,
+                text=meta_txt,
                 font=ctk.CTkFont(size=10),
                 fg_color=card_bg,
+                bg_color=card_bg,
                 text_color=palette["muted_text"],
                 anchor="w",
                 justify="left",
-                wraplength=310,
+                wraplength=260,
+                cursor="hand2",
             )
-            l3.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 7))
+            l_meta.grid(row=0, column=0, sticky="w")
+
+            l_go = ctk.CTkLabel(
+                meta_row,
+                text="Открыть →",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=card_bg,
+                bg_color=card_bg,
+                text_color="#93c5fd" if is_dark else "#1d4ed8",
+                anchor="e",
+                cursor="hand2",
+            )
+            l_go.grid(row=0, column=1, sticky="e", padx=(6, 0))
+            click_targets.extend([meta_row, l_meta, l_go])
 
             target_tab = self.parent_app.TAB_SUBTASKS if is_sub else self.parent_app.TAB_CARD
-            for w in (box, l1, l2, l3):
+            for w in click_targets:
                 w.bind("<Button-1>", lambda _e, tid=ev["task_id"], tab=target_tab: self._jump_to(tid, tab))
 
         self.scroll_day_events.sync_layout(reset_scroll=True)
@@ -7750,6 +8706,7 @@ class LegalPlannerApp(ctk.CTk):
         self._suppress_date_trace: bool = False
         self._focus_icons: dict[str, Any] = {}
         self._active_sync_dialog: Optional[PortableSyncDialog] = None
+        self._pin_locked: bool = self.db.is_app_lock_enabled()
         self.sort_column: str = "updated_at"
         self.sort_reverse: bool = True
         self.displayed_tasks: list[dict[str, Any]] = []
@@ -7758,6 +8715,12 @@ class LegalPlannerApp(ctk.CTk):
         self._task_card_widgets: dict[int, dict[str, Any]] = {}
         self._displayed_tasks_by_id: dict[int, dict[str, Any]] = {}
         self._selected_card_id: Optional[int] = None
+        self._task_links_map: dict[int, list[int]] = {}
+        self._task_link_cluster_color: dict[int, int] = {}
+        self._visible_link_groups: list[dict[str, Any]] = []
+        self._link_rail_canvas: Optional[tk.Canvas] = None
+        self._link_rail_width: int = 0
+        self._link_rail_redraw_after_id: Optional[str] = None
         self._cards_dirty: bool = True
         self._table_dirty: bool = True
         self._dirty_tabs: set[str] = set()
@@ -7894,7 +8857,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _maximize_window(self) -> None:
         """Разворачивает главное окно на весь экран в оконном режиме (с заголовком и панелью задач)."""
-        if not self.winfo_exists():
+        if not self.winfo_exists() or getattr(self, "_pin_locked", False):
             return
         try:
             self.state("zoomed")
@@ -10711,6 +11674,9 @@ class LegalPlannerApp(ctk.CTk):
                 )
             if hasattr(self.scroll_task_cards, "_parent_canvas"):
                 self.scroll_task_cards._parent_canvas.configure(bg=scroll_bg)
+            if self._link_rail_canvas is not None and self._link_rail_canvas.winfo_exists():
+                self._link_rail_canvas.configure(bg=scroll_bg)
+                self._schedule_link_rail_redraw(delay_ms=30)
 
         self._sync_detail_panel_palette()
 
@@ -11188,6 +12154,7 @@ class LegalPlannerApp(ctk.CTk):
         in_completed_view = (self.task_view_mode == "Выполненные") and (not self.focus_mode)
         effective_status = STATUS_IN_PROGRESS if self.focus_mode else self.var_filter_status.get()
         dashboard_filter = "completed" if in_completed_view else self.active_dashboard_filter
+        self._reload_task_links_cache()
         self.displayed_tasks = self.db.get_tasks(
             search_query=self.var_search.get(),
             category=self.var_filter_cat.get(),
@@ -11198,6 +12165,8 @@ class LegalPlannerApp(ctk.CTk):
             created_from=created_from_iso,
             created_to=created_to_iso,
         )
+        for _t in self.displayed_tasks:
+            _t["linked_ids"] = list(self._task_links_map.get(int(_t["id"]), ()))
         self._render_tree_rows(keep_selection_id=keep_selection_id, keep_scroll=keep_scroll)
 
     def _update_registry_header_labels(self) -> None:
@@ -11269,6 +12238,14 @@ class LegalPlannerApp(ctk.CTk):
                     else wrap_tree_cell_text(task["priority"], w_map.get("priority", 118), max_lines=2)
                 )
 
+                st_cell_txt = wrap_tree_cell_text(task["status"], w_map.get("status", 108), max_lines=2)
+                t_links = self._task_links_map.get(int(task["id"]), [])
+                if t_links:
+                    l_short = ", ".join(f"#{lid}" for lid in t_links[:2])
+                    if len(t_links) > 2:
+                        l_short += f" +{len(t_links) - 2}"
+                    st_cell_txt = f"{st_cell_txt}\n🔗 {l_short}"
+
                 self.tree.insert(
                     "",
                     "end",
@@ -11282,7 +12259,7 @@ class LegalPlannerApp(ctk.CTk):
                         wrap_tree_cell_text(task["category"], w_map.get("category", 136), max_lines=3),
                         wrap_tree_cell_text(task["title"], w_map.get("title", 230), max_lines=3),
                         wrap_tree_cell_text(task.get("entity_ref") or "—", w_map.get("entity_ref", 168), max_lines=3),
-                        wrap_tree_cell_text(task["status"], w_map.get("status", 108), max_lines=2),
+                        st_cell_txt,
                         task.get("subtasks_label", "—"),
                     ),
                     tags=(row_tag,),
@@ -11420,8 +12397,9 @@ class LegalPlannerApp(ctk.CTk):
             return
         if cw < 120:
             return
-        wrap_px = max(240, cw - 52)
+        wrap_px = max(220, cw - 52 - self._link_rail_width)
         if abs(wrap_px - self._last_cards_wrap_width) < 6:
+            self._schedule_link_rail_redraw(delay_ms=25)
             return
         self._last_cards_wrap_width = wrap_px
         for info in self._task_card_widgets.values():
@@ -11429,6 +12407,7 @@ class LegalPlannerApp(ctk.CTk):
                 lbl = info.get(key)
                 if lbl is not None and lbl.winfo_exists():
                     lbl.configure(wraplength=wrap_px)
+        self._schedule_link_rail_redraw(delay_ms=35)
 
     def _restore_cards_scroll(self, offset: float, generation: int) -> None:
         if generation != self._cards_scroll_restore_gen:
@@ -11458,6 +12437,254 @@ class LegalPlannerApp(ctk.CTk):
         except tk.TclError:
             pass
 
+    def _reload_task_links_cache(self) -> None:
+        """Обновляет кеш связей между задачами и назначает стабильные цветовые кластеры."""
+        links_map = self.db.get_task_links_map()
+        self._task_links_map = links_map
+
+        # Выделяем связные компоненты (группы связанных дел) для стабильной цветовой маркировки
+        visited: set[int] = set()
+        components: list[list[int]] = []
+        for tid in sorted(links_map.keys()):
+            if tid in visited:
+                continue
+            comp: list[int] = []
+            stack = [tid]
+            visited.add(tid)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nb in links_map.get(cur, ()):
+                    if nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+            comp.sort()
+            components.append(comp)
+        components.sort(key=lambda c: c[0])
+
+        cluster_colors: dict[int, int] = {}
+        for comp_idx, comp in enumerate(components):
+            color_idx = comp_idx % len(LINK_GROUP_PALETTES["Light"])
+            for tid in comp:
+                cluster_colors[tid] = color_idx
+        self._task_link_cluster_color = cluster_colors
+
+    def _get_link_group_style(self, task_id: int) -> dict[str, str]:
+        """Возвращает цветовую палитру связей (active/soft/pill_bg/pill_fg) для указанной задачи."""
+        mode = "Dark" if self.appearance_mode == "Dark" else "Light"
+        pal_list = LINK_GROUP_PALETTES[mode]
+        c_idx = self._task_link_cluster_color.get(int(task_id), 0)
+        return pal_list[c_idx % len(pal_list)]
+
+    def _compute_visible_link_groups(self) -> tuple[list[dict[str, Any]], int]:
+        """
+        Вычисляет видимые в текущем списке группы связанных карточек и распределяет их
+        по непересекающимся вертикальным дорожкам (lanes) на левой полосе связей.
+        Возвращает (groups, rail_width_px).
+        """
+        pos_by_id = {int(t["id"]): idx for idx, t in enumerate(self.displayed_tasks)}
+        if not pos_by_id or not self._task_links_map:
+            return [], 0
+
+        # Собираем связные компоненты, у которых в текущем списке видно >= 2 карточек
+        visited: set[int] = set()
+        raw_groups: list[dict[str, Any]] = []
+        for tid in sorted(pos_by_id.keys()):
+            if tid in visited or tid not in self._task_links_map:
+                continue
+            comp: list[int] = []
+            stack = [tid]
+            visited.add(tid)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nb in self._task_links_map.get(cur, ()):
+                    if nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+            vis_ids = sorted(
+                [x for x in comp if x in pos_by_id],
+                key=lambda x: pos_by_id[x],
+            )
+            if len(vis_ids) >= 2:
+                indices = [pos_by_id[x] for x in vis_ids]
+                raw_groups.append(
+                    {
+                        "task_ids": vis_ids,
+                        "all_ids": set(comp),
+                        "min_idx": indices[0],
+                        "max_idx": indices[-1],
+                        "color_idx": self._task_link_cluster_color.get(vis_ids[0], 0),
+                        "lane": 0,
+                    }
+                )
+
+        if not raw_groups:
+            return [], 0
+
+        # Жадное распределение по дорожкам, чтобы вертикальные скобки не накладывались
+        raw_groups.sort(key=lambda g: (g["min_idx"], g["max_idx"]))
+        lane_ends: list[int] = []
+        for grp in raw_groups:
+            placed = False
+            for l_idx, end_row in enumerate(lane_ends):
+                if grp["min_idx"] > end_row:
+                    grp["lane"] = l_idx
+                    lane_ends[l_idx] = grp["max_idx"]
+                    placed = True
+                    break
+            if not placed:
+                grp["lane"] = len(lane_ends)
+                lane_ends.append(grp["max_idx"])
+
+        num_lanes = min(4, max(1, len(lane_ends)))
+        for grp in raw_groups:
+            grp["lane"] = grp["lane"] % num_lanes
+        rail_w = 18 + num_lanes * 10
+        return raw_groups, rail_w
+
+    def _schedule_link_rail_redraw(self, delay_ms: int = 25) -> None:
+        if self._link_rail_redraw_after_id is not None:
+            try:
+                self.after_cancel(self._link_rail_redraw_after_id)
+            except tk.TclError:
+                pass
+        self._link_rail_redraw_after_id = self.after(delay_ms, self._redraw_link_rail)
+
+    def _redraw_link_rail(self) -> None:
+        """Отрисовывает графические цветные скобки и узлы связей слева от карточек в реестре."""
+        self._link_rail_redraw_after_id = None
+        rail = self._link_rail_canvas
+        if rail is None or not rail.winfo_exists() or not self._visible_link_groups:
+            return
+        try:
+            self.scroll_task_cards.update_idletasks()
+            rail_y0 = rail.winfo_y()
+            rail_w = max(self._link_rail_width, int(rail.winfo_width()))
+        except tk.TclError:
+            return
+
+        palette = THEME_PALETTES[self.appearance_mode]
+        scroll_bg = palette["scroll_bg"]
+        is_dark = self.appearance_mode == "Dark"
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
+        sel_id = self._selected_card_id
+
+        rail.configure(bg=scroll_bg)
+        rail.delete("all")
+
+        # Определяем, какие группы сейчас активны (включают выбранную карточку)
+        inactive_groups: list[dict[str, Any]] = []
+        active_groups: list[dict[str, Any]] = []
+        for grp in self._visible_link_groups:
+            if sel_id is not None and sel_id in grp["all_ids"]:
+                active_groups.append(grp)
+            else:
+                inactive_groups.append(grp)
+
+        x_right = rail_w - 1
+
+        def _draw_group(grp: dict[str, Any], is_active: bool) -> None:
+            lpal = pal_list[int(grp["color_idx"]) % len(pal_list)]
+            stroke = lpal["active"] if is_active else lpal["soft"]
+            line_w = 3.0 if is_active else 2.0
+            dot_r = 4.5 if is_active else 3.5
+
+            pts: list[tuple[int, float]] = []
+            for tid in grp["task_ids"]:
+                info = self._task_card_widgets.get(tid)
+                if not info:
+                    continue
+                card = info.get("card")
+                if card is None or not card.winfo_exists():
+                    continue
+                try:
+                    cy = (card.winfo_y() - rail_y0) + card.winfo_height() / 2.0
+                except tk.TclError:
+                    continue
+                if cy > 0:
+                    pts.append((tid, cy))
+
+            if len(pts) < 2:
+                return
+
+            lane = int(grp.get("lane", 0))
+            x_lane = max(6, rail_w - 14 - lane * 10)
+            y_top = pts[0][1]
+            y_bot = pts[-1][1]
+
+            # Главная вертикальная соединительная линия (скобка между связанными карточками)
+            trunk_id = rail.create_line(
+                x_lane, y_top, x_lane, y_bot,
+                fill=stroke,
+                width=line_w,
+                capstyle="round",
+                joinstyle="round",
+            )
+            # Клик по вертикальной линии переключает на следующую связанную карточку в группе
+            vis_order = [tid for tid, _cy in pts]
+            rail.tag_bind(
+                trunk_id,
+                "<Button-1>",
+                lambda _e, ids=vis_order: self._cycle_linked_group_selection(ids),
+            )
+
+            for tid, cy in pts:
+                is_cur = (sel_id is not None and tid == sel_id)
+                branch_id = rail.create_line(
+                    x_lane, cy, x_right - 3, cy,
+                    fill=stroke,
+                    width=line_w,
+                    capstyle="round",
+                )
+                # Узел-точка у левого края карточки (для активной выбранной — с контрастным центром)
+                r = dot_r + (0.8 if is_cur else 0.0)
+                node_fill = ("#ffffff" if not is_dark else "#0f172a") if is_cur else stroke
+                node_out = stroke
+                node_w = 2.5 if is_cur else 1.0
+                node_id = rail.create_oval(
+                    x_right - 5 - r, cy - r, x_right - 5 + r, cy + r,
+                    fill=node_fill,
+                    outline=node_out,
+                    width=node_w,
+                )
+                for item_id in (branch_id, node_id):
+                    rail.tag_bind(
+                        item_id,
+                        "<Button-1>",
+                        lambda _e, target=tid: self._on_task_card_click(target),
+                    )
+
+        for grp in inactive_groups:
+            _draw_group(grp, is_active=False)
+        for grp in active_groups:
+            _draw_group(grp, is_active=True)
+
+    def _cycle_linked_group_selection(self, group_task_ids: list[int]) -> None:
+        """Переключает выбор на следующую связанную карточку в группе при клике по линии связи."""
+        if not group_task_ids:
+            return
+        if self.current_task_id in group_task_ids:
+            idx = group_task_ids.index(self.current_task_id)
+            next_tid = group_task_ids[(idx + 1) % len(group_task_ids)]
+        else:
+            next_tid = group_task_ids[0]
+        self._on_task_card_click(next_tid)
+        self.after(20, lambda t=next_tid: self._scroll_task_card_into_view(t))
+
+    def _refresh_links_visuals(self) -> None:
+        """Мгновенно обновляет чипы связей в карточке и графическое выделение связей в реестре."""
+        self._reload_task_links_cache()
+        for t in self.displayed_tasks:
+            t["linked_ids"] = list(self._task_links_map.get(int(t["id"]), ()))
+        self._render_linked_tasks_bar(self.current_task_id)
+        self._cards_dirty = True
+        self._table_dirty = True
+        if self.registry_view_mode == "cards":
+            self._render_task_cards(keep_selection_id=self.current_task_id, keep_scroll=True)
+        else:
+            self._populate_tree_widget(keep_selection_id=self.current_task_id)
+
     def _apply_single_card_visuals(self, task_id: int, is_selected: bool, hovered: bool = False) -> None:
         info = self._task_card_widgets.get(task_id)
         task = self._displayed_tasks_by_id.get(task_id)
@@ -11471,8 +12698,23 @@ class LegalPlannerApp(ctk.CTk):
             task, is_selected=is_selected, card_index=int(info.get("card_index", 0))
         )
         bg = colors["bg"]
-        border = colors["border"] if (is_selected or not hovered) else colors["hover_border"]
-        bw = 2 if is_selected else 1
+        linked_ids = self._task_links_map.get(task_id, [])
+        is_linked_partner = (
+            self._selected_card_id is not None
+            and task_id != self._selected_card_id
+            and self._selected_card_id in linked_ids
+        )
+        link_style = self._get_link_group_style(task_id) if linked_ids else None
+
+        if is_selected:
+            border = colors["border"]
+            bw = 2
+        elif is_linked_partner and link_style is not None:
+            border = link_style["active"]
+            bw = 2
+        else:
+            border = colors["hover_border"] if hovered else colors["border"]
+            bw = 1
 
         card.configure(fg_color=bg, border_color=border, border_width=bw)
         info["strip"].configure(fg_color=colors["strip"], bg_color=bg)
@@ -11492,6 +12734,22 @@ class LegalPlannerApp(ctk.CTk):
             if pill.winfo_exists():
                 pill.configure(bg_color=bg)
 
+        # Подсветка бейджа связи 🔗 на выбранной карточке и её связанных партнёрах
+        lbl_link = info.get("lbl_link")
+        if lbl_link is not None and lbl_link.winfo_exists() and link_style is not None:
+            if is_selected or is_linked_partner:
+                lbl_link.configure(
+                    fg_color=link_style["active"],
+                    text_color="#ffffff",
+                    bg_color=bg,
+                )
+            else:
+                lbl_link.configure(
+                    fg_color=link_style["pill_bg"],
+                    text_color=link_style["pill_fg"],
+                    bg_color=bg,
+                )
+
     def _highlight_selected_task_card(
         self,
         selected_id: Optional[int],
@@ -11499,10 +12757,21 @@ class LegalPlannerApp(ctk.CTk):
     ) -> None:
         prev_id = self._selected_card_id
         self._selected_card_id = selected_id
-        if prev_id is not None and prev_id != selected_id and prev_id in self._task_card_widgets:
-            self._apply_single_card_visuals(prev_id, is_selected=False, hovered=False)
-        if selected_id is not None and selected_id in self._task_card_widgets:
-            self._apply_single_card_visuals(selected_id, is_selected=True, hovered=False)
+
+        affected: set[int] = set()
+        if prev_id is not None:
+            affected.add(prev_id)
+            affected.update(self._task_links_map.get(prev_id, ()))
+        if selected_id is not None:
+            affected.add(selected_id)
+            affected.update(self._task_links_map.get(selected_id, ()))
+
+        for tid in affected:
+            if tid in self._task_card_widgets:
+                self._apply_single_card_visuals(
+                    tid, is_selected=(tid == selected_id), hovered=False
+                )
+        self._redraw_link_rail()
         if scroll_into_view and selected_id is not None:
             self.after(30, lambda tid=selected_id: self._scroll_task_card_into_view(tid))
 
@@ -11522,12 +12791,17 @@ class LegalPlannerApp(ctk.CTk):
                 self._suppress_tree_select = False
         self._load_task_into_detail(task_id)
 
+    def _on_card_link_pill_click(self, target_task_id: int) -> str:
+        """Переходит прямо к связанной задаче по клику на бейдж 🔗 #ID на карточке."""
+        self._navigate_to_task(target_task_id, target_tab=self.TAB_CARD)
+        return "break"
+
     def _render_task_cards(
         self,
         keep_selection_id: Optional[int] = None,
         keep_scroll: bool = True,
     ) -> None:
-        """Рендерит реестр задач в виде карточек с разной нейтрально-пастельной заливкой и полными реквизитами."""
+        """Рендерит реестр задач в виде карточек с пастельной заливкой, метками связей 🔗 и левой полосой коннекторов."""
         self._cards_scroll_restore_gen += 1
         restore_gen = self._cards_scroll_restore_gen
         saved_offset = 0.0
@@ -11537,6 +12811,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self._task_card_widgets.clear()
         self._selected_card_id = keep_selection_id
+        self._link_rail_canvas = None
         for child in self.scroll_task_cards.winfo_children():
             child.destroy()
 
@@ -11546,6 +12821,10 @@ class LegalPlannerApp(ctk.CTk):
         fonts = self._ui_fonts
 
         if not self.displayed_tasks:
+            self._visible_link_groups = []
+            self._link_rail_width = 0
+            self.scroll_task_cards.grid_columnconfigure(0, weight=1, minsize=0)
+            self.scroll_task_cards.grid_columnconfigure(1, weight=0, minsize=0)
             ctk.CTkLabel(
                 self.scroll_task_cards,
                 text="Задач по выбранным условиям не найдено.\nПопробуйте изменить период дат, фильтры или нажмите «Сбросить».",
@@ -11559,6 +12838,41 @@ class LegalPlannerApp(ctk.CTk):
             self.scroll_task_cards.sync_layout(reset_scroll=True)
             return
 
+        # Вычисляем видимые группы связанных карточек и полосу графических скобок слева
+        self._visible_link_groups, self._link_rail_width = self._compute_visible_link_groups()
+        has_rail = self._link_rail_width > 0
+        card_col = 1 if has_rail else 0
+
+        if has_rail:
+            self.scroll_task_cards.grid_columnconfigure(0, weight=0, minsize=self._link_rail_width)
+            self.scroll_task_cards.grid_columnconfigure(1, weight=1, minsize=0)
+            self._link_rail_canvas = tk.Canvas(
+                self.scroll_task_cards,
+                width=self._link_rail_width,
+                bg=scroll_bg,
+                bd=0,
+                highlightthickness=0,
+                takefocus=0,
+                cursor="hand2",
+            )
+            self._link_rail_canvas.grid(
+                row=0,
+                column=0,
+                rowspan=len(self.displayed_tasks),
+                sticky="ns",
+                padx=(2, 0),
+                pady=(0, 8),
+            )
+            if canvas is not None:
+                self._link_rail_canvas.bind(
+                    "<MouseWheel>",
+                    lambda e, c=canvas: smooth_wheel_scroll(c, e),
+                    add="+",
+                )
+        else:
+            self.scroll_task_cards.grid_columnconfigure(0, weight=1, minsize=0)
+            self.scroll_task_cards.grid_columnconfigure(1, weight=0, minsize=0)
+
         cw = 620
         if canvas is not None and canvas.winfo_exists():
             try:
@@ -11567,7 +12881,7 @@ class LegalPlannerApp(ctk.CTk):
                     cw = actual_w
             except tk.TclError:
                 pass
-        wrap_px = max(240, cw - 52)
+        wrap_px = max(220, cw - 52 - self._link_rail_width)
         self._last_cards_wrap_width = wrap_px
 
         id_pill_bg, id_pill_fg = ("#1e3a63", "#bfdbfe") if is_dark else ("#cfe2ff", "#1e40af")
@@ -11576,19 +12890,33 @@ class LegalPlannerApp(ctk.CTk):
         for idx, task in enumerate(self.displayed_tasks):
             tid = int(task["id"])
             is_sel = (keep_selection_id is not None and tid == keep_selection_id)
+            linked_ids = self._task_links_map.get(tid, [])
+            is_linked_partner = (
+                keep_selection_id is not None
+                and tid != keep_selection_id
+                and keep_selection_id in linked_ids
+            )
+            link_style = self._get_link_group_style(tid) if linked_ids else None
+
             colors = self._get_task_card_palette(task, is_selected=is_sel, card_index=idx)
             bg = colors["bg"]
+            card_bd = (
+                colors["border"]
+                if is_sel
+                else (link_style["active"] if (is_linked_partner and link_style) else colors["border"])
+            )
+            card_bw = 2 if (is_sel or is_linked_partner) else 1
 
             card = ctk.CTkFrame(
                 self.scroll_task_cards,
                 corner_radius=10,
-                border_width=2 if is_sel else 1,
+                border_width=card_bw,
                 fg_color=bg,
                 bg_color=scroll_bg,
-                border_color=colors["border"],
+                border_color=card_bd,
                 cursor="hand2",
             )
-            card.grid(row=idx, column=0, sticky="ew", padx=3, pady=(0, 8))
+            card.grid(row=idx, column=card_col, sticky="ew", padx=(1 if has_rail else 3, 3), pady=(0, 8))
             card.grid_columnconfigure(1, weight=1)
 
             strip = ctk.CTkFrame(
@@ -11601,7 +12929,7 @@ class LegalPlannerApp(ctk.CTk):
             )
             strip.grid(row=0, column=0, rowspan=4, sticky="ns", padx=(6, 8), pady=7)
 
-            # Строка 0: #ID, Приоритет, Статус (слева) + Создана (справа)
+            # Строка 0: #ID, Приоритет, Статус, Метка связи 🔗 (слева) + Изменена (справа)
             top_row = tk.Frame(card, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
             top_row.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(7, 3))
             top_row.grid_columnconfigure(1, weight=1)
@@ -11679,6 +13007,35 @@ class LegalPlannerApp(ctk.CTk):
             )
             lbl_status.pack(side="left")
             pills_list.append(lbl_status)
+
+            # Кликабельная цветовая метка связи прямо на карточке (🔗 #5)
+            lbl_link: Optional[ctk.CTkLabel] = None
+            if linked_ids and link_style is not None:
+                if len(linked_ids) == 1:
+                    link_txt = f" 🔗 #{linked_ids[0]} "
+                elif len(linked_ids) == 2:
+                    link_txt = f" 🔗 #{linked_ids[0]}, #{linked_ids[1]} "
+                else:
+                    link_txt = f" 🔗 #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
+
+                lp_bg = link_style["active"] if (is_sel or is_linked_partner) else link_style["pill_bg"]
+                lp_fg = "#ffffff" if (is_sel or is_linked_partner) else link_style["pill_fg"]
+                lbl_link = ctk.CTkLabel(
+                    left_pills,
+                    text=link_txt,
+                    font=fonts["f11b"],
+                    fg_color=lp_bg,
+                    bg_color=bg,
+                    text_color=lp_fg,
+                    corner_radius=6,
+                    height=21,
+                    cursor="hand2",
+                )
+                lbl_link.pack(side="left", padx=(5, 0))
+                lbl_link.bind(
+                    "<Button-1>",
+                    lambda _e, target=linked_ids[0]: self._on_card_link_pill_click(target),
+                )
 
             upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
             lbl_updated = ctk.CTkLabel(
@@ -11862,6 +13219,7 @@ class LegalPlannerApp(ctk.CTk):
                 "lbl_created": lbl_created,
                 "lbl_subtasks": lbl_sub,
                 "lbl_files": lbl_files,
+                "lbl_link": lbl_link,
                 "pills": pills_list,
             }
 
@@ -11869,6 +13227,9 @@ class LegalPlannerApp(ctk.CTk):
         if self.current_task_id is not None and not self.is_creating_new and self.current_task_id in self._displayed_tasks_by_id:
             self._sync_detail_panel_palette(task=self._displayed_tasks_by_id[self.current_task_id])
         self.scroll_task_cards.sync_layout(reset_scroll=not (keep_scroll and saved_offset > 0))
+        if has_rail:
+            self._schedule_link_rail_redraw(delay_ms=25)
+            self.after(140, self._redraw_link_rail)
         if keep_scroll and saved_offset > 0:
             for delay_ms in (20, 120):
                 self.after(
@@ -13895,9 +15256,10 @@ class LegalPlannerApp(ctk.CTk):
             ).pack(side="left")
             return
 
-        chip_bg = "#15282f" if is_dark else "#e5f4f6"
-        chip_bd = "#2b505d" if is_dark else "#9acbd2"
-        chip_fg = "#67e8f9" if is_dark else "#0e7490"
+        l_style = self._get_link_group_style(task_id)
+        chip_bg = l_style["pill_bg"]
+        chip_bd = l_style["active"]
+        chip_fg = l_style["pill_fg"]
 
         for lt in links[:5]:
             lt_id = int(lt["id"])
@@ -13930,7 +15292,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _unlink_tasks(self, task_id_a: int, task_id_b: int) -> None:
         self.db.remove_task_link(task_id_a, task_id_b)
-        self._render_linked_tasks_bar(task_id_a)
+        self._refresh_links_visuals()
         self._set_status(f"Связь между задачами #{task_id_a} и #{task_id_b} удалена.")
 
     def _open_global_search(self) -> None:
@@ -13951,15 +15313,19 @@ class LegalPlannerApp(ctk.CTk):
     def require_pin_unlock_if_enabled(self) -> bool:
         """Если включена защита PIN/паролем — скрывает окно до успешной авторизации."""
         if not self.db.is_app_lock_enabled():
+            self._pin_locked = False
             return True
+        self._pin_locked = True
         self.withdraw()
         dlg = PinUnlockDialog(self)
         self.wait_window(dlg)
         if not dlg.unlocked:
             self.destroy()
             return False
+        self._pin_locked = False
         self.deiconify()
         self.after(20, self._maximize_window)
+        self.after(300, self._maybe_show_startup_briefing)
         return True
 
     def _refresh_briefing_badge(self) -> None:
@@ -13979,7 +15345,7 @@ class LegalPlannerApp(ctk.CTk):
         MorningBriefingDialog(self)
 
     def _maybe_show_startup_briefing(self) -> None:
-        if not self.winfo_exists():
+        if not self.winfo_exists() or getattr(self, "_pin_locked", False):
             return
         if self.db.get_setting("show_morning_briefing_on_startup", "1").strip() == "0":
             return
