@@ -3547,8 +3547,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.parent_app = parent
 
         self.title("Управление базой данных")
-        self.geometry("640x545")
-        self.minsize(560, 520)
+        self.geometry("640x590")
+        self.minsize(560, 565)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -3583,7 +3583,7 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
         width = 640
-        height = 545
+        height = 590
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -3733,6 +3733,18 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         )
         self.btn_manage_backups.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
+        self.btn_app_lock = ctk.CTkButton(
+            actions_grid,
+            text="🔒 Защита входа PIN / паролем (для USB-флешки)...",
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#6d48c7", "#5b21b6"),
+            hover_color=("#5b38b0", "#6d28d9"),
+            text_color="#ffffff",
+            command=self._open_app_lock_settings,
+        )
+        self.btn_app_lock.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
         ctk.CTkButton(
             container,
             text="Закрыть",
@@ -3777,6 +3789,9 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
 
     def _open_backup_manager(self) -> None:
         BackupManagerDialog(self.parent_app, on_changed=self._refresh_path_display, owner=self)
+
+    def _open_app_lock_settings(self) -> None:
+        AppLockSettingsDialog(self.parent_app, owner=self)
 
     def _choose_existing_db(self) -> None:
         selected = filedialog.askopenfilename(
@@ -5804,6 +5819,554 @@ class TreeviewRowTooltip:
 
 
 # =============================================================================
+# Глобальный поиск по всему содержимому (Ctrl+K) — v3.9
+# =============================================================================
+
+class GlobalSearchDialog(ctk.CTkToplevel):
+    """Быстрый глобальный поиск по карточкам, этапам, комментариям, журналу и именам файлов."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self._after_id: Optional[str] = None
+
+        self.title("Глобальный поиск по всему планеру (Ctrl+K)")
+        self.geometry("760x560")
+        self.minsize(640, 440)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"760x560+{max(20, px + (pw - 760) // 2)}+{max(20, py + (ph - 560) // 2)}")
+        self.after(25, lambda: self.entry_q.focus_set())
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"]
+        )
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        self.var_q = tk.StringVar()
+        self.entry_q = ctk.CTkEntry(
+            top,
+            textvariable=self.var_q,
+            height=36,
+            font=ctk.CTkFont(size=13),
+            fg_color=INPUT_BG,
+            border_color=("#2563eb", "#60a5fa"),
+            placeholder_text="🔎 Введите слово, номер дела, текст из журнала хода работы или имя файла...",
+        )
+        self.entry_q.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        self.parent_app._bind_context_menu(self.entry_q)
+        self.var_q.trace_add("write", self._schedule_search)
+
+        self.lbl_count = ctk.CTkLabel(
+            top,
+            text="Поиск охватывает: Карточки • Этапы и комментарии • Весь журнал хода работы • Имена вложений",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self.lbl_count.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        self.scroll_res = SmoothScrollableFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"]
+        )
+        self.scroll_res.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_res.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            self, text="Закрыть (Esc)", width=116, height=30,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self.destroy
+        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+
+    def _schedule_search(self, *_args: Any) -> None:
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+        self._after_id = self.after(140, self._run_search)
+
+    def _run_search(self) -> None:
+        self._after_id = None
+        if not self.winfo_exists():
+            return
+        for ch in self.scroll_res.winfo_children():
+            ch.destroy()
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        q = self.var_q.get().strip()
+        if not q:
+            self.lbl_count.configure(
+                text="Поиск охватывает: Карточки • Этапы и комментарии • Весь журнал хода работы • Имена вложений"
+            )
+            return
+
+        hits = self.parent_app.db.global_search(q, limit=80)
+        self.lbl_count.configure(text=f"Найдено совпадений: {len(hits)}")
+        if not hits:
+            ctk.CTkLabel(
+                self.scroll_res, text=f"По запросу «{q}» ничего не найдено.",
+                text_color=palette["muted_text"]
+            ).grid(row=0, column=0, pady=36)
+            return
+
+        kind_colors = {
+            "card":    (("#e8f1fc", "#1e40af"), ("#172438", "#93c5fd")),
+            "subtask": (("#e7f5ed", "#15803d"), ("#162923", "#86efac")),
+            "log":     (("#f1ebfa", "#5b21b6"), ("#241d36", "#d8b4fe")),
+            "doc":     (("#fbf3e4", "#b45309"), ("#2a2216", "#fbbf24")),
+        }
+
+        for idx, hit in enumerate(hits):
+            pair = kind_colors.get(hit["kind"], kind_colors["card"])
+            k_bg, k_fg = pair[1] if is_dark else pair[0]
+            box = ctk.CTkFrame(
+                self.scroll_res, corner_radius=8, border_width=1,
+                fg_color=palette["item_bg"], border_color=palette["item_border"], cursor="hand2"
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            box.grid_columnconfigure(1, weight=1)
+
+            badge = ctk.CTkLabel(
+                box, text=f" {hit['kind_label']} ", font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=k_bg, text_color=k_fg, corner_radius=5, height=20
+            )
+            badge.grid(row=0, column=0, sticky="w", padx=(8, 6), pady=(7, 1))
+
+            l1 = ctk.CTkLabel(
+                box, text=f"#{hit['task_id']}  •  {hit['task_title']}  ({hit['status']})",
+                font=ctk.CTkFont(size=12, weight="bold"), fg_color=palette["item_bg"],
+                text_color=palette["label_fg"], anchor="w", justify="left", wraplength=570
+            )
+            l1.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(7, 1))
+
+            l2 = ctk.CTkLabel(
+                box, text=hit["snippet"], font=ctk.CTkFont(size=11),
+                fg_color=palette["item_bg"], text_color=palette["muted_text"],
+                anchor="w", justify="left", wraplength=670
+            )
+            l2.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 7))
+
+            for w in (box, badge, l1, l2):
+                w.bind("<Button-1>", lambda _e, tid=hit["task_id"], tab=hit["target_tab"]: self._jump(tid, tab))
+
+        self.scroll_res.sync_layout(reset_scroll=True)
+
+    def _jump(self, task_id: int, target_tab: str) -> None:
+        self.destroy()
+        self.parent_app._navigate_to_task(task_id, target_tab=target_tab)
+
+
+# =============================================================================
+# «Корзина» — мягкое удаление задач на 30 дней с восстановлением в 1 клик (v3.9)
+# =============================================================================
+
+class TrashDialog(ctk.CTkToplevel):
+    """Окно просмотра, восстановления и окончательного удаления задач из корзины."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+
+        self.title("Корзина — Удалённые задачи (хранение 30 дней)")
+        self.geometry("760x540")
+        self.minsize(640, 440)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._render_trash()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"760x540+{max(20, px + (pw - 760) // 2)}+{max(20, py + (ph - 540) // 2)}")
+        self.after(25, self.focus_force)
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"]
+        )
+        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        head.grid_columnconfigure(0, weight=1)
+
+        self.lbl_title = ctk.CTkLabel(
+            head, text="🗑  Корзина удалённых задач", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
+        )
+        self.lbl_title.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
+
+        ctk.CTkLabel(
+            head,
+            text="Удалённые задачи хранятся 30 дней вместе со всеми этапами, журналом и файлами вложений.",
+            font=ctk.CTkFont(size=11), text_color=palette["muted_text"], anchor="w"
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 8))
+
+        self.btn_empty = ctk.CTkButton(
+            head, text="Очистить корзину", width=140, height=30,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#dc2626", "#b91c1c"), hover_color=("#b91c1c", "#991b1b"),
+            text_color="#ffffff", command=self._empty_all
+        )
+        self.btn_empty.grid(row=0, column=1, rowspan=2, sticky="e", padx=12)
+
+        self.scroll_trash = SmoothScrollableFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"]
+        )
+        self.scroll_trash.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_trash.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            self, text="Закрыть", width=104, height=30,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self.destroy
+        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+
+    def _render_trash(self) -> None:
+        for ch in self.scroll_trash.winfo_children():
+            ch.destroy()
+        items = self.parent_app.db.get_trash_tasks()
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.lbl_title.configure(text=f"🗑  Корзина удалённых задач ({len(items)})")
+        self.btn_empty.configure(state="normal" if items else "disabled")
+
+        if not items:
+            ctk.CTkLabel(
+                self.scroll_trash, text="Корзина пуста.",
+                font=ctk.CTkFont(size=13), text_color=palette["muted_text"]
+            ).grid(row=0, column=0, pady=42)
+            return
+
+        for idx, it in enumerate(items):
+            tid = int(it["id"])
+            box = ctk.CTkFrame(
+                self.scroll_trash, corner_radius=8, border_width=1,
+                fg_color=palette["item_bg"], border_color=palette["item_border"]
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 6))
+            box.grid_columnconfigure(0, weight=1)
+
+            ctk.CTkLabel(
+                box, text=f"#{tid}  •  {it['title']}", font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"], text_color=palette["label_fg"], anchor="w", justify="left", wraplength=460
+            ).grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 1))
+
+            meta_line = (
+                f"Удалена: {it['deleted_at_ru']}  •  Автоочистка через: {it['days_until_purge']} дн.  •  "
+                f"Этапов: {it['subtasks_total']}, файлов: {it['attachments_count']}"
+            )
+            ctk.CTkLabel(
+                box, text=meta_line, font=ctk.CTkFont(size=10),
+                fg_color=palette["item_bg"], text_color=palette["muted_text"], anchor="w"
+            ).grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 7))
+
+            act = ctk.CTkFrame(box, fg_color=palette["item_bg"])
+            act.grid(row=0, column=1, rowspan=2, sticky="e", padx=8)
+
+            ctk.CTkButton(
+                act, text="↩ Восстановить", width=116, height=28,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"),
+                command=lambda i=tid: self._restore(i)
+            ).pack(side="left", padx=(0, 5))
+
+            ctk.CTkButton(
+                act, text="✕ Навсегда", width=86, height=28,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=("#fcecef", "#361720"), hover_color=("#f9d4dc", "#4a1e2b"),
+                border_width=1, border_color=("#e6a8b5", "#7f293b"),
+                text_color=("#b91c1c", "#fda4af"), command=lambda i=tid, t=it["title"]: self._purge_one(i, t)
+            ).pack(side="left")
+
+        self.scroll_trash.sync_layout(reset_scroll=True)
+
+    def _restore(self, task_id: int) -> None:
+        if self.parent_app.db.restore_task_from_trash(task_id):
+            self._render_trash()
+            self.parent_app._refresh_all(keep_selection_id=task_id, keep_scroll=False)
+            self.parent_app._navigate_to_task(task_id, target_tab=self.parent_app.TAB_CARD)
+            self.parent_app._set_status(f"Задача #{task_id} восстановлена из корзины.")
+
+    def _purge_one(self, task_id: int, title: str) -> None:
+        if not messagebox.askyesno(
+            "Безвозвратное удаление",
+            f"Удалить задачу #{task_id} «{title}» и все её вложения навсегда?",
+            icon="warning", parent=self,
+        ):
+            return
+        self.parent_app.db.delete_task(task_id, permanent=True)
+        self._render_trash()
+        self.parent_app._refresh_trash_badge()
+        self.parent_app._set_status(f"Задача #{task_id} удалена безвозвратно.")
+
+    def _empty_all(self) -> None:
+        if not messagebox.askyesno(
+            "Очистить корзину",
+            "Безвозвратно удалить ВСЕ задачи и файлы вложений, находящиеся в корзине?",
+            icon="warning", parent=self,
+        ):
+            return
+        cnt = self.parent_app.db.empty_trash()
+        self._render_trash()
+        self.parent_app._refresh_trash_badge()
+        self.parent_app._set_status(f"Корзина очищена (удалено задач: {cnt}).")
+
+
+# =============================================================================
+# Защита входа PIN / паролем (для переноса на USB-флешке) — v3.9
+# =============================================================================
+
+class PinUnlockDialog(ctk.CTkToplevel):
+    """Модальное окно разблокировки программы по PIN-коду или паролю."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.unlocked: bool = False
+
+        self.title(f"Юридический планер v{APP_VERSION} — Вход защищён")
+        self.geometry("420x255")
+        self.resizable(False, False)
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _e: self._cancel())
+
+        box = ctk.CTkFrame(self, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=14, pady=14)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box, text="🔒  Вход в Юридический планер", font=ctk.CTkFont(size=16, weight="bold")
+        ).grid(row=0, column=0, pady=(14, 4), padx=14)
+
+        hint = parent.db.get_app_lock_hint()
+        sub_txt = f"Подсказка: {hint}" if hint else "Введите установленный PIN-код или пароль:"
+        ctk.CTkLabel(
+            box, text=sub_txt, font=ctk.CTkFont(size=12), text_color=("#475569", "#94a3b8")
+        ).grid(row=1, column=0, pady=(0, 10), padx=14)
+
+        self.entry_pin = ctk.CTkEntry(
+            box, height=36, show="•", justify="center", font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color=INPUT_BG, border_color=INPUT_BORDER
+        )
+        self.entry_pin.grid(row=2, column=0, sticky="ew", padx=24, pady=(0, 6))
+        self.entry_pin.bind("<Return>", lambda _e: self._try_unlock())
+
+        self.lbl_err = ctk.CTkLabel(
+            box, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color=("#dc2626", "#f87171")
+        )
+        self.lbl_err.grid(row=3, column=0, pady=(0, 6))
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=4, column=0, sticky="ew", padx=24, pady=(0, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns, text="Войти", height=34, font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
+            command=self._try_unlock
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns, text="Выход", width=88, height=34,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._cancel
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"420x255+{(sw - 420) // 2}+{(sh - 255) // 2}")
+        self.grab_set()
+        self.after(30, lambda: (self.focus_force(), self.entry_pin.focus_set()))
+
+    def _try_unlock(self) -> None:
+        val = self.entry_pin.get().strip()
+        if self.parent_app.db.verify_app_lock(val):
+            self.unlocked = True
+            self.destroy()
+        else:
+            self.lbl_err.configure(text="Неверный PIN-код или пароль. Попробуйте снова.")
+            self.entry_pin.delete(0, "end")
+            self.entry_pin.focus_set()
+
+    def _cancel(self) -> None:
+        self.unlocked = False
+        self.destroy()
+
+
+class AppLockSettingsDialog(ctk.CTkToplevel):
+    """Настройка необязательной защиты входа PIN-кодом / паролем (для USB-флешки)."""
+
+    def __init__(self, parent: "LegalPlannerApp", owner: Optional[tk.Misc] = None) -> None:
+        self._owner = owner if owner is not None else parent
+        super().__init__(self._owner)
+        self.parent_app = parent
+
+        self.title("Защита входа PIN-кодом / паролем")
+        self.geometry("470x375")
+        self.resizable(False, False)
+        self.transient(self._owner)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+
+        self._build_ui()
+        self.update_idletasks()
+        px, py = self._owner.winfo_rootx(), self._owner.winfo_rooty()
+        pw, ph = self._owner.winfo_width(), self._owner.winfo_height()
+        self.geometry(f"470x375+{max(20, px + (pw - 470) // 2)}+{max(20, py + (ph - 375) // 2)}")
+        self.after(25, self.focus_force)
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        is_on = self.parent_app.db.is_app_lock_enabled()
+        box = ctk.CTkFrame(self, corner_radius=10)
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box, text="🔒  Защита запуска (PIN / пароль)", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        st_txt = "Статус: ЗАЩИТА ВКЛЮЧЕНА (запрос PIN/пароля при каждом запуске)" if is_on else "Статус: защита отключена (свободный вход)"
+        st_col = ("#15803d", "#4ade80") if is_on else ("#64748b", "#94a3b8")
+        ctk.CTkLabel(
+            box, text=st_txt, font=ctk.CTkFont(size=12, weight="bold"), text_color=st_col, anchor="w"
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        row_i = 2
+        self.entry_cur: Optional[ctk.CTkEntry] = None
+        if is_on:
+            ctk.CTkLabel(box, text="Текущий PIN / пароль:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
+            row_i += 1
+            self.entry_cur = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
+            self.entry_cur.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 8))
+            row_i += 1
+
+        ctk.CTkLabel(box, text="Новый PIN / пароль (от 4 символов):", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
+        row_i += 1
+        self.entry_new1 = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_new1.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 6))
+        row_i += 1
+
+        ctk.CTkLabel(box, text="Повторите PIN / пароль:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
+        row_i += 1
+        self.entry_new2 = ctk.CTkEntry(box, height=30, show="•", fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_new2.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 6))
+        row_i += 1
+
+        ctk.CTkLabel(box, text="Подсказка (необязательно):", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(row=row_i, column=0, sticky="ew", padx=14)
+        row_i += 1
+        self.entry_hint = ctk.CTkEntry(box, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Например: рабочий PIN")
+        cur_hint = self.parent_app.db.get_app_lock_hint()
+        if cur_hint:
+            self.entry_hint.insert(0, cur_hint)
+        self.entry_hint.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(2, 12))
+        row_i += 1
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=row_i, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text="Сохранить защиту" if not is_on else "Сменить PIN / пароль",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._save_lock,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        if is_on:
+            ctk.CTkButton(
+                btns,
+                text="Отключить",
+                width=102,
+                height=34,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=("#fcecef", "#361720"),
+                hover_color=("#f9d4dc", "#4a1e2b"),
+                border_width=1,
+                border_color=("#e6a8b5", "#7f293b"),
+                text_color=("#b91c1c", "#fda4af"),
+                command=self._disable_lock,
+            ).grid(row=0, column=1, padx=(0, 6))
+
+        ctk.CTkButton(
+            btns, text="Закрыть", width=84, height=34,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._close
+        ).grid(row=0, column=2)
+
+    def _save_lock(self) -> None:
+        if self.entry_cur is not None:
+            if not self.parent_app.db.verify_app_lock(self.entry_cur.get().strip()):
+                messagebox.showerror("Ошибка", "Текущий PIN / пароль указан неверно.", parent=self)
+                return
+        p1 = self.entry_new1.get().strip()
+        p2 = self.entry_new2.get().strip()
+        if p1 != p2:
+            messagebox.showwarning("Несовпадение", "Введённые PIN-коды / пароли не совпадают.", parent=self)
+            return
+        try:
+            self.parent_app.db.set_app_lock(p1, hint=self.entry_hint.get().strip())
+            self.parent_app._set_status("Защита входа PIN-кодом / паролем включена (PBKDF2-SHA256).")
+            messagebox.showinfo(
+                "Защита сохранена",
+                "Вход по PIN-коду / паролю активирован.\nПри следующем запуске программа запросит его перед открытием базы.",
+                parent=self,
+            )
+            self._close()
+        except ValueError as exc:
+            messagebox.showwarning("Проверка", str(exc), parent=self)
+
+    def _disable_lock(self) -> None:
+        if self.entry_cur is None:
+            return
+        if not self.parent_app.db.disable_app_lock(self.entry_cur.get().strip()):
+            messagebox.showerror("Ошибка", "Укажите верный текущий PIN / пароль для отключения защиты.", parent=self)
+            return
+        self.parent_app._set_status("Защита входа PIN-кодом / паролем отключена.")
+        messagebox.showinfo("Защита отключена", "Вход в программу снова свободный.", parent=self)
+        self._close()
+
+
+# =============================================================================
 # Нативный Drag & Drop файлов из Проводника Windows (без внешних библиотек) — v3.8
 # =============================================================================
 
@@ -7322,6 +7885,10 @@ class LegalPlannerApp(ctk.CTk):
             self._select_tree_row_by_id(first_id)
             self._load_task_into_detail(first_id)
         self._win32_drop_cb = None
+        try:
+            self.db.purge_expired_trash(30)
+        except Exception:
+            pass
         self.after(300, self._init_win32_drag_drop)
         self.after(420, self._maybe_show_startup_briefing)
 
@@ -7345,11 +7912,16 @@ class LegalPlannerApp(ctk.CTk):
 
     def _on_global_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         """
-        Глобальный обработчик Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A по физическому keycode Windows.
+        Глобальный обработчик Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A и Ctrl+K по физическому keycode Windows.
         Устраняет проблему неработающих горячих клавиш на русской раскладке в Tkinter.
         """
         if event.state & 0x20000:
             return None
+
+        # Ctrl+K (keycode 75 на RU/EN) — Глобальный поиск по всему содержимому (v3.9)
+        if event.keycode == 75:
+            self._open_global_search()
+            return "break"
 
         widget = self.focus_get()
         if not isinstance(widget, (tk.Entry, tk.Text)):
@@ -8088,6 +8660,38 @@ class LegalPlannerApp(ctk.CTk):
             )
             pbtn.pack(side="left", padx=(5, 0))
             self._date_preset_buttons[q_months] = pbtn
+
+        # Кнопки v3.9: Глобальный поиск (Ctrl+K) и Корзина
+        ctk.CTkButton(
+            quick_created_box,
+            text="🔎 Ctrl+K",
+            width=78,
+            height=26,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._open_global_search,
+        ).pack(side="left", padx=(10, 0))
+
+        self.btn_trash = ctk.CTkButton(
+            quick_created_box,
+            text="🗑 Корзина",
+            width=92,
+            height=26,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#e6a8b5", "#7f293b"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#fcecef", "#361720"),
+            hover_color=("#f9d4dc", "#4a1e2b"),
+            text_color=("#b91c1c", "#fda4af"),
+            command=self._open_trash_dialog,
+        )
+        self.btn_trash.pack(side="left", padx=(5, 0))
 
     def _build_main_workspace(self) -> None:
         palette = THEME_PALETTES[self.appearance_mode]
@@ -10147,6 +10751,7 @@ class LegalPlannerApp(ctk.CTk):
             if key in self.dashboard_cards:
                 self.dashboard_cards[key].set_count(stats.get(key, 0))
         self._refresh_briefing_badge()
+        self._refresh_trash_badge()
 
     def _apply_focus_button_style(self) -> None:
         if not hasattr(self, "btn_focus_mode") or not self.btn_focus_mode.winfo_exists():
@@ -11733,16 +12338,17 @@ class LegalPlannerApp(ctk.CTk):
             return
 
         confirmed = messagebox.askyesno(
-            "Подтверждение удаления",
-            f"Удалить задачу #{task['id']} «{task['title']}»?\n\n"
-            "Вместе с ней будут безвозвратно удалены все этапы, записи журнала и прикрепленные файлы.",
-            icon="warning",
+            "Перемещение в корзину",
+            f"Переместить задачу #{task['id']} «{task['title']}» в корзину?\n\n"
+            "Все этапы, журнал и прикреплённые файлы сохранятся в корзине 30 дней — "
+            "задачу можно будет восстановить в 1 клик через кнопку «🗑 Корзина».",
+            icon="question",
         )
         if not confirmed:
             return
 
         deleted_id = self.current_task_id
-        self.db.delete_task(deleted_id)
+        self.db.delete_task(deleted_id, permanent=False)
         self.current_task_id = None
         self._refresh_all()
 
@@ -11753,7 +12359,7 @@ class LegalPlannerApp(ctk.CTk):
         else:
             self._start_new_task()
 
-        self._set_status(f"Задача #{deleted_id} и связанные материалы удалены.")
+        self._set_status(f"Задача #{deleted_id} перемещена в корзину (хранение 30 дней).")
 
     # -------------------------------------------------------------------------
     # Вкладка 2: Промежуточные этапы (subtasks)
@@ -13327,6 +13933,35 @@ class LegalPlannerApp(ctk.CTk):
         self._render_linked_tasks_bar(task_id_a)
         self._set_status(f"Связь между задачами #{task_id_a} и #{task_id_b} удалена.")
 
+    def _open_global_search(self) -> None:
+        GlobalSearchDialog(self)
+
+    def _open_trash_dialog(self) -> None:
+        TrashDialog(self)
+
+    def _refresh_trash_badge(self) -> None:
+        if not hasattr(self, "btn_trash") or not self.btn_trash.winfo_exists():
+            return
+        try:
+            cnt = self.db.get_trash_count()
+            self.btn_trash.configure(text=f"🗑 Корзина ({cnt})" if cnt > 0 else "🗑 Корзина")
+        except Exception:
+            pass
+
+    def require_pin_unlock_if_enabled(self) -> bool:
+        """Если включена защита PIN/паролем — скрывает окно до успешной авторизации."""
+        if not self.db.is_app_lock_enabled():
+            return True
+        self.withdraw()
+        dlg = PinUnlockDialog(self)
+        self.wait_window(dlg)
+        if not dlg.unlocked:
+            self.destroy()
+            return False
+        self.deiconify()
+        self.after(20, self._maximize_window)
+        return True
+
     def _refresh_briefing_badge(self) -> None:
         if not hasattr(self, "btn_briefing") or not self.btn_briefing.winfo_exists():
             return
@@ -13534,6 +14169,8 @@ class LegalPlannerApp(ctk.CTk):
 
 def main() -> None:
     app = LegalPlannerApp()
+    if not app.require_pin_unlock_if_enabled():
+        return
     app.mainloop()
 
 

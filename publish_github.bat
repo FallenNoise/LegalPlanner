@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.8"
+if not defined APP_VERSION set "APP_VERSION=3.9"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.9" goto :write_v39_msg
 if "%APP_VERSION%"=="3.8" goto :write_v38_msg
 if "%APP_VERSION%"=="3.7" goto :write_v37_msg
 if "%APP_VERSION%"=="3.6" goto :write_v36_msg
@@ -97,6 +98,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v39_msg
+echo Release v3.9: Global search (Ctrl+K), 30-day Trash Bin (soft delete) and optional PIN/password lock for USB flash drive> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.9:>> "%COMMIT_MSG_FILE%"
+echo - feat(search): add GlobalSearchDialog (Ctrl+K on RU/EN layouts) searching simultaneously across cards, subtasks, subtask comments, full work-log history and attachment filenames with direct jump to matching tab>> "%COMMIT_MSG_FILE%"
+echo - feat(trash): add 30-day soft-delete Trash Bin (tasks.deleted_at migration, TrashDialog with 1-click restore, permanent delete, empty trash and silent 30-day auto-purge on startup)>> "%COMMIT_MSG_FILE%"
+echo - feat(security): add optional PIN/password launch protection (PBKDF2-HMAC-SHA256 with random salt, PinUnlockDialog on startup and AppLockSettingsDialog in Database settings)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.9, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v38_msg

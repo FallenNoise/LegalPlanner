@@ -10,6 +10,8 @@ import base64
 import concurrent.futures
 import csv
 import hashlib
+import hmac
+import secrets
 import html
 import http.client
 import json
@@ -35,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.8"
+APP_VERSION: str = "3.9"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -159,6 +161,7 @@ DEFAULT_LEGAL_TEMPLATES: tuple[dict[str, Any], ...] = (
 
 DEFAULT_BACKUP_KEEP_COUNT: int = 10
 DEFAULT_BACKUP_MAX_AGE_DAYS: int = 30
+TRASH_RETENTION_DAYS: int = 30
 
 
 # 8-цветная нейтрально-пастельная палитра карточек (синхронизирована со Светлой темой планера)
@@ -2154,6 +2157,10 @@ class DatabaseManager:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0"
                 )
+            if "deleted_at" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"
+                )
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS task_templates (
@@ -2499,11 +2506,21 @@ class DatabaseManager:
                     )
             return True
 
-    def delete_task(self, task_id: int) -> bool:
+    def delete_task(self, task_id: int, permanent: bool = False) -> bool:
         """
-        Удаляет задачу вместе с этапами, записями журнала и вложениями (ON DELETE CASCADE),
-        синхронизирует счетчик ID и физически удаляет папку attachments/task_<id>/.
+        При permanent=False (по умолчанию, v3.9) переносит задачу в «Корзину» (мягкое удаление
+        на 30 дней с сохранением этапов, журнала и файлов вложений).
+        При permanent=True безвозвратно удаляет задачу, связанные записи и папку attachments/task_<id>/.
         """
+        if not permanent:
+            del_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    "UPDATE tasks SET deleted_at = ?, is_pinned = 0 WHERE id = ? AND COALESCE(deleted_at, '') = ''",
+                    (del_iso, task_id),
+                )
+                return cursor.rowcount > 0
+
         with self._connect() as conn:
             cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             deleted = cursor.rowcount > 0
@@ -2840,7 +2857,7 @@ class DatabaseManager:
             - "approval"   : «На согласовании» (status == 'На согласовании')
             - "completed"  : «Выполнено» (status == 'Выполнена')
         """
-        where_clauses: list[str] = []
+        where_clauses: list[str] = ["COALESCE(t.deleted_at, '') = ''"]
         params: list[Any] = []
 
         if search_query and search_query.strip():
@@ -2973,6 +2990,7 @@ class DatabaseManager:
                          THEN 1 ELSE 0 END
                 ) AS approval
             FROM tasks
+            WHERE COALESCE(deleted_at, '') = ''
         """
         params = (
             STATUS_COMPLETED,
@@ -3013,7 +3031,7 @@ class DatabaseManager:
         events: dict[str, list[dict[str, Any]]] = {}
 
         with self._connect() as conn:
-            task_where = "t.deadline LIKE ?"
+            task_where = "COALESCE(t.deleted_at, '') = '' AND t.deadline LIKE ?"
             task_params: list[Any] = [month_prefix + "%"]
             if not include_completed:
                 task_where += " AND t.status != ?"
@@ -3054,7 +3072,7 @@ class DatabaseManager:
                     }
                 )
 
-            sub_where = "COALESCE(s.deadline, '') LIKE ?"
+            sub_where = "COALESCE(t.deleted_at, '') = '' AND COALESCE(s.deadline, '') LIKE ?"
             sub_params: list[Any] = [month_prefix + "%"]
             if not include_completed:
                 sub_where += " AND s.is_done = 0 AND t.status != ?"
@@ -3146,6 +3164,7 @@ class DatabaseManager:
                 FROM subtasks s
                 INNER JOIN tasks t ON t.id = s.task_id
                 WHERE s.is_done = 0
+                  AND COALESCE(t.deleted_at, '') = ''
                   AND t.status != ?
                   AND COALESCE(s.deadline, '') != ''
                   AND s.deadline <= ?
@@ -3474,6 +3493,290 @@ class DatabaseManager:
             return int(row["done_cnt"]), int(row["total_cnt"])
 
     # -------------------------------------------------------------------------
+    # v3.9: «Корзина» (мягкое удаление на 30 дней), Глобальный поиск (Ctrl+K) и Защита PIN/паролем
+    # -------------------------------------------------------------------------
+
+    def get_trash_tasks(self) -> list[dict[str, Any]]:
+        """Возвращает задачи в корзине (от недавно удалённых к старым) с остатком дней до автоочистки."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    t.*,
+                    (SELECT COUNT(*) FROM subtasks WHERE task_id = t.id) AS subtasks_total,
+                    (SELECT COUNT(*) FROM attachments WHERE task_id = t.id) AS attachments_count,
+                    (SELECT COUNT(*) FROM logs WHERE task_id = t.id) AS logs_count
+                FROM tasks t
+                WHERE COALESCE(t.deleted_at, '') != ''
+                ORDER BY t.deleted_at DESC, t.id DESC
+                """
+            ).fetchall()
+
+        now_dt = datetime.now()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            del_raw = str(d.get("deleted_at") or "").strip()
+            days_left = TRASH_RETENTION_DAYS
+            del_ru = del_raw
+            try:
+                del_dt = datetime.strptime(del_raw, "%Y-%m-%d %H:%M:%S")
+                del_ru = del_dt.strftime(DATETIME_FORMAT_RU)
+                elapsed = max(0, (now_dt - del_dt).days)
+                days_left = max(0, TRASH_RETENTION_DAYS - elapsed)
+            except ValueError:
+                pass
+            d["deleted_at_ru"] = del_ru
+            d["days_until_purge"] = days_left
+            out.append(d)
+        return out
+
+    def get_trash_count(self) -> int:
+        """Возвращает количество задач в корзине."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE COALESCE(deleted_at, '') != ''"
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def restore_task_from_trash(self, task_id: int) -> bool:
+        """Восстанавливает задачу из корзины со всеми этапами, журналом и файлами вложений."""
+        ts = now_ru_str()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET deleted_at = '', updated_at = ? WHERE id = ? AND COALESCE(deleted_at, '') != ''",
+                (now_ru_sec_str(), task_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (task_id, "Задача восстановлена из корзины.", ts),
+                )
+                return True
+            return False
+
+    def empty_trash(self) -> int:
+        """Безвозвратно очищает всю корзину вместе с папками вложений удалённых задач."""
+        trashed = self.get_trash_tasks()
+        removed = 0
+        for item in trashed:
+            if self.delete_task(int(item["id"]), permanent=True):
+                removed += 1
+        return removed
+
+    def purge_expired_trash(self, retention_days: int = TRASH_RETENTION_DAYS) -> int:
+        """Автоматически удаляет из корзины задачи, находящиеся там дольше retention_days дней."""
+        cutoff = (datetime.now() - timedelta(days=max(1, int(retention_days)))).strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM tasks WHERE COALESCE(deleted_at, '') != '' AND deleted_at < ?",
+                (cutoff,),
+            ).fetchall()
+        removed = 0
+        for r in rows:
+            if self.delete_task(int(r["id"]), permanent=True):
+                removed += 1
+        return removed
+
+    @staticmethod
+    def _make_search_snippet(text: str, needle_low: str, max_len: int = 120) -> str:
+        clean = " ".join(strip_rich_markup(text).split())
+        if len(clean) <= max_len:
+            return clean
+        pos = clean.casefold().find(needle_low)
+        if pos < 0:
+            return clean[: max_len - 1].rstrip() + "…"
+        start = max(0, pos - 32)
+        end = min(len(clean), start + max_len)
+        prefix = "…" if start > 0 else ""
+        suffix = "…" if end < len(clean) else ""
+        return prefix + clean[start:end].strip() + suffix
+
+    def global_search(self, query: str, limit: int = 80) -> list[dict[str, Any]]:
+        """
+        Глобальный поиск по всему содержимому планера (Ctrl+K):
+          - Карточки задач (ID, наименование, контрагент/дело, описание, категория);
+          - Промежуточные этапы (текст и комментарий этапа);
+          - Записи журнала хода работы;
+          - Имена прикреплённых файлов.
+        """
+        q = (query or "").strip()
+        if not q:
+            return []
+        needle_low = q.casefold()
+        like_pat = f"%{needle_low}%"
+        results: list[dict[str, Any]] = []
+
+        with self._connect() as conn:
+            t_rows = conn.execute(
+                """
+                SELECT id, title, description, entity_ref, category, status, deadline
+                FROM tasks
+                WHERE COALESCE(deleted_at, '') = ''
+                  AND (
+                      PY_LOWER(title) LIKE ?
+                      OR PY_LOWER(description) LIKE ?
+                      OR PY_LOWER(entity_ref) LIKE ?
+                      OR PY_LOWER(category) LIKE ?
+                      OR CAST(id AS TEXT) LIKE ?
+                  )
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (like_pat, like_pat, like_pat, like_pat, like_pat, limit),
+            ).fetchall()
+            for r in t_rows:
+                matched_src = r["title"]
+                if needle_low in _py_lower(r["entity_ref"]):
+                    matched_src = f"Контрагент/Дело: {r['entity_ref']}"
+                elif needle_low in _py_lower(r["description"]):
+                    matched_src = self._make_search_snippet(r["description"], needle_low)
+                results.append(
+                    {
+                        "kind": "card",
+                        "kind_label": "📋 Карточка",
+                        "task_id": int(r["id"]),
+                        "task_title": r["title"],
+                        "status": r["status"],
+                        "snippet": matched_src,
+                        "target_tab": "Карточка",
+                    }
+                )
+
+            s_rows = conn.execute(
+                """
+                SELECT s.task_id, s.title AS sub_title, COALESCE(s.comment, '') AS sub_comment,
+                       t.title AS task_title, t.status
+                FROM subtasks s
+                INNER JOIN tasks t ON t.id = s.task_id
+                WHERE COALESCE(t.deleted_at, '') = ''
+                  AND (PY_LOWER(s.title) LIKE ? OR PY_LOWER(COALESCE(s.comment, '')) LIKE ?)
+                ORDER BY s.task_id DESC, s.position ASC
+                LIMIT ?
+                """,
+                (like_pat, like_pat, limit),
+            ).fetchall()
+            for r in s_rows:
+                if needle_low in _py_lower(r["sub_comment"]):
+                    snip = "Комментарий: " + self._make_search_snippet(r["sub_comment"], needle_low)
+                else:
+                    snip = self._make_search_snippet(r["sub_title"], needle_low)
+                results.append(
+                    {
+                        "kind": "subtask",
+                        "kind_label": "☑ Этап",
+                        "task_id": int(r["task_id"]),
+                        "task_title": r["task_title"],
+                        "status": r["status"],
+                        "snippet": snip,
+                        "target_tab": "Этапы",
+                    }
+                )
+
+            l_rows = conn.execute(
+                """
+                SELECT l.task_id, l.note, l.created_at, t.title AS task_title, t.status
+                FROM logs l
+                INNER JOIN tasks t ON t.id = l.task_id
+                WHERE COALESCE(t.deleted_at, '') = ''
+                  AND (PY_LOWER(l.note) LIKE ? OR PY_LOWER(l.created_at) LIKE ?)
+                ORDER BY l.id DESC
+                LIMIT ?
+                """,
+                (like_pat, like_pat, limit),
+            ).fetchall()
+            for r in l_rows:
+                results.append(
+                    {
+                        "kind": "log",
+                        "kind_label": "🕒 Журнал",
+                        "task_id": int(r["task_id"]),
+                        "task_title": r["task_title"],
+                        "status": r["status"],
+                        "snippet": f"[{r['created_at']}] {self._make_search_snippet(r['note'], needle_low)}",
+                        "target_tab": "Ход работы",
+                    }
+                )
+
+            a_rows = conn.execute(
+                """
+                SELECT a.task_id, a.filename, a.added_at, t.title AS task_title, t.status
+                FROM attachments a
+                INNER JOIN tasks t ON t.id = a.task_id
+                WHERE COALESCE(t.deleted_at, '') = ''
+                  AND PY_LOWER(a.filename) LIKE ?
+                ORDER BY a.id DESC
+                LIMIT ?
+                """,
+                (like_pat, limit),
+            ).fetchall()
+            for r in a_rows:
+                results.append(
+                    {
+                        "kind": "doc",
+                        "kind_label": "📎 Документ",
+                        "task_id": int(r["task_id"]),
+                        "task_title": r["task_title"],
+                        "status": r["status"],
+                        "snippet": f"{r['filename']} (добавлен {r['added_at']})",
+                        "target_tab": "Документы",
+                    }
+                )
+
+        return results[:limit]
+
+    @staticmethod
+    def _hash_app_secret(secret: str, salt_hex: str) -> str:
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            secret.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            120_000,
+        )
+        return dk.hex()
+
+    def is_app_lock_enabled(self) -> bool:
+        enabled = self.get_setting("app_lock_enabled", "0").strip() == "1"
+        has_hash = bool(self.get_setting("app_lock_hash", "").strip())
+        return enabled and has_hash
+
+    def get_app_lock_hint(self) -> str:
+        return self.get_setting("app_lock_hint", "").strip()
+
+    def set_app_lock(self, pin_or_password: str, hint: str = "") -> None:
+        clean_secret = (pin_or_password or "").strip()
+        if len(clean_secret) < 4:
+            raise ValueError("PIN-код или пароль должен содержать не менее 4 символов.")
+        salt_hex = secrets.token_hex(16)
+        hash_hex = self._hash_app_secret(clean_secret, salt_hex)
+        self.set_setting("app_lock_salt", salt_hex)
+        self.set_setting("app_lock_hash", hash_hex)
+        self.set_setting("app_lock_hint", (hint or "").strip())
+        self.set_setting("app_lock_enabled", "1")
+
+    def verify_app_lock(self, pin_or_password: str) -> bool:
+        if not self.is_app_lock_enabled():
+            return True
+        salt_hex = self.get_setting("app_lock_salt", "").strip()
+        expected = self.get_setting("app_lock_hash", "").strip()
+        if not salt_hex or not expected:
+            return True
+        try:
+            actual = self._hash_app_secret((pin_or_password or "").strip(), salt_hex)
+            return hmac.compare_digest(actual, expected)
+        except ValueError:
+            return False
+
+    def disable_app_lock(self, current_pin_or_password: str) -> bool:
+        if not self.verify_app_lock(current_pin_or_password):
+            return False
+        self.set_setting("app_lock_enabled", "0")
+        self.set_setting("app_lock_hash", "")
+        self.set_setting("app_lock_salt", "")
+        self.set_setting("app_lock_hint", "")
+        return True
+
+    # -------------------------------------------------------------------------
     # Закрепление дел (📌), клонирование, библиотека шаблонов и связанные дела (v3.8)
     # -------------------------------------------------------------------------
 
@@ -3693,7 +3996,8 @@ class DatabaseManager:
                 FROM task_links l
                 INNER JOIN tasks t
                     ON t.id = CASE WHEN l.task_id_1 = ? THEN l.task_id_2 ELSE l.task_id_1 END
-                WHERE l.task_id_1 = ? OR l.task_id_2 = ?
+                WHERE (l.task_id_1 = ? OR l.task_id_2 = ?)
+                  AND COALESCE(t.deleted_at, '') = ''
                 ORDER BY t.id ASC
                 """,
                 (task_id, task_id, task_id),
