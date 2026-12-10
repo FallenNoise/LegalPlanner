@@ -26,10 +26,11 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 try:
-    from PIL import Image as _PILImage, ImageDraw as _PILImageDraw
+    from PIL import Image as _PILImage, ImageDraw as _PILImageDraw, ImageGrab as _PILImageGrab
 except ImportError:
     _PILImage = None
     _PILImageDraw = None
+    _PILImageGrab = None
 
 from database import (
     APP_ICON_FILENAME,
@@ -5803,6 +5804,601 @@ class TreeviewRowTooltip:
 
 
 # =============================================================================
+# Нативный Drag & Drop файлов из Проводника Windows (без внешних библиотек) — v3.8
+# =============================================================================
+
+def _install_win32_file_drop(
+    window: tk.Misc,
+    on_drop_files: Callable[[list[str]], None],
+) -> Optional[Any]:
+    """
+    Включает приём перетаскиваемых файлов из Проводника Windows (WM_DROPFILES)
+    через чистый ctypes (64-bit safe). Возвращает ссылку на callback для сохранения от GC.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = int(window.winfo_id())
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+
+        parent_hwnd = user32.GetParent(hwnd)
+        target_hwnd = int(parent_hwnd) if parent_hwnd else hwnd
+
+        shell32.DragAcceptFiles(ctypes.c_void_p(target_hwnd), True)
+        shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+        shell32.DragQueryFileW.restype = wintypes.UINT
+        shell32.DragFinish.argtypes = [ctypes.c_void_p]
+        shell32.DragFinish.restype = None
+
+        GWL_WNDPROC = -4
+        WM_DROPFILES = 0x0233
+        LRESULT = ctypes.c_ssize_t
+        WPARAM = ctypes.c_size_t
+        LPARAM = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_void_p, wintypes.UINT, WPARAM, LPARAM)
+
+        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+        set_wnd_proc = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+        set_wnd_proc.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        set_wnd_proc.restype = ctypes.c_void_p
+
+        user32.CallWindowProcW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT, WPARAM, LPARAM]
+        user32.CallWindowProcW.restype = LRESULT
+
+        prev_proc_holder: list[Any] = [None]
+
+        def _wnd_proc(h_wnd: Any, msg: int, wparam: int, lparam: int) -> int:
+            if msg == WM_DROPFILES:
+                hdrop = ctypes.c_void_p(wparam)
+                paths: list[str] = []
+                try:
+                    count = shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
+                    for i in range(count):
+                        length = shell32.DragQueryFileW(hdrop, i, None, 0)
+                        if length > 0:
+                            buf = ctypes.create_unicode_buffer(length + 2)
+                            shell32.DragQueryFileW(hdrop, i, buf, length + 2)
+                            if buf.value and os.path.isfile(buf.value):
+                                paths.append(buf.value)
+                finally:
+                    shell32.DragFinish(hdrop)
+                if paths:
+                    window.after(10, lambda p=paths: on_drop_files(p))
+                return 0
+            return user32.CallWindowProcW(prev_proc_holder[0], h_wnd, msg, wparam, lparam)
+
+        cb = WNDPROC(_wnd_proc)
+        prev = set_wnd_proc(ctypes.c_void_p(target_hwnd), GWL_WNDPROC, ctypes.cast(cb, ctypes.c_void_p))
+        prev_proc_holder[0] = prev
+        return cb
+    except Exception:
+        return None
+
+
+# =============================================================================
+# Библиотека шаблонов дел и чек-листов (v3.8)
+# =============================================================================
+
+class TemplatesDialog(ctk.CTkToplevel):
+    """Окно создания задачи из готового шаблона и управления библиотекой шаблонов."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self._templates: list[dict[str, Any]] = []
+        self._selected_id: Optional[int] = None
+
+        self.title("Библиотека шаблонов дел и чек-листов")
+        self.geometry("860x580")
+        self.minsize(760, 500)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._reload_templates()
+        self._center_near_parent(parent)
+        self.after(25, self.focus_force)
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        w, h = 860, 580
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=2)
+        self.grid_columnconfigure(1, weight=3)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            top,
+            text="📑  Шаблоны юридических дел и чек-листов",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
+
+        self.btn_save_cur = ctk.CTkButton(
+            top,
+            text="+ Сохранить текущую задачу как шаблон",
+            width=260,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e7f5ed", "#162923"),
+            hover_color=("#d2edde", "#1e3a30"),
+            border_width=1,
+            border_color=("#9ecfb6", "#2d5246"),
+            text_color=("#166534", "#86efac"),
+            state="normal" if self.parent_app.current_task_id is not None else "disabled",
+            command=self._save_current_as_template,
+        )
+        self.btn_save_cur.grid(row=0, column=1, sticky="e", padx=12, pady=8)
+
+        left = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
+        left.grid_columnconfigure(0, weight=1)
+        left.grid_rowconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            left, text="Доступные шаблоны", font=ctk.CTkFont(size=13, weight="bold"), anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        self.scroll_tpls = SmoothScrollableFrame(
+            left, corner_radius=8, fg_color=palette["scroll_bg"], bg_color=palette["surface_bg"]
+        )
+        self.scroll_tpls.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_tpls.grid_columnconfigure(0, weight=1)
+
+        right = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(3, weight=1)
+
+        self.lbl_tpl_name = ctk.CTkLabel(
+            right, text="Выберите шаблон слева", font=ctk.CTkFont(size=14, weight="bold"), anchor="w"
+        )
+        self.lbl_tpl_name.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+
+        self.lbl_tpl_meta = ctk.CTkLabel(
+            right, text="", font=ctk.CTkFont(size=11), text_color=palette["muted_text"], anchor="w"
+        )
+        self.lbl_tpl_meta.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        form = ctk.CTkFrame(right, fg_color="transparent")
+        form.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+        form.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(form, text="Название дела:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
+        self.entry_new_title = ctk.CTkEntry(form, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_new_title.grid(row=0, column=1, sticky="ew", pady=3)
+        self.parent_app._bind_context_menu(self.entry_new_title)
+
+        ctk.CTkLabel(form, text="Контрагент / Дело:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
+        self.entry_new_entity = ctk.CTkEntry(form, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Необязательно")
+        self.entry_new_entity.grid(row=1, column=1, sticky="ew", pady=3)
+        self.parent_app._bind_context_menu(self.entry_new_entity)
+
+        ctk.CTkLabel(form, text="Дедлайн:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=2, column=0, sticky="w", padx=(0, 6), pady=3)
+        dl_box = ctk.CTkFrame(form, fg_color="transparent")
+        dl_box.grid(row=2, column=1, sticky="ew", pady=3)
+        self.entry_new_dl = ctk.CTkEntry(dl_box, width=120, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="ДД.ММ.ГГГГ")
+        self.entry_new_dl.pack(side="left", padx=(0, 4))
+        ctk.CTkButton(
+            dl_box, text="📅", width=30, height=28,
+            command=lambda: DatePickerDialog(self, self.entry_new_dl.get().strip(), self._set_tpl_dl)
+        ).pack(side="left")
+
+        self.txt_preview = ctk.CTkTextbox(
+            right, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12)
+        )
+        self.txt_preview.grid(row=3, column=0, sticky="nsew", padx=12, pady=(4, 8))
+        self.txt_preview.configure(state="disabled")
+
+        btns = ctk.CTkFrame(right, fg_color="transparent")
+        btns.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        btns.grid_columnconfigure(0, weight=1)
+
+        self.btn_use_tpl = ctk.CTkButton(
+            btns,
+            text="✓ Создать задачу по шаблону",
+            height=34,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            command=self._create_from_selected,
+        )
+        self.btn_use_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_del_tpl = ctk.CTkButton(
+            btns,
+            text="Удалить",
+            width=88,
+            height=34,
+            fg_color=("#fcecef", "#361720"),
+            hover_color=("#f9d4dc", "#4a1e2b"),
+            border_width=1,
+            border_color=("#e6a8b5", "#7f293b"),
+            text_color=("#b91c1c", "#fda4af"),
+            command=self._delete_selected,
+        )
+        self.btn_del_tpl.grid(row=0, column=1)
+
+    def _set_tpl_dl(self, val: str) -> None:
+        self.entry_new_dl.delete(0, "end")
+        if val:
+            self.entry_new_dl.insert(0, val)
+
+    def _reload_templates(self) -> None:
+        for ch in self.scroll_tpls.winfo_children():
+            ch.destroy()
+        self._templates = self.parent_app.db.get_templates()
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+
+        if not self._templates:
+            self._selected_id = None
+            ctk.CTkLabel(
+                self.scroll_tpls, text="Шаблонов пока нет.\nСохраните текущую задачу как шаблон.",
+                text_color=palette["muted_text"], justify="center"
+            ).grid(row=0, column=0, pady=24)
+            self._render_preview()
+            return
+
+        if self._selected_id not in [t["id"] for t in self._templates]:
+            self._selected_id = self._templates[0]["id"]
+
+        for idx, tpl in enumerate(self._templates):
+            tid = int(tpl["id"])
+            is_sel = tid == self._selected_id
+            bg = ("#172438" if is_dark else "#e8f1fc") if is_sel else palette["item_bg"]
+            bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else palette["item_border"]
+
+            box = ctk.CTkFrame(
+                self.scroll_tpls, corner_radius=8, border_width=2 if is_sel else 1,
+                fg_color=bg, border_color=bd, cursor="hand2"
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 6))
+            box.grid_columnconfigure(0, weight=1)
+
+            l1 = ctk.CTkLabel(
+                box, text=tpl["name"], font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=bg, text_color=palette["label_fg"], anchor="w", justify="left", wraplength=270
+            )
+            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 1))
+
+            l2 = ctk.CTkLabel(
+                box, text=f"{tpl['category']}  •  Этапов: {len(tpl['subtasks'])}",
+                font=ctk.CTkFont(size=10), fg_color=bg, text_color=palette["muted_text"], anchor="w"
+            )
+            l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 7))
+
+            for w in (box, l1, l2):
+                w.bind("<Button-1>", lambda _e, i=tid: self._select_tpl(i))
+
+        self.scroll_tpls.sync_layout(reset_scroll=False)
+        self._render_preview()
+
+    def _select_tpl(self, tpl_id: int) -> None:
+        self._selected_id = tpl_id
+        self._reload_templates()
+
+    def _render_preview(self) -> None:
+        tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
+        self.txt_preview.configure(state="normal")
+        self.txt_preview.delete("1.0", "end")
+        if tpl is None:
+            self.lbl_tpl_name.configure(text="Шаблон не выбран")
+            self.lbl_tpl_meta.configure(text="")
+            self.btn_use_tpl.configure(state="disabled")
+            self.btn_del_tpl.configure(state="disabled")
+            self.txt_preview.configure(state="disabled")
+            return
+
+        self.btn_use_tpl.configure(state="normal")
+        self.btn_del_tpl.configure(state="normal")
+        self.lbl_tpl_name.configure(text=tpl["name"])
+        self.lbl_tpl_meta.configure(text=f"Категория: {tpl['category']}   •   Приоритет: {tpl['priority']}")
+        self.entry_new_title.delete(0, "end")
+        self.entry_new_title.insert(0, tpl["name"])
+
+        lines = []
+        if tpl.get("subtasks"):
+            lines.append("ЧЕК-ЛИСТ ЭТАПОВ:")
+            for i, s in enumerate(tpl["subtasks"], start=1):
+                lines.append(f"  {i}. {strip_rich_markup(s)}")
+            lines.append("")
+        desc = strip_rich_markup(tpl.get("description") or "").strip()
+        if desc:
+            lines.append("СТРУКТУРА ПРАВОВОЙ ПОЗИЦИИ:")
+            lines.append(desc)
+        self.txt_preview.insert("1.0", "\n".join(lines) if lines else "Пустой шаблон.")
+        self.txt_preview.configure(state="disabled")
+
+    def _create_from_selected(self) -> None:
+        if self._selected_id is None:
+            return
+        try:
+            new_id = self.parent_app.db.create_task_from_template(
+                template_id=self._selected_id,
+                custom_title=self.entry_new_title.get().strip(),
+                entity_ref=self.entry_new_entity.get().strip(),
+                deadline=self.entry_new_dl.get().strip(),
+            )
+            self.destroy()
+            self.parent_app._refresh_all(keep_selection_id=new_id, keep_scroll=False)
+            self.parent_app._navigate_to_task(new_id, target_tab=self.parent_app.TAB_CARD)
+            self.parent_app._set_status(f"Создана задача #{new_id} по шаблону.")
+        except Exception as exc:
+            messagebox.showwarning("Создание по шаблону", str(exc), parent=self)
+
+    def _save_current_as_template(self) -> None:
+        tid = self.parent_app.current_task_id
+        if tid is None:
+            return
+        task = self.parent_app.db.get_task_by_id(tid)
+        if task is None:
+            return
+        dlg = ctk.CTkInputDialog(
+            text=f"Введите название нового шаблона на основе задачи #{tid}:",
+            title="Сохранить задачу как шаблон",
+        )
+        name = (dlg.get_input() or "").strip()
+        if not name:
+            return
+        try:
+            new_tpl_id = self.parent_app.db.save_task_as_template(tid, name)
+            self._selected_id = new_tpl_id
+            self._reload_templates()
+            self.parent_app._set_status(f"Шаблон «{name}» сохранён в библиотеку.")
+        except Exception as exc:
+            messagebox.showerror("Ошибка шаблона", str(exc), parent=self)
+
+    def _delete_selected(self) -> None:
+        if self._selected_id is None:
+            return
+        tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
+        if tpl is None:
+            return
+        if not messagebox.askyesno("Удаление шаблона", f"Удалить шаблон «{tpl['name']}»?", parent=self):
+            return
+        self.parent_app.db.delete_template(self._selected_id)
+        self._selected_id = None
+        self._reload_templates()
+
+
+# =============================================================================
+# Диалог клонирования (дублирования) задачи (v3.8)
+# =============================================================================
+
+class DuplicateTaskDialog(ctk.CTkToplevel):
+    """Компактное окно настроек копирования задачи."""
+
+    def __init__(self, parent: "LegalPlannerApp", task: dict[str, Any]) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.task = task
+
+        self.title(f"Дублировать задачу #{task['id']}")
+        self.geometry("480x270")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        box = ctk.CTkFrame(self, corner_radius=10)
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box, text="Наименование новой копии:", font=ctk.CTkFont(size=12, weight="bold"), anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 3))
+
+        self.entry_title = ctk.CTkEntry(box, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_title.insert(0, f"{task['title']} (копия)")
+        self.entry_title.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self.parent_app._bind_context_menu(self.entry_title)
+
+        self.var_copy_subs = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            box, text=f"Копировать этапы задачи ({task.get('subtasks_total', 0)} шт.)",
+            variable=self.var_copy_subs, font=ctk.CTkFont(size=12)
+        ).grid(row=2, column=0, sticky="w", padx=12, pady=(0, 6))
+
+        self.var_reset_done = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            box, text="Сбросить галочки выполнения у скопированных этапов",
+            variable=self.var_reset_done, font=ctk.CTkFont(size=12)
+        ).grid(row=3, column=0, sticky="w", padx=12, pady=(0, 6))
+
+        self.var_clear_dl = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            box, text="Очистить дедлайн в новой копии",
+            variable=self.var_clear_dl, font=ctk.CTkFont(size=12)
+        ).grid(row=4, column=0, sticky="w", padx=12, pady=(0, 12))
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 10))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns, text="⧉ Создать копию", height=32, font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
+            command=self._do_clone
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns, text="Отмена", width=92, height=32,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self.destroy
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"480x270+{max(20, px + (pw - 480) // 2)}+{max(20, py + (ph - 270) // 2)}")
+        self.after(25, self.focus_force)
+
+    def _do_clone(self) -> None:
+        try:
+            new_id = self.parent_app.db.duplicate_task(
+                source_task_id=int(self.task["id"]),
+                copy_subtasks=bool(self.var_copy_subs.get()),
+                reset_subtasks_done=bool(self.var_reset_done.get()),
+                clear_deadline=bool(self.var_clear_dl.get()),
+                new_title=self.entry_title.get().strip(),
+            )
+            self.destroy()
+            self.parent_app._refresh_all(keep_selection_id=new_id, keep_scroll=False)
+            self.parent_app._navigate_to_task(new_id, target_tab=self.parent_app.TAB_CARD)
+            self.parent_app._set_status(f"Создана копия задачи: #{new_id} (из #{self.task['id']}).")
+        except Exception as exc:
+            messagebox.showerror("Ошибка копирования", str(exc), parent=self)
+
+
+# =============================================================================
+# Диалог добавления связанного дела (блок «Связанные дела» — v3.8)
+# =============================================================================
+
+class LinkTaskDialog(ctk.CTkToplevel):
+    """Быстрый выбор существующей задачи для двусторонней связи с текущим делом."""
+
+    def __init__(self, parent: "LegalPlannerApp", source_task_id: int) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.source_task_id = int(source_task_id)
+        already = {int(x["id"]) for x in parent.db.get_linked_tasks(self.source_task_id)}
+        already.add(self.source_task_id)
+        self._candidates = [t for t in parent.db.get_tasks(hide_completed=False) if int(t["id"]) not in already]
+
+        self.title(f"Связать задачу #{self.source_task_id} с другим делом")
+        self.geometry("620x480")
+        self.minsize(520, 400)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._render_list()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"620x480+{max(20, px + (pw - 620) // 2)}+{max(20, py + (ph - 480) // 2)}")
+        self.after(25, lambda: self.entry_q.focus_set())
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top.grid_columnconfigure(0, weight=1)
+
+        self.var_q = tk.StringVar()
+        self.entry_q = ctk.CTkEntry(
+            top, textvariable=self.var_q, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="🔍 Найти задачу по #ID, наименованию или контрагенту..."
+        )
+        self.entry_q.grid(row=0, column=0, sticky="ew")
+        self.parent_app._bind_context_menu(self.entry_q)
+        self.var_q.trace_add("write", lambda *_a: self._render_list())
+
+        self.scroll_cand = SmoothScrollableFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"]
+        )
+        self.scroll_cand.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_cand.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            self, text="Закрыть", width=96, height=30,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self.destroy
+        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+
+    def _render_list(self) -> None:
+        for ch in self.scroll_cand.winfo_children():
+            ch.destroy()
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        q = self.var_q.get().strip().casefold()
+        shown = []
+        for t in self._candidates:
+            hay = f"#{t['id']} {t['title']} {t.get('entity_ref', '')} {t['category']}".casefold()
+            if not q or q in hay:
+                shown.append(t)
+
+        if not shown:
+            ctk.CTkLabel(
+                self.scroll_cand, text="Подходящих задач для связи не найдено.",
+                text_color=palette["muted_text"]
+            ).grid(row=0, column=0, pady=28)
+            return
+
+        for idx, t in enumerate(shown[:60]):
+            box = ctk.CTkFrame(
+                self.scroll_cand, corner_radius=8, border_width=1,
+                fg_color=palette["item_bg"], border_color=palette["item_border"], cursor="hand2"
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            box.grid_columnconfigure(0, weight=1)
+
+            l1 = ctk.CTkLabel(
+                box, text=f"#{t['id']}  •  {t['title']}", font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"], text_color=palette["label_fg"], anchor="w", justify="left", wraplength=540
+            )
+            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 1))
+
+            l2 = ctk.CTkLabel(
+                box, text=f"{t['status']}  •  {t['category']}" + (f"  •  {t['entity_ref']}" if t.get("entity_ref") else ""),
+                font=ctk.CTkFont(size=10), fg_color=palette["item_bg"], text_color=palette["muted_text"], anchor="w"
+            )
+            l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+            for w in (box, l1, l2):
+                w.bind("<Button-1>", lambda _e, tid=int(t["id"]): self._pick(tid))
+
+        self.scroll_cand.sync_layout(reset_scroll=True)
+
+    def _pick(self, target_id: int) -> None:
+        try:
+            self.parent_app.db.add_task_link(self.source_task_id, target_id)
+            self.destroy()
+            self.parent_app._render_linked_tasks_bar(self.source_task_id)
+            self.parent_app._dirty_tabs.add(self.parent_app.TAB_LOGS)
+            l_cnt = self.parent_app.db.get_logs_count(self.source_task_id)
+            self.parent_app._update_tab_badge(self.parent_app.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+            self.parent_app._set_status(f"Дело #{self.source_task_id} связано с делом #{target_id}.")
+        except Exception as exc:
+            messagebox.showwarning("Связанные дела", str(exc), parent=self)
+
+
+# =============================================================================
 # Визуальный «Календарь дел» (дедлайны задач и промежуточных этапов) — v3.7
 # =============================================================================
 
@@ -6725,6 +7321,8 @@ class LegalPlannerApp(ctk.CTk):
             first_id = self.displayed_tasks[0]["id"]
             self._select_tree_row_by_id(first_id)
             self._load_task_into_detail(first_id)
+        self._win32_drop_cb = None
+        self.after(300, self._init_win32_drag_drop)
         self.after(420, self._maybe_show_startup_briefing)
 
     def _maximize_window(self) -> None:
@@ -6755,6 +7353,9 @@ class LegalPlannerApp(ctk.CTk):
 
         widget = self.focus_get()
         if not isinstance(widget, (tk.Entry, tk.Text)):
+            if event.keycode == 86 and hasattr(self, "tabview") and self.tabview.get() == self.TAB_DOCS:
+                self._paste_attachment_from_clipboard()
+                return "break"
             return None
 
         keycode = event.keycode
@@ -6999,6 +7600,22 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#ffffff", "#ecfdf5"),
             command=self._start_new_task,
         ).pack(side="left", padx=(0, 8))
+
+        # 1а. Шаблоны дел — оливково-льняная пастель (v3.8)
+        ctk.CTkButton(
+            buttons_box,
+            text="📑 Шаблоны",
+            width=96,
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#f1f5e5", "#23281a"),
+            hover_color=("#e2ebc8", "#2f3723"),
+            border_color=("#c2ce9b", "#454f33"),
+            text_color=("#3f6212", "#bef264"),
+            command=self._open_templates_dialog,
+        ).pack(side="left", padx=(0, 6))
 
         # 1б. Календарь дел — бирюзово-голубая пастель (v3.7)
         ctk.CTkButton(
@@ -7799,7 +8416,23 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#64748b", "#93a3ba"),
             anchor="e",
         )
-        self.lbl_detail_meta.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self.lbl_detail_meta.grid(row=0, column=2, sticky="e", padx=(8, 6))
+
+        self.btn_pin_detail = ctk.CTkButton(
+            detail_top,
+            text="📌",
+            width=30,
+            height=24,
+            corner_radius=6,
+            border_width=1,
+            font=ctk.CTkFont(size=12),
+            fg_color=("#ffffff", "#192436"),
+            hover_color=("#fef3c7", "#36260d"),
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            command=self._toggle_current_task_pin,
+        )
+        self.btn_pin_detail.grid(row=0, column=3, sticky="e")
 
         self.tabview = DistinctTabView(
             self.right_frame,
@@ -7970,6 +8603,7 @@ class LegalPlannerApp(ctk.CTk):
         tab.grid_rowconfigure(0, weight=0)
         tab.grid_rowconfigure(1, weight=1)
         tab.grid_rowconfigure(2, weight=0)
+        tab.grid_rowconfigure(3, weight=0)
 
         # -----------------------------------------------------------------
         # ROW 0A: Развернутый блок реквизитов (Zero-Scroll)
@@ -8409,13 +9043,52 @@ class LegalPlannerApp(ctk.CTk):
         self._detail_border_widgets.append(self.txt_description)
 
         # -----------------------------------------------------------------
-        # ROW 2: Нижние кнопки действий (гармонично вписаны в пастельный стиль карточки)
+        # ROW 2: Компактный блок «Связанные дела» (v3.8)
+        # -----------------------------------------------------------------
+        self.linked_tasks_bar = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.linked_tasks_bar.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 3))
+        self.linked_tasks_bar.grid_columnconfigure(1, weight=1)
+        self._card_row_frames.append(self.linked_tasks_bar)
+
+        lbl_lnk = ctk.CTkLabel(
+            self.linked_tasks_bar,
+            text="🔗 Связи:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=SCROLL_BG,
+            bg_color=SCROLL_BG,
+            text_color=("#475569", "#94a3b8"),
+        )
+        lbl_lnk.grid(row=0, column=0, sticky="w", padx=(0, 5))
+        self._card_labels.append(lbl_lnk)
+
+        self.linked_chips_frame = ctk.CTkFrame(self.linked_tasks_bar, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.linked_chips_frame.grid(row=0, column=1, sticky="ew")
+        self._card_row_frames.append(self.linked_chips_frame)
+
+        self.btn_add_link = ctk.CTkButton(
+            self.linked_tasks_bar,
+            text="+ Связать",
+            width=76,
+            height=22,
+            corner_radius=6,
+            border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            text_color=("#0e7490", "#67e8f9"),
+            bg_color=SCROLL_BG,
+            command=self._open_link_task_dialog,
+        )
+        self.btn_add_link.grid(row=0, column=2, sticky="e", padx=(6, 0))
+        self._card_bg_widgets.append(self.btn_add_link)
+
+        # -----------------------------------------------------------------
+        # ROW 3: Нижние кнопки действий (Сохранить, Дублировать, Печать, Удалить)
         # -----------------------------------------------------------------
         card_actions = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        card_actions.grid(row=2, column=0, sticky="ew", padx=4, pady=(2, 2))
+        card_actions.grid(row=3, column=0, sticky="ew", padx=4, pady=(2, 2))
         card_actions.grid_columnconfigure(0, weight=1)
-        card_actions.grid_columnconfigure(1, weight=0)
-        card_actions.grid_columnconfigure(2, weight=0)
         self._card_row_frames.append(card_actions)
 
         self.btn_save_task = ctk.CTkButton(
@@ -8435,10 +9108,28 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 5))
         self._card_bg_widgets.append(self.btn_save_task)
 
+        self.btn_duplicate_task = ctk.CTkButton(
+            card_actions,
+            text="⧉ Дубл.",
+            width=82,
+            height=34,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            bg_color=SCROLL_BG,
+            command=self._duplicate_current_task,
+        )
+        self.btn_duplicate_task.grid(row=0, column=1, padx=(0, 5))
+        self._card_bg_widgets.append(self.btn_duplicate_task)
+
         self.btn_print_card = ctk.CTkButton(
             card_actions,
             text="🖨 Печать",
-            width=108,
+            width=96,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -8450,13 +9141,13 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._print_task_card,
         )
-        self.btn_print_card.grid(row=0, column=1, padx=(0, 5))
+        self.btn_print_card.grid(row=0, column=2, padx=(0, 5))
         self._card_bg_widgets.append(self.btn_print_card)
 
         self.btn_delete_task = ctk.CTkButton(
             card_actions,
             text="Удалить",
-            width=92,
+            width=84,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -8468,7 +9159,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._delete_current_task,
         )
-        self.btn_delete_task.grid(row=0, column=2)
+        self.btn_delete_task.grid(row=0, column=3)
         self._card_bg_widgets.append(self.btn_delete_task)
 
         # Применяем начальное состояние свернутости реквизитов
@@ -8916,11 +9607,12 @@ class LegalPlannerApp(ctk.CTk):
         btn_row.grid(row=0, column=0, sticky="ew", padx=4, pady=(2, 4))
         btn_row.grid_columnconfigure(0, weight=1)
         btn_row.grid_columnconfigure(1, weight=1)
+        btn_row.grid_columnconfigure(2, weight=1)
         self._detail_bg_frames.append(btn_row)
 
         self.btn_attach_files = ctk.CTkButton(
             btn_row,
-            text="Прикрепить файлы",
+            text="+ Прикрепить",
             height=32,
             corner_radius=8,
             border_width=1,
@@ -8935,9 +9627,26 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_attach_files.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self._detail_bg_widgets.append(self.btn_attach_files)
 
+        self.btn_paste_clipboard = ctk.CTkButton(
+            btn_row,
+            text="📋 Скрин (Ctrl+V)",
+            height=32,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            bg_color=SCROLL_BG,
+            command=self._paste_attachment_from_clipboard,
+        )
+        self.btn_paste_clipboard.grid(row=0, column=1, sticky="ew", padx=(2, 2))
+        self._detail_bg_widgets.append(self.btn_paste_clipboard)
+
         self.btn_open_folder = ctk.CTkButton(
             btn_row,
-            text="Открыть папку задачи",
+            text="📂 Папка задачи",
             height=32,
             corner_radius=8,
             border_width=1,
@@ -8949,7 +9658,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._open_task_folder,
         )
-        self.btn_open_folder.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.btn_open_folder.grid(row=0, column=2, sticky="ew", padx=(4, 0))
         self._detail_bg_widgets.append(self.btn_open_folder)
 
         self.lbl_docs_hint = ctk.CTkLabel(
@@ -9802,7 +10511,11 @@ class LegalPlannerApp(ctk.CTk):
                 return (ratio, total)
             return str(item.get(col, "")).casefold()
 
-        tasks.sort(key=sort_key, reverse=rev)
+        pinned_list = [t for t in tasks if t.get("is_pinned")]
+        normal_list = [t for t in tasks if not t.get("is_pinned")]
+        pinned_list.sort(key=sort_key, reverse=rev)
+        normal_list.sort(key=sort_key, reverse=rev)
+        tasks[:] = pinned_list + normal_list
 
     def _update_column_headings(self) -> None:
         for col_id, col_label, _w, anchor in self.TREE_COLUMNS:
@@ -10293,6 +11006,26 @@ class LegalPlannerApp(ctk.CTk):
 
             pills_list: list[ctk.CTkLabel] = []
 
+            is_pinned = bool(task.get("is_pinned"))
+            pin_bg, pin_fg = (
+                (("#78350f", "#fde68a") if is_dark else ("#fef3c7", "#b45309"))
+                if is_pinned
+                else (bg, ("#64748b" if is_dark else "#94a3b8"))
+            )
+            lbl_pin = ctk.CTkLabel(
+                left_pills,
+                text=" 📌 " if is_pinned else " ○ ",
+                font=fonts["f11b"],
+                fg_color=pin_bg,
+                bg_color=bg,
+                text_color=pin_fg,
+                corner_radius=6,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_pin.pack(side="left", padx=(0, 4))
+            lbl_pin.bind("<Button-1>", lambda _e, t_id=tid: self._toggle_task_pin_from_card(t_id))
+
             lbl_id = ctk.CTkLabel(
                 left_pills,
                 text=f" #{tid} ",
@@ -10624,6 +11357,14 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task.configure(text="Создать задачу")
         self.btn_delete_task.configure(state="disabled")
         self.btn_print_card.configure(state="disabled")
+        if hasattr(self, "btn_duplicate_task"):
+            self.btn_duplicate_task.configure(state="disabled")
+        if hasattr(self, "btn_add_link"):
+            self.btn_add_link.configure(state="disabled")
+        if hasattr(self, "btn_pin_detail"):
+            self.btn_pin_detail.configure(state="disabled")
+            self._update_detail_pin_style(False)
+        self._render_linked_tasks_bar(None)
         self._sync_detail_panel_palette(task=None)
 
         self._dirty_tabs.clear()
@@ -10677,6 +11418,14 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task.configure(text="Сохранить изменения")
         self.btn_delete_task.configure(state="normal")
         self.btn_print_card.configure(state="normal")
+        if hasattr(self, "btn_duplicate_task"):
+            self.btn_duplicate_task.configure(state="normal")
+        if hasattr(self, "btn_add_link"):
+            self.btn_add_link.configure(state="normal")
+        if hasattr(self, "btn_pin_detail"):
+            self.btn_pin_detail.configure(state="normal")
+            self._update_detail_pin_style(bool(task.get("is_pinned")))
+        self._render_linked_tasks_bar(task_id)
         self._sync_detail_panel_palette(task=task)
 
         if self.card_meta_collapsed:
@@ -10727,6 +11476,8 @@ class LegalPlannerApp(ctk.CTk):
             self.lbl_subtask_hint.grid_remove()
 
         self.btn_attach_files.configure(state=state)
+        if hasattr(self, 'btn_paste_clipboard'):
+            self.btn_paste_clipboard.configure(state=state)
         self.btn_open_folder.configure(state=state)
         self.lbl_docs_hint.configure(text=hint)
         if hint:
@@ -12377,6 +13128,204 @@ class LegalPlannerApp(ctk.CTk):
                 "Ошибка открытия окна переноса",
                 f"Не удалось открыть окно «Перенос / Облако»:\n{exc}",
             )
+
+    # -------------------------------------------------------------------------
+    # v3.8: Шаблоны, Закрепление (📌), Дублирование, Связанные дела, Скриншоты & Drag&Drop
+    # -------------------------------------------------------------------------
+
+    def _init_win32_drag_drop(self) -> None:
+        if not self.winfo_exists():
+            return
+        self._win32_drop_cb = _install_win32_file_drop(self, self._on_win32_files_dropped)
+
+    def _on_win32_files_dropped(self, file_paths: list[str]) -> None:
+        if not file_paths:
+            return
+        if self.current_task_id is None:
+            messagebox.showinfo(
+                "Перетаскивание файлов",
+                "Сначала выберите или сохраните задачу, чтобы прикрепить перетащенные файлы.",
+            )
+            return
+        added = 0
+        errors: list[str] = []
+        for path in file_paths:
+            try:
+                self.db.add_attachment(self.current_task_id, path)
+                added += 1
+            except Exception as exc:
+                errors.append(f"{os.path.basename(path)}: {exc}")
+        if added > 0:
+            if self.tabview.get() != self.TAB_DOCS:
+                self.tabview.set(self.TAB_DOCS)
+            self._render_attachments(self.current_task_id)
+            self._dirty_tabs.add(self.TAB_LOGS)
+            l_cnt = self.db.get_logs_count(self.current_task_id)
+            self._update_tab_badge(self.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+            self._on_task_modified_in_place(self.current_task_id)
+            self._set_status(f"Перетаскиванием прикреплено файлов: {added} (задача #{self.current_task_id}).")
+        if errors:
+            messagebox.showerror("Ошибка прикрепления", "\n".join(errors))
+
+    def _paste_attachment_from_clipboard(self) -> None:
+        if self.current_task_id is None:
+            messagebox.showinfo("Вставка из буфера", "Сначала выберите или сохраните задачу.")
+            return
+        if _PILImageGrab is None:
+            messagebox.showwarning(
+                "Вставка скриншота",
+                "Для вставки изображений из буфера обмена требуется библиотека Pillow.",
+            )
+            return
+        try:
+            clip = _PILImageGrab.grabclipboard()
+        except Exception as exc:
+            messagebox.showerror("Буфер обмена", f"Не удалось прочитать буфер обмена:\n{exc}")
+            return
+
+        if clip is None:
+            messagebox.showinfo(
+                "Буфер обмена пуст",
+                "В буфере обмена Windows нет скриншота (PrintScreen / Win+Shift+S) или скопированных файлов.",
+            )
+            return
+
+        if isinstance(clip, list):
+            valid_files = [str(p) for p in clip if os.path.isfile(str(p))]
+            if not valid_files:
+                messagebox.showinfo("Буфер обмена", "В буфере обмена не найдено файлов для прикрепления.")
+                return
+            self._on_win32_files_dropped(valid_files)
+            return
+
+        if _PILImage is not None and isinstance(clip, _PILImage.Image):
+            buf = io.BytesIO()
+            clip.save(buf, format="PNG")
+            fname = f"screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            try:
+                att = self.db.add_attachment_bytes(self.current_task_id, fname, buf.getvalue())
+                self._render_attachments(self.current_task_id)
+                self._dirty_tabs.add(self.TAB_LOGS)
+                l_cnt = self.db.get_logs_count(self.current_task_id)
+                self._update_tab_badge(self.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+                self._on_task_modified_in_place(self.current_task_id)
+                self._set_status(f"Скриншот сохранён во вложения: {att['filename']} (задача #{self.current_task_id}).")
+            except Exception as exc:
+                messagebox.showerror("Ошибка сохранения скриншота", str(exc))
+            return
+
+        messagebox.showinfo("Буфер обмена", "Содержимое буфера обмена не является скриншотом или файлом.")
+
+    def _open_templates_dialog(self) -> None:
+        TemplatesDialog(self)
+
+    def _duplicate_current_task(self) -> None:
+        if self.current_task_id is None:
+            return
+        task = self.db.get_task_by_id(self.current_task_id)
+        if task is None:
+            return
+        DuplicateTaskDialog(self, task)
+
+    def _update_detail_pin_style(self, is_pinned: bool) -> None:
+        if not hasattr(self, "btn_pin_detail") or not self.btn_pin_detail.winfo_exists():
+            return
+        if is_pinned:
+            self.btn_pin_detail.configure(
+                text="📌",
+                fg_color=("#fef3c7", "#78350f"),
+                border_color=("#f59e0b", "#fbbf24"),
+                text_color=("#b45309", "#fde68a"),
+            )
+        else:
+            self.btn_pin_detail.configure(
+                text="📌",
+                fg_color=("#ffffff", "#192436"),
+                border_color=("#cbd5e1", "#334155"),
+                text_color=("#64748b", "#94a3b8"),
+            )
+
+    def _toggle_task_pin_from_card(self, task_id: int) -> str:
+        new_state = self.db.toggle_task_pin(task_id)
+        if new_state is None:
+            return "break"
+        if task_id == self.current_task_id:
+            self._update_detail_pin_style(new_state)
+        self._refresh_all(keep_selection_id=self.current_task_id, keep_scroll=True)
+        self._set_status(
+            f"Задача #{task_id} {'закреплена вверху реестра 📌' if new_state else 'откреплена'}."
+        )
+        return "break"
+
+    def _toggle_current_task_pin(self) -> None:
+        if self.current_task_id is None:
+            return
+        self._toggle_task_pin_from_card(self.current_task_id)
+
+    def _open_link_task_dialog(self) -> None:
+        if self.current_task_id is None:
+            return
+        LinkTaskDialog(self, self.current_task_id)
+
+    def _render_linked_tasks_bar(self, task_id: Optional[int]) -> None:
+        if not hasattr(self, "linked_chips_frame") or not self.linked_chips_frame.winfo_exists():
+            return
+        for ch in self.linked_chips_frame.winfo_children():
+            ch.destroy()
+        bg = self._active_detail_bg or THEME_PALETTES[self.appearance_mode]["scroll_bg"]
+        is_dark = self.appearance_mode == "Dark"
+        if task_id is None:
+            ctk.CTkLabel(
+                self.linked_chips_frame, text="Сохраните задачу для добавления связей",
+                font=ctk.CTkFont(size=10), fg_color=bg, bg_color=bg, text_color=("#64748b", "#8b98ae")
+            ).pack(side="left")
+            return
+
+        links = self.db.get_linked_tasks(task_id)
+        if not links:
+            ctk.CTkLabel(
+                self.linked_chips_frame, text="Нет связанных дел",
+                font=ctk.CTkFont(size=10), fg_color=bg, bg_color=bg, text_color=("#64748b", "#8b98ae")
+            ).pack(side="left")
+            return
+
+        chip_bg = "#15282f" if is_dark else "#e5f4f6"
+        chip_bd = "#2b505d" if is_dark else "#9acbd2"
+        chip_fg = "#67e8f9" if is_dark else "#0e7490"
+
+        for lt in links[:5]:
+            lt_id = int(lt["id"])
+            short_t = lt["title"] if len(lt["title"]) <= 22 else (lt["title"][:20].rstrip() + "…")
+            chip = ctk.CTkFrame(
+                self.linked_chips_frame, corner_radius=6, border_width=1,
+                fg_color=chip_bg, bg_color=bg, border_color=chip_bd
+            )
+            chip.pack(side="left", padx=(0, 4))
+
+            lbl = ctk.CTkLabel(
+                chip, text=f"#{lt_id} {short_t}", font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=chip_bg, text_color=chip_fg, cursor="hand2"
+            )
+            lbl.pack(side="left", padx=(6, 2), pady=1)
+            lbl.bind("<Button-1>", lambda _e, target=lt_id: self._navigate_to_task(target, target_tab=self.TAB_CARD))
+
+            btn_x = ctk.CTkLabel(
+                chip, text="×", font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=chip_bg, text_color=("#dc2626" if not is_dark else "#fda4af"), cursor="hand2"
+            )
+            btn_x.pack(side="left", padx=(2, 5), pady=1)
+            btn_x.bind("<Button-1>", lambda _e, a=task_id, b=lt_id: self._unlink_tasks(a, b))
+
+        if len(links) > 5:
+            ctk.CTkLabel(
+                self.linked_chips_frame, text=f"+{len(links) - 5}", font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=bg, bg_color=bg, text_color=chip_fg
+            ).pack(side="left", padx=(2, 0))
+
+    def _unlink_tasks(self, task_id_a: int, task_id_b: int) -> None:
+        self.db.remove_task_link(task_id_a, task_id_b)
+        self._render_linked_tasks_bar(task_id_a)
+        self._set_status(f"Связь между задачами #{task_id_a} и #{task_id_b} удалена.")
 
     def _refresh_briefing_badge(self) -> None:
         if not hasattr(self, "btn_briefing") or not self.btn_briefing.winfo_exists():

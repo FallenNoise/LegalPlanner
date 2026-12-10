@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.7"
+if not defined APP_VERSION set "APP_VERSION=3.8"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.8" goto :write_v38_msg
 if "%APP_VERSION%"=="3.7" goto :write_v37_msg
 if "%APP_VERSION%"=="3.6" goto :write_v36_msg
 if "%APP_VERSION%"=="3.5" goto :write_v35_msg
@@ -96,6 +97,18 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v38_msg
+echo Release v3.8: Task templates, pinned priority tasks, clipboard screenshots and Drag-and-Drop attachments, task cloning and Linked Affairs> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.8:>> "%COMMIT_MSG_FILE%"
+echo - feat(templates): add task_templates table with 4 built-in legal templates (lease approval, litigation, audit remediation, procurement 44-FZ/223-FZ), TemplatesDialog for 1-click task creation and saving any task as a template>> "%COMMIT_MSG_FILE%"
+echo - feat(pin): add tasks.is_pinned migration and clickable pin button on cards and detail header keeping key cases permanently at the top of the registry>> "%COMMIT_MSG_FILE%"
+echo - feat(docs): add Ctrl+V clipboard screenshot/file pasting (PIL.ImageGrab) and native Win32 Drag-and-Drop file attachment directly onto the application window>> "%COMMIT_MSG_FILE%"
+echo - feat(tasks): add task cloning dialog (DuplicateTaskDialog) with options to copy stages, reset completion flags and clear deadline>> "%COMMIT_MSG_FILE%"
+echo - feat(links): add bidirectional Linked Affairs (task_links table, clickable chips in card, LinkTaskDialog search, ID-change preservation and HTML card export)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.8, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v37_msg

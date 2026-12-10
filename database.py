@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.7"
+APP_VERSION: str = "3.8"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -81,6 +81,81 @@ DATE_FORMAT_RU = "%d.%m.%Y"
 DATE_FORMAT_ISO = "%Y-%m-%d"
 DATETIME_FORMAT_RU = "%d.%m.%Y %H:%M"
 DATETIME_FORMAT_RU_SEC = "%d.%m.%Y %H:%M:%S"
+
+DEFAULT_LEGAL_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "Согласование аренды / сделки",
+        "category": "Аренда и контроль оплат",
+        "priority": "Высокий",
+        "description": (
+            "1. Объект / кадастровый номер / площадь:\n"
+            "2. Арендатор / контрагент и срок договора:\n"
+            "3. Правовое основание и согласование собственника (ведомство / Росимущество):\n"
+            "4. Ключевые условия и риски:"
+        ),
+        "subtasks": [
+            "Проверить выписку ЕГРН, техпаспорт БТИ и отсутствие обременений",
+            "Получить отчёт об оценке рыночной величины арендной платы",
+            "Подготовить и направить пакет документов на согласование в ведомство / МТУ Росимущества",
+            "Провести торги / подготовить проект договора аренды и акт приёма-передачи",
+            "Направить договор на государственную регистрацию в Росреестр (при сроке от 1 года)",
+        ],
+    },
+    {
+        "name": "Претензионно-исковая работа",
+        "category": "Суды и претензии",
+        "priority": "Критический (Процессуальный срок)",
+        "description": (
+            "1. Суд / номер дела / контрагент:\n"
+            "2. Суть требований и расчёт задолженности / неустойки:\n"
+            "3. Процессуальные сроки и доказательственная база:\n"
+            "4. Правовая позиция:"
+        ),
+        "subtasks": [
+            "Собрать первичные документы и сверить расчёт задолженности / неустойки",
+            "Подготовить и направить досудебную претензию (контроль 30-дневного срока)",
+            "Подготовить исковое заявление (отзыв), оплатить госпошлину и направить копии сторонам",
+            "Подать документы в суд («Мой Арбитр» / ГАС «Правосудие») и отследить принятие к производству",
+            "Подготовить позицию к судебному заседанию и получить судебный акт / исполнительный лист",
+        ],
+    },
+    {
+        "name": "Отработка пункта акта проверки",
+        "category": "Недвижимость и реестры",
+        "priority": "Высокий",
+        "description": (
+            "1. Номер пункта акта проверки / предписания и контрольный срок:\n"
+            "2. Суть выявленного нарушения:\n"
+            "3. План устранения и ответственные подразделения:\n"
+            "4. Подтверждающие документы для отчёта:"
+        ),
+        "subtasks": [
+            "Провести правовой анализ замечания и запросить исходные документы у подразделений",
+            "Подготовить план-график и проекты распорядительных документов / уведомлений",
+            "Направить официальные письма контрагентам / в надзорные или регистрирующие органы",
+            "Собрать подтверждающие документы об устранении нарушения",
+            "Сформировать и направить итоговый отчёт об исполнении пункта акта проверки",
+        ],
+    },
+    {
+        "name": "Закупка (44-ФЗ / 223-ФЗ)",
+        "category": "Закупки (44-ФЗ / 223-ФЗ)",
+        "priority": "Средний",
+        "description": (
+            "1. Предмет закупки и НМЦК:\n"
+            "2. Способ закупки и обоснование (44-ФЗ / 223-ФЗ):\n"
+            "3. Требования к участникам и проекту контракта:\n"
+            "4. Особые условия приёмки и обеспечения:"
+        ),
+        "subtasks": [
+            "Проверить техническое задание и обоснование НМЦК",
+            "Согласовать проект контракта (договора) и штрафы/пени",
+            "Проверить извещение и закупочную документацию перед публикацией в ЕИС",
+            "Проверить обеспечение исполнения контракта и подписать контракт с победителем",
+        ],
+    },
+)
+
 
 DEFAULT_BACKUP_KEEP_COUNT: int = 10
 DEFAULT_BACKUP_MAX_AGE_DAYS: int = 30
@@ -2070,6 +2145,69 @@ class DatabaseManager:
                 conn.execute(
                     "ALTER TABLE subtasks ADD COLUMN deadline TEXT NOT NULL DEFAULT ''"
                 )
+            # v3.8: закрепление задач (tasks.is_pinned), библиотека шаблонов и связанные дела
+            task_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "is_pinned" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS task_templates (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name          TEXT NOT NULL,
+                    category      TEXT NOT NULL DEFAULT 'Договорная работа',
+                    priority      TEXT NOT NULL DEFAULT 'Средний',
+                    description   TEXT NOT NULL DEFAULT '',
+                    subtasks_json TEXT NOT NULL DEFAULT '[]',
+                    created_at    TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS task_links (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id_1     INTEGER NOT NULL,
+                    task_id_2     INTEGER NOT NULL,
+                    relation_note TEXT NOT NULL DEFAULT '',
+                    created_at    TEXT NOT NULL,
+                    UNIQUE (task_id_1, task_id_2),
+                    FOREIGN KEY (task_id_1) REFERENCES tasks(id) ON DELETE CASCADE,
+                    FOREIGN KEY (task_id_2) REFERENCES tasks(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_task_links_1 ON task_links(task_id_1);
+                CREATE INDEX IF NOT EXISTS idx_task_links_2 ON task_links(task_id_2);
+                """
+            )
+            seeded = conn.execute(
+                "SELECT value FROM settings WHERE key = 'default_templates_seeded'"
+            ).fetchone()
+            if seeded is None:
+                tpl_cnt = int(
+                    conn.execute("SELECT COUNT(*) FROM task_templates").fetchone()[0]
+                )
+                if tpl_cnt == 0:
+                    ts_now = now_ru_str()
+                    for tpl in DEFAULT_LEGAL_TEMPLATES:
+                        conn.execute(
+                            """
+                            INSERT INTO task_templates (name, category, priority, description, subtasks_json, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                tpl["name"],
+                                tpl["category"],
+                                tpl["priority"],
+                                tpl["description"],
+                                json.dumps(tpl["subtasks"], ensure_ascii=False),
+                                ts_now,
+                            ),
+                        )
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_templates_seeded', '1')"
+                )
 
     # -------------------------------------------------------------------------
     # Настройки приложения (settings)
@@ -2145,6 +2283,7 @@ class DatabaseManager:
         data["subtasks_label"] = f"{subtasks_done}/{subtasks_total}" if subtasks_total > 0 else "—"
         data["attachments_count"] = attachments_count
         data["logs_count"] = logs_count
+        data["is_pinned"] = bool(data.get("is_pinned") or 0)
 
         next_sub_iso = str(data.get("next_subtask_deadline") or "").strip()
         next_sub_days = calculate_days_left(next_sub_iso) if next_sub_iso else None
@@ -2450,6 +2589,9 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_1 = task_id_2, task_id_2 = task_id_1 WHERE task_id_1 > task_id_2")
 
                 att_rows = conn.execute(
                     "SELECT id, rel_path FROM attachments WHERE task_id = ?",
@@ -2485,6 +2627,8 @@ class DatabaseManager:
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (tmp_id, old_id))
 
                 # Шаг 2: new_id -> old_id
                 conn.execute(
@@ -2493,6 +2637,8 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (old_id, new_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (old_id, new_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (old_id, new_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (old_id, new_id))
                 for arow in att_new:
                     rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], new_id, old_id)
                     conn.execute(
@@ -2507,6 +2653,9 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_links SET task_id_1 = task_id_2, task_id_2 = task_id_1 WHERE task_id_1 > task_id_2")
                 for arow in att_old:
                     rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], old_id, new_id)
                     conn.execute(
@@ -2583,6 +2732,8 @@ class DatabaseManager:
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (tmp_id, old_id))
 
             # Фаза 2: назначаем итоговые номера 1..N без пробелов (сохраняя реальные даты изменения задач)
             for old_id, new_id in changed_pairs:
@@ -2593,6 +2744,8 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, tmp_id))
                 for arow in att_by_old[old_id]:
                     rewritten = self._rewrite_attachment_rel_path(arow["rel_path"], old_id, new_id)
                     conn.execute(
@@ -2604,6 +2757,7 @@ class DatabaseManager:
                     (new_id, f"Автонумерация без пробелов: ID #{old_id} -> #{new_id}.", timestamp),
                 )
 
+            conn.execute("UPDATE task_links SET task_id_1 = task_id_2, task_id_2 = task_id_1 WHERE task_id_1 > task_id_2")
             self._sync_tasks_sequence(conn)
             conn.execute("COMMIT;")
             conn.execute("PRAGMA foreign_keys = ON;")
@@ -2783,6 +2937,7 @@ class DatabaseManager:
             ) a ON a.task_id = t.id
             {where_sql}
             ORDER BY
+                COALESCE(t.is_pinned, 0) DESC,
                 PY_DATETIME_SORT(COALESCE(NULLIF(t.updated_at, ''), t.created_at)) DESC,
                 t.id DESC
         """
@@ -3317,6 +3472,339 @@ class DatabaseManager:
                 (task_id,),
             ).fetchone()
             return int(row["done_cnt"]), int(row["total_cnt"])
+
+    # -------------------------------------------------------------------------
+    # Закрепление дел (📌), клонирование, библиотека шаблонов и связанные дела (v3.8)
+    # -------------------------------------------------------------------------
+
+    def toggle_task_pin(self, task_id: int) -> Optional[bool]:
+        """Переключает флаг закрепления задачи наверху реестра (is_pinned). Возвращает новое состояние."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(is_pinned, 0) AS is_pinned FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            new_val = 0 if int(row["is_pinned"]) else 1
+            conn.execute(
+                "UPDATE tasks SET is_pinned = ? WHERE id = ?",
+                (new_val, task_id),
+            )
+            return bool(new_val)
+
+    def duplicate_task(
+        self,
+        source_task_id: int,
+        copy_subtasks: bool = True,
+        reset_subtasks_done: bool = True,
+        clear_deadline: bool = False,
+        new_title: Optional[str] = None,
+    ) -> int:
+        """
+        Создаёт копию существующей задачи (с опциональным переносом этапов и сбросом статусов).
+        Возвращает ID созданной копии.
+        """
+        src = self.get_task_by_id(source_task_id)
+        if src is None:
+            raise ValueError(f"Задача #{source_task_id} не найдена.")
+
+        title_val = (new_title or "").strip() or f"{src['title']} (копия)"
+        deadline_val = "" if clear_deadline else (src.get("deadline_ru") or "")
+        new_id = self.create_task(
+            title=title_val,
+            description=src.get("description") or "",
+            category=src.get("category") or CATEGORIES[0],
+            priority=src.get("priority") or PRIORITIES[1],
+            status=STATUSES[0],
+            entity_ref=src.get("entity_ref") or "",
+            deadline=deadline_val,
+            add_initial_log=False,
+        )
+
+        timestamp = now_ru_str()
+        copied_subs = 0
+        if copy_subtasks:
+            src_subs = self.get_subtasks(source_task_id)
+            with self._connect() as conn:
+                for idx, sub in enumerate(src_subs):
+                    done_flag = 0 if reset_subtasks_done else (1 if sub.get("is_done") else 0)
+                    sub_dl = "" if clear_deadline else (sub.get("deadline") or "")
+                    conn.execute(
+                        """
+                        INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (new_id, sub["title"], done_flag, idx, sub.get("comment") or "", sub_dl),
+                    )
+                    copied_subs += 1
+
+        with self._connect() as conn:
+            note = f"Задача создана дублированием из #{source_task_id}"
+            if copy_subtasks and copied_subs > 0:
+                note += f" (перенесено этапов: {copied_subs})"
+            note += "."
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (new_id, note, timestamp),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_sec_str(), new_id),
+            )
+        return new_id
+
+    def get_templates(self) -> list[dict[str, Any]]:
+        """Возвращает список шаблонов задач с распарсенным перечнем этапов."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, category, priority, description, subtasks_json, created_at
+                FROM task_templates
+                ORDER BY id ASC
+                """
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            try:
+                parsed = json.loads(d.get("subtasks_json") or "[]")
+                d["subtasks"] = [str(x).strip() for x in parsed if str(x).strip()] if isinstance(parsed, list) else []
+            except (ValueError, TypeError):
+                d["subtasks"] = []
+            out.append(d)
+        return out
+
+    def create_template(
+        self,
+        name: str,
+        category: str = CATEGORIES[0],
+        priority: str = PRIORITIES[1],
+        description: str = "",
+        subtasks: Optional[list[str]] = None,
+    ) -> int:
+        """Создаёт новый шаблон задачи в библиотеке и возвращает его ID."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Название шаблона не может быть пустым.")
+        clean_subs = [str(s).strip() for s in (subtasks or []) if str(s).strip()]
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO task_templates (name, category, priority, description, subtasks_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    category or CATEGORIES[0],
+                    priority or PRIORITIES[1],
+                    (description or "").strip(),
+                    json.dumps(clean_subs, ensure_ascii=False),
+                    now_ru_str(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def delete_template(self, template_id: int) -> bool:
+        """Удаляет шаблон задачи из библиотеки."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM task_templates WHERE id = ?", (template_id,))
+            return cur.rowcount > 0
+
+    def save_task_as_template(self, task_id: int, template_name: str) -> int:
+        """Сохраняет существующую задачу вместе со всеми её этапами как новый шаблон."""
+        task = self.get_task_by_id(task_id)
+        if task is None:
+            raise ValueError(f"Задача #{task_id} не найдена.")
+        subs = self.get_subtasks(task_id)
+        sub_titles = [s["title"] for s in subs if strip_rich_markup(s["title"]).strip()]
+        return self.create_template(
+            name=template_name,
+            category=task["category"],
+            priority=task["priority"],
+            description=task.get("description") or "",
+            subtasks=sub_titles,
+        )
+
+    def create_task_from_template(
+        self,
+        template_id: int,
+        custom_title: str = "",
+        entity_ref: str = "",
+        deadline: str = "",
+    ) -> int:
+        """Создаёт новую задачу и её готовый чек-лист этапов по выбранному шаблону."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM task_templates WHERE id = ?",
+                (template_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Выбранный шаблон не найден.")
+
+        tpl = dict(row)
+        try:
+            subs = json.loads(tpl.get("subtasks_json") or "[]")
+            if not isinstance(subs, list):
+                subs = []
+        except (ValueError, TypeError):
+            subs = []
+
+        title_final = (custom_title or "").strip() or str(tpl["name"])
+        new_id = self.create_task(
+            title=title_final,
+            description=tpl.get("description") or "",
+            category=tpl.get("category") or CATEGORIES[0],
+            priority=tpl.get("priority") or PRIORITIES[1],
+            status=STATUSES[0],
+            entity_ref=entity_ref.strip(),
+            deadline=deadline.strip(),
+            add_initial_log=False,
+        )
+        ts = now_ru_str()
+        with self._connect() as conn:
+            for pos, st_text in enumerate(subs):
+                clean_st = str(st_text).strip()
+                if clean_st:
+                    conn.execute(
+                        "INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline) VALUES (?, ?, 0, ?, '', '')",
+                        (new_id, clean_st, pos),
+                    )
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (new_id, f"Задача создана по шаблону «{tpl['name']}» (этапов: {len(subs)}).", ts),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_sec_str(), new_id),
+            )
+        return new_id
+
+    def get_linked_tasks(self, task_id: int) -> list[dict[str, Any]]:
+        """Возвращает список связанных дел (двунаправленные связи task_links)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    l.id AS link_id,
+                    l.relation_note,
+                    l.created_at AS linked_at,
+                    t.id, t.title, t.status, t.priority, t.category, t.deadline
+                FROM task_links l
+                INNER JOIN tasks t
+                    ON t.id = CASE WHEN l.task_id_1 = ? THEN l.task_id_2 ELSE l.task_id_1 END
+                WHERE l.task_id_1 = ? OR l.task_id_2 = ?
+                ORDER BY t.id ASC
+                """,
+                (task_id, task_id, task_id),
+            ).fetchall()
+        res: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["deadline_ru"] = format_iso_to_ru(d.get("deadline") or "")
+            d["is_completed"] = d.get("status") == STATUS_COMPLETED
+            res.append(d)
+        return res
+
+    def add_task_link(
+        self,
+        task_id_a: int,
+        task_id_b: int,
+        relation_note: str = "",
+    ) -> bool:
+        """Создаёт двунаправленную связь между двумя задачами."""
+        a, b = int(task_id_a), int(task_id_b)
+        if a == b:
+            raise ValueError("Нельзя связать задачу саму с собой.")
+        lo, hi = (a, b) if a < b else (b, a)
+        ts = now_ru_str()
+        with self._connect() as conn:
+            t_lo = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (lo,)).fetchone()
+            t_hi = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (hi,)).fetchone()
+            if t_lo is None or t_hi is None:
+                raise ValueError("Одна из связываемых задач не найдена.")
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO task_links (task_id_1, task_id_2, relation_note, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (lo, hi, (relation_note or "").strip(), ts),
+            )
+            if cur.rowcount == 0:
+                return False
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (a, f"Добавлена связь с делом #{b} «{t_hi['title'] if b == hi else t_lo['title']}».", ts),
+            )
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (b, f"Добавлена связь с делом #{a} «{t_lo['title'] if a == lo else t_hi['title']}».", ts),
+            )
+            return True
+
+    def remove_task_link(self, task_id_a: int, task_id_b: int) -> bool:
+        """Удаляет связь между двумя задачами."""
+        a, b = int(task_id_a), int(task_id_b)
+        lo, hi = (a, b) if a < b else (b, a)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM task_links WHERE task_id_1 = ? AND task_id_2 = ?",
+                (lo, hi),
+            )
+            return cur.rowcount > 0
+
+    def add_attachment_bytes(
+        self,
+        task_id: int,
+        filename: str,
+        raw_bytes: bytes,
+    ) -> dict[str, Any]:
+        """Сохраняет переданные байты (например, скриншот из буфера обмена) как вложение задачи."""
+        if not raw_bytes:
+            raise ValueError("Нет данных для сохранения вложения.")
+        dest_dir = self.get_task_attachments_dir(task_id, ensure_exists=True)
+        safe_name = os.path.basename((filename or "screenshot.png").strip()) or "screenshot.png"
+        stem, ext = os.path.splitext(safe_name)
+        candidate_name = safe_name
+        dest_path = os.path.join(dest_dir, candidate_name)
+        if os.path.exists(dest_path):
+            ts_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+            candidate_name = f"{stem}_{ts_suffix}{ext}"
+            dest_path = os.path.join(dest_dir, candidate_name)
+            counter = 1
+            while os.path.exists(dest_path):
+                candidate_name = f"{stem}_{ts_suffix}_{counter}{ext}"
+                dest_path = os.path.join(dest_dir, candidate_name)
+                counter += 1
+
+        with open(dest_path, "wb") as out_f:
+            out_f.write(raw_bytes)
+
+        rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
+        added_at = now_ru_str()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO attachments (task_id, filename, rel_path, added_at) VALUES (?, ?, ?, ?)",
+                (task_id, candidate_name, rel_path, added_at),
+            )
+            att_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (task_id, f"Прикреплен документ из буфера: «{candidate_name}».", added_at),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_sec_str(), task_id),
+            )
+        return {
+            "id": att_id,
+            "task_id": task_id,
+            "filename": candidate_name,
+            "rel_path": rel_path,
+            "abs_path": dest_path,
+            "added_at": added_at,
+            "exists": True,
+        }
 
     # -------------------------------------------------------------------------
     # Документы и вложения (attachments)
@@ -5160,6 +5648,22 @@ class DatabaseManager:
             else ""
         )
 
+        # --- Связанные дела ---
+        linked_tasks = self.get_linked_tasks(task_id)
+        linked_parts: list[str] = [
+            f'<li><strong>#{lt["id"]}</strong> {html.escape(lt["title"])}'
+            f' <span class="tag tag-neutral">{html.escape(lt["status"])}</span>'
+            + (f' <span class="muted">({html.escape(lt["relation_note"])})</span>' if lt.get("relation_note") else "")
+            + "</li>"
+            for lt in linked_tasks
+        ]
+        linked_block = (
+            f'<div class="section"><h2>Связанные дела ({len(linked_tasks)})</h2>'
+            f'<ul class="file-list">{"".join(linked_parts)}</ul></div>'
+            if linked_tasks
+            else ""
+        )
+
         # --- Вложения ---
         att_parts: list[str] = [
             f'<li>{html.escape(a["filename"])}'
@@ -5436,6 +5940,7 @@ class DatabaseManager:
 
         {description_block}
         {subtasks_block}
+        {linked_block}
         {attachments_block}
         {logs_block}
 
