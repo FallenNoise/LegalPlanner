@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterator, Optional
 
 
@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "3.6"
+APP_VERSION: str = "3.7"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -405,6 +405,58 @@ def calculate_days_left(iso_deadline: Optional[str]) -> Optional[int]:
         return (target - date.today()).days
     except ValueError:
         return None
+
+
+# Нерабочие праздничные дни Российской Федерации (ст. 112 ТК РФ)
+RU_FIXED_HOLIDAYS: frozenset[tuple[int, int]] = frozenset(
+    {
+        (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8),
+        (2, 23),
+        (3, 8),
+        (5, 1),
+        (5, 9),
+        (6, 12),
+        (11, 4),
+    }
+)
+
+
+def is_ru_non_working_day(day: date) -> bool:
+    """Возвращает True, если дата является выходным (Сб/Вс) или официальным праздником РФ (ст. 112 ТК РФ)."""
+    return day.weekday() >= 5 or (day.month, day.day) in RU_FIXED_HOLIDAYS
+
+
+def add_business_days_ru(start_date: date, business_days: int) -> date:
+    """
+    Прибавляет (или вычитает) указанное число рабочих дней по календарю РФ
+    с пропуском суббот, воскресений и федеральных праздников РФ (ст. 112 ТК РФ).
+    Применяется для расчёта процессуальных сроков (АПК/ГПК/КАС) и сроков ответов.
+    """
+    n = int(business_days)
+    if n == 0:
+        return start_date
+    step = 1 if n > 0 else -1
+    remaining = abs(n)
+    cur = start_date
+    while remaining > 0:
+        cur = cur + timedelta(days=step)
+        if not is_ru_non_working_day(cur):
+            remaining -= 1
+    return cur
+
+
+def count_business_days_ru(start_date: date, end_date: date) -> int:
+    """Подсчитывает количество рабочих дней РФ между start_date (искл.) и end_date (вкл.)."""
+    if end_date == start_date:
+        return 0
+    step = 1 if end_date > start_date else -1
+    cur = start_date
+    count = 0
+    while cur != end_date:
+        cur = cur + timedelta(days=step)
+        if not is_ru_non_working_day(cur):
+            count += step
+    return count
 
 
 def extract_date_iso(value: Optional[str]) -> str:
@@ -2014,6 +2066,10 @@ class DatabaseManager:
                 conn.execute(
                     "ALTER TABLE subtasks ADD COLUMN comment TEXT NOT NULL DEFAULT ''"
                 )
+            if "deadline" not in sub_cols:
+                conn.execute(
+                    "ALTER TABLE subtasks ADD COLUMN deadline TEXT NOT NULL DEFAULT ''"
+                )
 
     # -------------------------------------------------------------------------
     # Настройки приложения (settings)
@@ -2089,6 +2145,18 @@ class DatabaseManager:
         data["subtasks_label"] = f"{subtasks_done}/{subtasks_total}" if subtasks_total > 0 else "—"
         data["attachments_count"] = attachments_count
         data["logs_count"] = logs_count
+
+        next_sub_iso = str(data.get("next_subtask_deadline") or "").strip()
+        next_sub_days = calculate_days_left(next_sub_iso) if next_sub_iso else None
+        data["next_subtask_deadline"] = next_sub_iso
+        data["next_subtask_deadline_ru"] = format_iso_to_ru(next_sub_iso)
+        data["next_subtask_days_left"] = next_sub_days
+        data["has_overdue_subtask"] = (
+            (not is_completed) and (next_sub_days is not None) and (next_sub_days < 0)
+        )
+        data["has_burning_subtask"] = (
+            (not is_completed) and (next_sub_days is not None) and (0 <= next_sub_days <= 3)
+        )
         return data
 
     # -------------------------------------------------------------------------
@@ -2581,6 +2649,7 @@ class DatabaseManager:
                 (SELECT COALESCE(SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END), 0)
                    FROM subtasks WHERE task_id = t.id) AS subtasks_done,
                 (SELECT COUNT(*) FROM subtasks WHERE task_id = t.id) AS subtasks_total,
+                (SELECT MIN(deadline) FROM subtasks WHERE task_id = t.id AND is_done = 0 AND COALESCE(deadline, '') != '') AS next_subtask_deadline,
                 (SELECT COUNT(*) FROM attachments WHERE task_id = t.id) AS attachments_count,
                 (SELECT COUNT(*) FROM logs WHERE task_id = t.id) AS logs_count
             FROM tasks t
@@ -2696,12 +2765,14 @@ class DatabaseManager:
                 t.*,
                 COALESCE(s.done_cnt, 0)  AS subtasks_done,
                 COALESCE(s.total_cnt, 0) AS subtasks_total,
+                COALESCE(s.next_sub_dl, '') AS next_subtask_deadline,
                 COALESCE(a.att_cnt, 0)   AS attachments_count
             FROM tasks t
             LEFT JOIN (
                 SELECT task_id,
                        SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) AS done_cnt,
-                       COUNT(*) AS total_cnt
+                       COUNT(*) AS total_cnt,
+                       MIN(CASE WHEN is_done = 0 AND COALESCE(deadline, '') != '' THEN deadline END) AS next_sub_dl
                 FROM subtasks
                 GROUP BY task_id
             ) s ON s.task_id = t.id
@@ -2773,23 +2844,219 @@ class DatabaseManager:
                 "approval": int(row["approval"] or 0),
             }
 
+    def get_calendar_events(
+        self,
+        year: int,
+        month: int,
+        include_completed: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """
+        Возвращает события календаря за указанный месяц (дедлайны задач и промежуточных этапов),
+        сгруппированные по ISO-дате ГГГГ-ММ-ДД.
+        """
+        month_prefix = f"{int(year):04d}-{int(month):02d}-"
+        events: dict[str, list[dict[str, Any]]] = {}
+
+        with self._connect() as conn:
+            task_where = "t.deadline LIKE ?"
+            task_params: list[Any] = [month_prefix + "%"]
+            if not include_completed:
+                task_where += " AND t.status != ?"
+                task_params.append(STATUS_COMPLETED)
+
+            t_rows = conn.execute(
+                f"""
+                SELECT t.id, t.title, t.category, t.priority, t.status, t.entity_ref, t.deadline
+                FROM tasks t
+                WHERE {task_where}
+                ORDER BY t.deadline ASC, t.id ASC
+                """,
+                task_params,
+            ).fetchall()
+
+            for row in t_rows:
+                iso_d = str(row["deadline"] or "").strip()
+                if not iso_d:
+                    continue
+                is_comp = row["status"] == STATUS_COMPLETED
+                d_left = calculate_days_left(iso_d)
+                events.setdefault(iso_d, []).append(
+                    {
+                        "kind": "task",
+                        "task_id": int(row["id"]),
+                        "title": row["title"],
+                        "task_title": row["title"],
+                        "category": row["category"],
+                        "priority": row["priority"],
+                        "status": row["status"],
+                        "entity_ref": row["entity_ref"] or "",
+                        "deadline": iso_d,
+                        "deadline_ru": format_iso_to_ru(iso_d),
+                        "days_left": d_left,
+                        "is_completed": is_comp,
+                        "is_overdue": (not is_comp) and (d_left is not None) and (d_left < 0),
+                        "is_burning": (not is_comp) and (d_left is not None) and (0 <= d_left <= 3),
+                    }
+                )
+
+            sub_where = "COALESCE(s.deadline, '') LIKE ?"
+            sub_params: list[Any] = [month_prefix + "%"]
+            if not include_completed:
+                sub_where += " AND s.is_done = 0 AND t.status != ?"
+                sub_params.append(STATUS_COMPLETED)
+
+            s_rows = conn.execute(
+                f"""
+                SELECT s.id AS subtask_id, s.task_id, s.title AS subtask_title,
+                       s.is_done, s.deadline, t.title AS task_title, t.status AS task_status,
+                       t.priority, t.category
+                FROM subtasks s
+                INNER JOIN tasks t ON t.id = s.task_id
+                WHERE {sub_where}
+                ORDER BY s.deadline ASC, s.task_id ASC, s.position ASC
+                """,
+                sub_params,
+            ).fetchall()
+
+            for row in s_rows:
+                iso_d = str(row["deadline"] or "").strip()
+                if not iso_d:
+                    continue
+                is_comp = bool(row["is_done"]) or (row["task_status"] == STATUS_COMPLETED)
+                d_left = calculate_days_left(iso_d)
+                events.setdefault(iso_d, []).append(
+                    {
+                        "kind": "subtask",
+                        "subtask_id": int(row["subtask_id"]),
+                        "task_id": int(row["task_id"]),
+                        "title": strip_rich_markup(row["subtask_title"]).replace("\n", " ").strip(),
+                        "task_title": row["task_title"],
+                        "category": row["category"],
+                        "priority": row["priority"],
+                        "status": "Выполнен" if row["is_done"] else "Этап в работе",
+                        "entity_ref": "",
+                        "deadline": iso_d,
+                        "deadline_ru": format_iso_to_ru(iso_d),
+                        "days_left": d_left,
+                        "is_completed": is_comp,
+                        "is_overdue": (not is_comp) and (d_left is not None) and (d_left < 0),
+                        "is_burning": (not is_comp) and (d_left is not None) and (0 <= d_left <= 3),
+                    }
+                )
+
+        return events
+
+    def get_morning_briefing_data(self) -> dict[str, Any]:
+        """
+        Собирает данные для «Утреннего брифинга» юрисконсульта:
+          - overdue_tasks: просроченные активные задачи;
+          - burning_tasks: активные задачи со сроком <= 3 дней;
+          - urgent_subtasks: просроченные и горящие (<= 3 дн.) промежуточные этапы;
+          - waiting_tasks: задачи в статусе «Ожидание ответа» с подсчетом дней ожидания.
+        """
+        active_tasks = self.get_tasks(hide_completed=True)
+        overdue_tasks = sorted(
+            [t for t in active_tasks if t.get("is_overdue")],
+            key=lambda x: (x.get("days_left") or 0, x["id"]),
+        )
+        burning_tasks = sorted(
+            [t for t in active_tasks if t.get("is_burning")],
+            key=lambda x: (x.get("days_left") or 0, x["id"]),
+        )
+
+        today_d = date.today()
+        waiting_tasks: list[dict[str, Any]] = []
+        for t in active_tasks:
+            if t.get("status") == "Ожидание ответа":
+                upd_iso = extract_date_iso(t.get("updated_at") or t.get("created_at") or "")
+                wait_days = 0
+                if upd_iso:
+                    try:
+                        wait_days = max(0, (today_d - datetime.strptime(upd_iso, DATE_FORMAT_ISO).date()).days)
+                    except ValueError:
+                        wait_days = 0
+                item_copy = dict(t)
+                item_copy["waiting_days"] = wait_days
+                waiting_tasks.append(item_copy)
+        waiting_tasks.sort(key=lambda x: (-x["waiting_days"], x["id"]))
+
+        limit_iso = date.fromordinal(today_d.toordinal() + 3).strftime(DATE_FORMAT_ISO)
+        urgent_subtasks: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            s_rows = conn.execute(
+                """
+                SELECT s.id AS subtask_id, s.task_id, s.title AS subtask_title,
+                       s.deadline, COALESCE(s.comment, '') AS comment,
+                       t.title AS task_title, t.priority
+                FROM subtasks s
+                INNER JOIN tasks t ON t.id = s.task_id
+                WHERE s.is_done = 0
+                  AND t.status != ?
+                  AND COALESCE(s.deadline, '') != ''
+                  AND s.deadline <= ?
+                ORDER BY s.deadline ASC, s.task_id ASC, s.position ASC
+                """,
+                (STATUS_COMPLETED, limit_iso),
+            ).fetchall()
+            for r in s_rows:
+                iso_d = str(r["deadline"] or "").strip()
+                d_left = calculate_days_left(iso_d)
+                urgent_subtasks.append(
+                    {
+                        "subtask_id": int(r["subtask_id"]),
+                        "task_id": int(r["task_id"]),
+                        "title": strip_rich_markup(r["subtask_title"]).replace("\n", " ").strip(),
+                        "task_title": r["task_title"],
+                        "priority": r["priority"],
+                        "deadline": iso_d,
+                        "deadline_ru": format_iso_to_ru(iso_d),
+                        "days_left": d_left,
+                        "is_overdue": (d_left is not None) and (d_left < 0),
+                        "is_burning": (d_left is not None) and (0 <= d_left <= 3),
+                    }
+                )
+
+        total_attention = len(overdue_tasks) + len(burning_tasks) + len(urgent_subtasks)
+        return {
+            "generated_at": now_ru_str(),
+            "overdue_tasks": overdue_tasks,
+            "burning_tasks": burning_tasks,
+            "urgent_subtasks": urgent_subtasks,
+            "waiting_tasks": waiting_tasks,
+            "total_attention": total_attention,
+        }
+
     # -------------------------------------------------------------------------
     # Промежуточные этапы (subtasks)
     # -------------------------------------------------------------------------
 
     def get_subtasks(self, task_id: int) -> list[dict[str, Any]]:
-        """Возвращает список этапов задачи в порядке следования (включая комментарий к выполнению)."""
+        """Возвращает список этапов задачи в порядке следования (с комментарием и промежуточным дедлайном)."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, task_id, title, is_done, position, COALESCE(comment, '') AS comment
+                SELECT id, task_id, title, is_done, position,
+                       COALESCE(comment, '') AS comment,
+                       COALESCE(deadline, '') AS deadline
                 FROM subtasks
                 WHERE task_id = ?
                 ORDER BY position ASC, id ASC
                 """,
                 (task_id,),
             ).fetchall()
-            return [dict(row) for row in rows]
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                d = dict(row)
+                iso_dl = str(d.get("deadline") or "").strip()
+                days_l = calculate_days_left(iso_dl) if iso_dl else None
+                is_done_s = bool(d.get("is_done"))
+                d["deadline"] = iso_dl
+                d["deadline_ru"] = format_iso_to_ru(iso_dl)
+                d["days_left"] = days_l
+                d["is_overdue"] = (not is_done_s) and (days_l is not None) and (days_l < 0)
+                d["is_burning"] = (not is_done_s) and (days_l is not None) and (0 <= days_l <= 3)
+                result.append(d)
+            return result
 
     @staticmethod
     def _normalize_subtask_positions(conn: sqlite3.Connection, task_id: int) -> list[int]:
@@ -2814,6 +3081,7 @@ class DatabaseManager:
         title: str,
         insert_index: Optional[int] = None,
         comment: str = "",
+        deadline: str = "",
     ) -> int:
         """
         Добавляет новый этап задачи и возвращает его ID.
@@ -2824,16 +3092,17 @@ class DatabaseManager:
         if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
         clean_comment = (comment or "").strip()
+        iso_deadline = parse_date_to_iso(deadline) if (deadline or "").strip() else ""
 
         with self._connect() as conn:
             ordered_ids = self._normalize_subtask_positions(conn, task_id)
             next_pos = len(ordered_ids)
             cursor = conn.execute(
                 """
-                INSERT INTO subtasks (task_id, title, is_done, position, comment)
-                VALUES (?, ?, 0, ?, ?)
+                INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline)
+                VALUES (?, ?, 0, ?, ?, ?)
                 """,
-                (task_id, clean_title, next_pos, clean_comment),
+                (task_id, clean_title, next_pos, clean_comment, iso_deadline),
             )
             new_subtask_id = int(cursor.lastrowid)
 
@@ -2916,11 +3185,15 @@ class DatabaseManager:
         subtask_id: int,
         title: str,
         comment: Optional[str] = None,
+        deadline: Optional[str] = None,
     ) -> Optional[int]:
-        """Обновляет текст (и опционально комментарий к выполнению) этапа. Возвращает task_id."""
+        """Обновляет текст, комментарий и опционально промежуточный дедлайн этапа. Возвращает task_id."""
         clean_title = title.strip()
         if not strip_rich_markup(clean_title).strip():
             raise ValueError("Текст этапа не может быть пустым.")
+        iso_dl: Optional[str] = None
+        if deadline is not None:
+            iso_dl = parse_date_to_iso(deadline) if deadline.strip() else ""
 
         with self._connect() as conn:
             row = conn.execute(
@@ -2930,16 +3203,40 @@ class DatabaseManager:
             if row is None:
                 return None
             task_id = int(row["task_id"])
-            if comment is None:
-                conn.execute(
-                    "UPDATE subtasks SET title = ? WHERE id = ?",
-                    (clean_title, subtask_id),
-                )
-            else:
-                conn.execute(
-                    "UPDATE subtasks SET title = ?, comment = ? WHERE id = ?",
-                    (clean_title, comment.strip(), subtask_id),
-                )
+            sets = ["title = ?"]
+            params_u: list[Any] = [clean_title]
+            if comment is not None:
+                sets.append("comment = ?")
+                params_u.append(comment.strip())
+            if iso_dl is not None:
+                sets.append("deadline = ?")
+                params_u.append(iso_dl)
+            params_u.append(subtask_id)
+            conn.execute(
+                f"UPDATE subtasks SET {', '.join(sets)} WHERE id = ?",
+                params_u,
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_sec_str(), task_id),
+            )
+            return task_id
+
+    def update_subtask_deadline(self, subtask_id: int, deadline: str) -> Optional[int]:
+        """Сохраняет или очищает промежуточный дедлайн этапа. Возвращает task_id."""
+        iso_dl = parse_date_to_iso(deadline) if (deadline or "").strip() else ""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM subtasks WHERE id = ?",
+                (subtask_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["task_id"])
+            conn.execute(
+                "UPDATE subtasks SET deadline = ? WHERE id = ?",
+                (iso_dl, subtask_id),
+            )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
                 (now_ru_sec_str(), task_id),
@@ -3354,7 +3651,8 @@ class DatabaseManager:
             with self._connect() as conn:
                 sub_rows = conn.execute(
                     f"""
-                    SELECT task_id, title, is_done, position, COALESCE(comment, '') AS comment
+                    SELECT task_id, title, is_done, position, COALESCE(comment, '') AS comment,
+                           COALESCE(deadline, '') AS deadline
                     FROM subtasks
                     WHERE task_id IN ({placeholders})
                     ORDER BY position ASC, id ASC
@@ -4119,7 +4417,10 @@ class DatabaseManager:
 
             for s_idx, sub in enumerate(subs, start=1):
                 is_done_s = bool(sub.get("is_done"))
+                st_dl_ru = format_iso_to_ru(sub.get("deadline") or "")
                 st_title = strip_rich_markup(sub.get("title") or "").replace("\r\n", "\n").strip()
+                if st_dl_ru:
+                    st_title = f"[Срок: {st_dl_ru}] {st_title}"
                 st_comm = strip_rich_markup(sub.get("comment") or "").replace("\r\n", "\n").strip()
 
                 vals = [
@@ -4307,7 +4608,8 @@ class DatabaseManager:
             with self._connect() as conn:
                 sub_rows = conn.execute(
                     f"""
-                    SELECT task_id, title, is_done, COALESCE(comment, '') AS comment
+                    SELECT task_id, title, is_done, COALESCE(comment, '') AS comment,
+                           COALESCE(deadline, '') AS deadline
                     FROM subtasks
                     WHERE task_id IN ({placeholders})
                     ORDER BY position ASC, id ASC
@@ -4367,10 +4669,16 @@ class DatabaseManager:
                             f'<strong>Комментарий:</strong> {render_rich_text_to_html(s["comment"])}'
                             "</div>"
                         )
+                    sub_dl_ru = format_iso_to_ru(s.get("deadline") or "")
+                    sub_dl_badge = (
+                        f' <span class="tag tag-neutral">до {html.escape(sub_dl_ru)}</span>'
+                        if sub_dl_ru
+                        else ""
+                    )
                     sub_items_list.append(
                         f'<li class="{"sub-done" if s["is_done"] else ""}">'
                         f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> '
-                        f'{render_rich_text_to_html(s["title"])}{comment_html}</li>'
+                        f'{render_rich_text_to_html(s["title"])}{sub_dl_badge}{comment_html}</li>'
                     )
                 details_parts.append(f'<ul class="sub-list">{"".join(sub_items_list)}</ul>')
 
@@ -4835,10 +5143,15 @@ class DatabaseManager:
                     '<div class="sub-comment"><strong>Комментарий к выполнению:</strong> '
                     f'{render_rich_text_to_html(s["comment"])}</div>'
                 )
+            sub_dl_ru = s.get("deadline_ru") or format_iso_to_ru(s.get("deadline") or "")
+            sub_dl_badge = ""
+            if sub_dl_ru:
+                dl_tag_cls = "tag-danger" if s.get("is_overdue") else ("tag-warn" if s.get("is_burning") else "tag-neutral")
+                sub_dl_badge = f' <span class="tag {dl_tag_cls}">срок: {html.escape(sub_dl_ru)}</span>'
             sub_parts.append(
                 f'<li class="{"sub-done" if s["is_done"] else ""}">'
                 f'{"&#9745;" if s["is_done"] else "&#9744;"} <strong>{sub_idx}.</strong> '
-                f'{render_rich_text_to_html(s["title"])}{comment_html}</li>'
+                f'{render_rich_text_to_html(s["title"])}{sub_dl_badge}{comment_html}</li>'
             )
         subtasks_block = (
             f'<div class="section"><h2>Этапы выполнения ({done_cnt} из {total_cnt})</h2>'

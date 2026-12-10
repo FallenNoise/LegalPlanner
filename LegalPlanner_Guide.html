@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v3.6 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v3.7 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
             --bg: #f8fafc;
@@ -323,7 +323,7 @@
                 <h1>Юридический планер — Задачник юрисконсульта</h1>
                 <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов и журнала работы</p>
             </div>
-            <div class="version-badge">Версия 3.6 &nbsp;|&nbsp; 10.12.2026</div>
+            <div class="version-badge">Версия 3.7 &nbsp;|&nbsp; 10.12.2026</div>
         </div>
         <div class="hero-copyright">
             <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
@@ -538,7 +538,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v3.6.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v3.7.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -603,7 +603,7 @@
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 3.6 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 3.7 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -615,6 +615,20 @@
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
         <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v3.7</span>
+                <span class="ver-title">Умный контроль сроков и «Календарь дел» (дедлайны этапов, календарь, утренний брифинг, рабочие дни РФ)</span>
+                <span class="ver-date">10.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>Промежуточные дедлайны у этапов:</strong> каждому этапу можно задать свой срок исполнения (при добавлении, в окне «Ред.» или в 1 клик по бейджу даты на этапе). Просроченные и горящие этапы подсвечиваются прямо на карточке задачи в реестре и выводятся в Excel/HTML отчётах.</li>
+                <li><strong>Визуальный «Календарь дел» (<code>📅 Календарь</code>):</strong> месячная сетка с цветовой индикацией сроков задач и этапов, отметкой выходных/праздников РФ и мгновенным переходом к делу по клику.</li>
+                <li><strong>«Утренний брифинг» (<code>🔔 Брифинг</code>):</strong> оперативная сводка на сегодня (просрочка, горящие ≤ 3 дн., срочные этапы, дела в статусе «Ожидание ответа» со счётчиком дней) и опция автопоказа при старте.</li>
+                <li><strong>Калькулятор рабочих и процессуальных дней РФ (ст. 112 ТК РФ):</strong> быстрые кнопки <code>+3 р.д.</code>, <code>+5 р.д.</code>, <code>+10 р.д.</code> и расчёт произвольного числа рабочих/календарных дней в окне выбора даты.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v3.6</span>
                 <span class="ver-title">Управленческий отчёт Microsoft Excel (.xlsx) с дашбордом и 8-цветной пастелью + исправление колонки «Этапы»</span>
@@ -1029,7 +1043,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 3.6</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 3.7</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>

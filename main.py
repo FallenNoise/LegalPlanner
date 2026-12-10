@@ -50,6 +50,8 @@ from database import (
     DatabaseManager,
     SyncCancelledError,
     abort_sync_cancel,
+    add_business_days_ru,
+    is_ru_non_working_day,
     format_file_size,
     get_base_dir,
     get_default_db_path,
@@ -2003,25 +2005,63 @@ class DatePickerDialog(ctk.CTkToplevel):
         quick_frame = ctk.CTkFrame(container, fg_color="transparent")
         quick_frame.pack(fill="x", pady=(2, 4))
 
-        quick_options = [
-            ("Сегодня", 0),
-            ("+3 дн.", 3),
-            ("+7 дн.", 7),
-            ("+10 дн.", 10),
-            ("+30 дн.", 30),
-        ]
-        for label, delta in quick_options:
+        for label, delta in (("Сегодня", 0), ("+3 дн.", 3), ("+7 дн.", 7), ("+10 дн.", 10), ("+30 дн.", 30)):
             ctk.CTkButton(
                 quick_frame,
                 text=label,
                 width=52,
-                height=26,
+                height=25,
                 font=ctk.CTkFont(size=11),
                 fg_color=("#e2e8f0", "#334155"),
                 hover_color=("#cbd5e1", "#475569"),
                 text_color=("#0f172a", "#f8fafc"),
                 command=lambda d=delta: self._pick_date(date.today() + timedelta(days=d)),
             ).pack(side="left", padx=2, expand=True, fill="x")
+
+        biz_frame = ctk.CTkFrame(container, fg_color="transparent")
+        biz_frame.pack(fill="x", pady=(2, 4))
+        for label, delta in (("+3 р.д.", 3), ("+5 р.д.", 5), ("+10 р.д.", 10), ("+15 р.д.", 15)):
+            ctk.CTkButton(
+                biz_frame,
+                text=label,
+                width=58,
+                height=25,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=("#f1ebfa", "#241d36"),
+                hover_color=("#e3d6f6", "#31274a"),
+                border_width=1,
+                border_color=("#c3afe2", "#473a66"),
+                text_color=("#5b21b6", "#d8b4fe"),
+                command=lambda d=delta: self._pick_date(add_business_days_ru(date.today(), d)),
+            ).pack(side="left", padx=2, expand=True, fill="x")
+
+        calc_frame = ctk.CTkFrame(container, fg_color="transparent")
+        calc_frame.pack(fill="x", pady=(2, 4))
+        ctk.CTkLabel(
+            calc_frame, text="От сегодня +", font=ctk.CTkFont(size=11), text_color=("#475569", "#94a3b8")
+        ).pack(side="left", padx=(2, 4))
+        self._entry_calc_days = ctk.CTkEntry(calc_frame, width=48, height=25, justify="center")
+        self._entry_calc_days.insert(0, "5")
+        self._entry_calc_days.pack(side="left", padx=(0, 4))
+        self._var_calc_mode = tk.StringVar(value="раб. дн. РФ")
+        ctk.CTkOptionMenu(
+            calc_frame,
+            values=["раб. дн. РФ", "календ. дн."],
+            variable=self._var_calc_mode,
+            width=102,
+            height=25,
+            font=ctk.CTkFont(size=11),
+        ).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(
+            calc_frame,
+            text="Рассчитать",
+            width=78,
+            height=25,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._apply_custom_days_calc,
+        ).pack(side="left", expand=True, fill="x")
 
         bottom_frame = ctk.CTkFrame(container, fg_color="transparent")
         bottom_frame.pack(fill="x", pady=(4, 0))
@@ -2084,7 +2124,7 @@ class DatePickerDialog(ctk.CTkToplevel):
                 current_day = date(self.view_year, self.view_month, day_num)
                 is_selected = current_day == self.selected_date
                 is_today = current_day == today
-                is_weekend = col_idx >= 5
+                is_weekend = is_ru_non_working_day(current_day)
 
                 if is_selected:
                     fg_color = ("#2563eb", "#1f6aa5")
@@ -2124,6 +2164,18 @@ class DatePickerDialog(ctk.CTkToplevel):
     def _pick_date(self, chosen: date) -> None:
         self.on_select(chosen.strftime(DATE_FORMAT_RU))
         self.destroy()
+
+    def _apply_custom_days_calc(self) -> None:
+        raw = self._entry_calc_days.get().strip()
+        try:
+            n_days = int(raw)
+        except ValueError:
+            return
+        if self._var_calc_mode.get().startswith("раб"):
+            target = add_business_days_ru(date.today(), n_days)
+        else:
+            target = date.today() + timedelta(days=n_days)
+        self._pick_date(target)
 
     def _clear_date(self) -> None:
         self.on_select("")
@@ -2399,7 +2451,7 @@ class SubtaskDetailDialog(RichTextModalDialog):
         self,
         parent: "LegalPlannerApp",
         subtask: dict[str, Any],
-        on_save: Callable[[int, str, str, Optional[int]], None],
+        on_save: Callable[[int, str, str, Optional[int], str], None],
         current_index: int = 0,
         total_count: int = 1,
     ) -> None:
@@ -2407,7 +2459,9 @@ class SubtaskDetailDialog(RichTextModalDialog):
         self._current_index = max(0, int(current_index))
         self._total_count = max(1, int(total_count))
         self._initial_comment = str(subtask.get("comment", "") or "")
+        self._initial_deadline_ru = str(subtask.get("deadline_ru", "") or "")
         self._var_pos: Optional[tk.StringVar] = None
+        self.entry_sub_deadline: Optional[ctk.CTkEntry] = None
         self.txt_comment: Optional[ctk.CTkTextbox] = None
         is_done = bool(subtask.get("is_done"))
 
@@ -2424,7 +2478,18 @@ class SubtaskDetailDialog(RichTextModalDialog):
                 if self.txt_comment is not None
                 else self._initial_comment
             )
-            on_save(self._subtask_id, markup, comment_markup, target_idx)
+            dl_text = (
+                self.entry_sub_deadline.get().strip()
+                if self.entry_sub_deadline is not None
+                else self._initial_deadline_ru
+            )
+            if dl_text:
+                try:
+                    parse_date_to_iso(dl_text)
+                except ValueError as exc:
+                    messagebox.showwarning("Некорректная дата", str(exc), parent=self)
+                    return
+            on_save(self._subtask_id, markup, comment_markup, target_idx, dl_text)
 
         super().__init__(
             parent=parent,
@@ -2440,7 +2505,80 @@ class SubtaskDetailDialog(RichTextModalDialog):
         )
 
     def _get_modal_size(self) -> tuple[int, int]:
-        return (710, 560)
+        return (720, 600)
+
+    def _build_extra_subheader(self, container: ctk.CTkFrame) -> None:
+        dl_bar = ctk.CTkFrame(container, fg_color="transparent")
+        dl_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+        ctk.CTkLabel(
+            dl_bar,
+            text="Промежуточный срок этапа (ДД.ММ.ГГГГ):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#1e3a5f", "#93c5fd"),
+        ).pack(side="left", padx=(0, 8))
+
+        self.entry_sub_deadline = ctk.CTkEntry(
+            dl_bar,
+            width=120,
+            height=28,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="Не задан",
+        )
+        if self._initial_deadline_ru:
+            self.entry_sub_deadline.insert(0, self._initial_deadline_ru)
+        self.entry_sub_deadline.pack(side="left", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_sub_deadline)
+
+        ctk.CTkButton(
+            dl_bar,
+            text="📅",
+            width=30,
+            height=28,
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._pick_sub_deadline,
+        ).pack(side="left", padx=(0, 4))
+
+        for lbl, n_biz in (("+3 р.д.", 3), ("+5 р.д.", 5), ("+10 р.д.", 10)):
+            ctk.CTkButton(
+                dl_bar,
+                text=lbl,
+                width=54,
+                height=26,
+                font=ctk.CTkFont(size=11),
+                fg_color=("#f1ebfa", "#241d36"),
+                hover_color=("#e3d6f6", "#31274a"),
+                border_width=1,
+                border_color=("#c3afe2", "#473a66"),
+                text_color=("#5b21b6", "#d8b4fe"),
+                command=lambda n=n_biz: self._set_sub_dl(add_business_days_ru(date.today(), n).strftime(DATE_FORMAT_RU)),
+            ).pack(side="left", padx=(2, 0))
+
+        ctk.CTkButton(
+            dl_bar,
+            text="✕",
+            width=26,
+            height=28,
+            fg_color="transparent",
+            hover_color=("#fee2e2", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            command=lambda: self._set_sub_dl(""),
+        ).pack(side="left", padx=(4, 0))
+
+    def _set_sub_dl(self, val: str) -> None:
+        if self.entry_sub_deadline is not None and self.entry_sub_deadline.winfo_exists():
+            self.entry_sub_deadline.delete(0, "end")
+            if val:
+                self.entry_sub_deadline.insert(0, val)
+
+    def _pick_sub_deadline(self) -> None:
+        cur = self.entry_sub_deadline.get().strip() if self.entry_sub_deadline is not None else ""
+        DatePickerDialog(parent=self, initial_date_str=cur, on_select=self._set_sub_dl)
 
     def _build_extra_header(self, header: ctk.CTkFrame) -> int:
         if self._total_count <= 1:
@@ -5665,6 +5803,578 @@ class TreeviewRowTooltip:
 
 
 # =============================================================================
+# Визуальный «Календарь дел» (дедлайны задач и промежуточных этапов) — v3.7
+# =============================================================================
+
+class CalendarOverviewDialog(ctk.CTkToplevel):
+    """Интерактивный месячный календарь сроков задач и промежуточных этапов."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        today_d = date.today()
+        self.view_year = today_d.year
+        self.view_month = today_d.month
+        self.selected_iso = today_d.strftime("%Y-%m-%d")
+        self._events_by_iso: dict[str, list[dict[str, Any]]] = {}
+
+        self.title("Календарь дел и промежуточных сроков")
+        self.geometry("960x640")
+        self.minsize(820, 560)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._render_month()
+        self._center_near_parent(parent)
+        self.after(25, self.focus_force)
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        w, h = 960, 640
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=3)
+        self.grid_columnconfigure(1, weight=2)
+        self.grid_rowconfigure(1, weight=1)
+
+        top_bar = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 8))
+        top_bar.grid_columnconfigure(3, weight=1)
+
+        ctk.CTkButton(top_bar, text="«", width=32, height=30, command=lambda: self._shift_year(-1)).grid(row=0, column=0, padx=(10, 3), pady=8)
+        ctk.CTkButton(top_bar, text="‹", width=32, height=30, command=lambda: self._shift_month(-1)).grid(row=0, column=1, padx=(0, 8), pady=8)
+        self.lbl_month = ctk.CTkLabel(top_bar, text="", font=ctk.CTkFont(size=16, weight="bold"), width=180)
+        self.lbl_month.grid(row=0, column=2, padx=4, pady=8)
+        ctk.CTkButton(top_bar, text="›", width=32, height=30, command=lambda: self._shift_month(1)).grid(row=0, column=4, padx=(8, 3), pady=8)
+        ctk.CTkButton(top_bar, text="»", width=32, height=30, command=lambda: self._shift_year(1)).grid(row=0, column=5, padx=(0, 8), pady=8)
+
+        ctk.CTkButton(
+            top_bar,
+            text="Сегодня",
+            width=82,
+            height=30,
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._go_today,
+        ).grid(row=0, column=6, padx=(4, 10), pady=8)
+
+        self.var_show_done = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            top_bar,
+            text="Показывать выполненные",
+            variable=self.var_show_done,
+            font=ctk.CTkFont(size=12),
+            command=self._render_month,
+        ).grid(row=0, column=7, padx=(0, 12), pady=8)
+
+        cal_card = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        cal_card.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
+        cal_card.grid_columnconfigure(0, weight=1)
+        cal_card.grid_rowconfigure(1, weight=1)
+
+        wk_row = ctk.CTkFrame(cal_card, fg_color="transparent")
+        wk_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        for idx, wd in enumerate(RUSSIAN_WEEKDAYS):
+            wk_row.grid_columnconfigure(idx, weight=1, uniform="cal_wk")
+            ctk.CTkLabel(
+                wk_row,
+                text=wd,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=("#dc2626", "#f87171") if idx >= 5 else ("#475569", "#94a3b8"),
+            ).grid(row=0, column=idx, sticky="ew")
+
+        self.grid_days = ctk.CTkFrame(cal_card, fg_color="transparent")
+        self.grid_days.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 8))
+
+        legend = ctk.CTkLabel(
+            cal_card,
+            text="● Красный: просрочено   •   ● Янтарный: ≤ 3 дн.   •   ● Синий: срок задачи   •   ● Фиолетовый: этап",
+            font=ctk.CTkFont(size=10),
+            text_color=palette["muted_text"],
+        )
+        legend.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+
+        day_card = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        day_card.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
+        day_card.grid_columnconfigure(0, weight=1)
+        day_card.grid_rowconfigure(1, weight=1)
+
+        self.lbl_day_title = ctk.CTkLabel(
+            day_card,
+            text="События дня",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_day_title.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        self.scroll_day_events = SmoothScrollableFrame(
+            day_card,
+            corner_radius=8,
+            fg_color=palette["scroll_bg"],
+            bg_color=palette["surface_bg"],
+        )
+        self.scroll_day_events.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.scroll_day_events.grid_columnconfigure(0, weight=1)
+
+    def _shift_month(self, delta: int) -> None:
+        m = self.view_month + delta
+        y = self.view_year
+        if m < 1:
+            m, y = 12, y - 1
+        elif m > 12:
+            m, y = 1, y + 1
+        self.view_year, self.view_month = y, m
+        self._render_month()
+
+    def _shift_year(self, delta: int) -> None:
+        self.view_year = max(2020, min(2100, self.view_year + delta))
+        self._render_month()
+
+    def _go_today(self) -> None:
+        t = date.today()
+        self.view_year, self.view_month = t.year, t.month
+        self.selected_iso = t.strftime("%Y-%m-%d")
+        self._render_month()
+
+    def _render_month(self) -> None:
+        for ch in self.grid_days.winfo_children():
+            ch.destroy()
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        self.lbl_month.configure(text=f"{RUSSIAN_MONTHS[self.view_month]} {self.view_year}")
+
+        self._events_by_iso = self.parent_app.db.get_calendar_events(
+            self.view_year, self.view_month, include_completed=bool(self.var_show_done.get())
+        )
+
+        cal = calendar.Calendar(firstweekday=0)
+        weeks = cal.monthdayscalendar(self.view_year, self.view_month)
+        today_d = date.today()
+
+        for c in range(7):
+            self.grid_days.grid_columnconfigure(c, weight=1, uniform="cal_c")
+        for r in range(len(weeks)):
+            self.grid_days.grid_rowconfigure(r, weight=1, uniform="cal_r")
+
+        for r_idx, week in enumerate(weeks):
+            for c_idx, day_num in enumerate(week):
+                if day_num == 0:
+                    ctk.CTkFrame(self.grid_days, fg_color="transparent").grid(
+                        row=r_idx, column=c_idx, sticky="nsew", padx=2, pady=2
+                    )
+                    continue
+
+                cur_d = date(self.view_year, self.view_month, day_num)
+                iso_str = cur_d.strftime("%Y-%m-%d")
+                ev_list = self._events_by_iso.get(iso_str, [])
+                is_today = cur_d == today_d
+                is_sel = iso_str == self.selected_iso
+                is_non_work = is_ru_non_working_day(cur_d)
+
+                has_ov = any(e["is_overdue"] for e in ev_list)
+                has_burn = any(e["is_burning"] for e in ev_list)
+
+                if has_ov:
+                    bg = "#3b1720" if is_dark else "#fcecef"
+                    bd = "#ef4444" if is_sel else ("#7f293b" if is_dark else "#e6a8b5")
+                elif has_burn:
+                    bg = "#36260d" if is_dark else "#fbf3e4"
+                    bd = "#f59e0b" if is_sel else ("#6b4e1e" if is_dark else "#e2c89d")
+                elif ev_list:
+                    bg = "#172438" if is_dark else "#e8f1fc"
+                    bd = "#2563eb" if is_sel else ("#304a6e" if is_dark else "#9ebce4")
+                else:
+                    bg = ("#161f2e" if is_dark else "#ffffff") if not is_non_work else ("#1a1b24" if is_dark else "#f8fafc")
+                    bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else palette["card_border"]
+
+                if is_today and not is_sel:
+                    bd = "#60a5fa" if is_dark else "#2563eb"
+
+                cell = ctk.CTkFrame(
+                    self.grid_days,
+                    corner_radius=8,
+                    border_width=2 if (is_sel or is_today) else 1,
+                    fg_color=bg,
+                    border_color=bd,
+                    cursor="hand2",
+                )
+                cell.grid(row=r_idx, column=c_idx, sticky="nsew", padx=2, pady=2)
+                cell.grid_columnconfigure(0, weight=1)
+
+                day_fg = ("#fda4af" if is_dark else "#be123c") if is_non_work else palette["label_fg"]
+                lbl_num = ctk.CTkLabel(
+                    cell,
+                    text=str(day_num) + (" •" if is_today else ""),
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    fg_color=bg,
+                    text_color=day_fg,
+                    anchor="w",
+                )
+                lbl_num.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 0))
+
+                if ev_list:
+                    badges = []
+                    t_cnt = sum(1 for e in ev_list if e["kind"] == "task")
+                    s_cnt = sum(1 for e in ev_list if e["kind"] == "subtask")
+                    if t_cnt:
+                        badges.append(f"Зад: {t_cnt}")
+                    if s_cnt:
+                        badges.append(f"Эт: {s_cnt}")
+                    badge_fg = (
+                        ("#fda4af" if is_dark else "#b91c1c")
+                        if has_ov
+                        else (("#fbbf24" if is_dark else "#b45309") if has_burn else ("#93c5fd" if is_dark else "#1d4ed8"))
+                    )
+                    lbl_cnt = ctk.CTkLabel(
+                        cell,
+                        text="\n".join(badges),
+                        font=ctk.CTkFont(size=10, weight="bold"),
+                        fg_color=bg,
+                        text_color=badge_fg,
+                        anchor="w",
+                        justify="left",
+                    )
+                    lbl_cnt.grid(row=1, column=0, sticky="w", padx=6, pady=(0, 3))
+                    lbl_cnt.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+
+                cell.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+                lbl_num.bind("<Button-1>", lambda _e, d=iso_str: self._select_day(d))
+
+        self._render_selected_day()
+
+    def _select_day(self, iso_str: str) -> None:
+        self.selected_iso = iso_str
+        self._render_month()
+
+    def _render_selected_day(self) -> None:
+        for ch in self.scroll_day_events.winfo_children():
+            ch.destroy()
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        ru_str = self.selected_iso
+        try:
+            ru_str = datetime.strptime(self.selected_iso, "%Y-%m-%d").strftime(DATE_FORMAT_RU)
+        except ValueError:
+            pass
+        ev_list = self._events_by_iso.get(self.selected_iso, [])
+        self.lbl_day_title.configure(text=f"События на {ru_str} ({len(ev_list)})")
+
+        if not ev_list:
+            ctk.CTkLabel(
+                self.scroll_day_events,
+                text="На выбранную дату дедлайнов задач и этапов нет.\nКликните по подсвеченной дате в календаре.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=36, padx=10)
+            self.scroll_day_events.sync_layout(reset_scroll=True)
+            return
+
+        for idx, ev in enumerate(ev_list):
+            is_sub = ev["kind"] == "subtask"
+            card_bg = ("#241d36" if is_dark else "#f1ebfa") if is_sub else ("#172438" if is_dark else "#e8f1fc")
+            card_bd = ("#473a66" if is_dark else "#c3afe2") if is_sub else ("#304a6e" if is_dark else "#9ebce4")
+            if ev["is_overdue"]:
+                card_bg = "#38141c" if is_dark else "#fcecef"
+                card_bd = "#b91c1c" if is_dark else "#e6a8b5"
+            elif ev["is_burning"]:
+                card_bg = "#36260d" if is_dark else "#fbf3e4"
+                card_bd = "#b45309" if is_dark else "#e2c89d"
+
+            box = ctk.CTkFrame(
+                self.scroll_day_events,
+                corner_radius=8,
+                border_width=1,
+                fg_color=card_bg,
+                border_color=card_bd,
+                cursor="hand2",
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 7))
+            box.grid_columnconfigure(0, weight=1)
+
+            kind_lbl = f"⏱ Этап задачи #{ev['task_id']}" if is_sub else f"📋 Задача #{ev['task_id']} • {ev['status']}"
+            l1 = ctk.CTkLabel(
+                box,
+                text=kind_lbl,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=card_bg,
+                text_color=("#d8b4fe" if is_dark else "#5b21b6") if is_sub else ("#93c5fd" if is_dark else "#1e40af"),
+                anchor="w",
+            )
+            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 2))
+
+            l2 = ctk.CTkLabel(
+                box,
+                text=ev["title"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=card_bg,
+                text_color=palette["label_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=310,
+            )
+            l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 2))
+
+            sub_meta = f"Задача: {ev['task_title']}" if is_sub else f"{ev['category']} • {ev['priority']}"
+            l3 = ctk.CTkLabel(
+                box,
+                text=sub_meta,
+                font=ctk.CTkFont(size=10),
+                fg_color=card_bg,
+                text_color=palette["muted_text"],
+                anchor="w",
+                justify="left",
+                wraplength=310,
+            )
+            l3.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 7))
+
+            target_tab = self.parent_app.TAB_SUBTASKS if is_sub else self.parent_app.TAB_CARD
+            for w in (box, l1, l2, l3):
+                w.bind("<Button-1>", lambda _e, tid=ev["task_id"], tab=target_tab: self._jump_to(tid, tab))
+
+        self.scroll_day_events.sync_layout(reset_scroll=True)
+
+    def _jump_to(self, task_id: int, target_tab: str) -> None:
+        self.destroy()
+        self.parent_app._navigate_to_task(task_id, target_tab=target_tab)
+
+
+# =============================================================================
+# «Утренний брифинг» — сводка на сегодня (просрочка, горящие, этапы, ожидание) — v3.7
+# =============================================================================
+
+class MorningBriefingDialog(ctk.CTkToplevel):
+    """Компактная сводка на сегодня: что горит, что просрочено, по каким делам ждём ответ."""
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.data = parent.db.get_morning_briefing_data()
+
+        self.title("Утренний брифинг — Оперативная сводка на сегодня")
+        self.geometry("760x620")
+        self.minsize(660, 520)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self._build_ui()
+        self._center_near_parent(parent)
+        self.after(25, self.focus_force)
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        w, h = 760, 620
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            head,
+            text=f"🔔  Утренний брифинг — {date.today().strftime(DATE_FORMAT_RU)}",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 2))
+
+        ctk.CTkLabel(
+            head,
+            text=(
+                f"Просрочено задач: {len(self.data['overdue_tasks'])}   •   "
+                f"Горит (≤ 3 дн.): {len(self.data['burning_tasks'])}   •   "
+                f"Срочных этапов: {len(self.data['urgent_subtasks'])}   •   "
+                f"Ожидание ответа: {len(self.data['waiting_tasks'])}"
+            ),
+            font=ctk.CTkFont(size=12),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=14, pady=(0, 10))
+
+        scroll = SmoothScrollableFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        scroll.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        scroll.grid_columnconfigure(0, weight=1)
+
+        row_idx = 0
+
+        def _add_section(title_txt: str, items: list[dict[str, Any]], kind: str, bg_l: str, bg_d: str, bd_l: str, bd_d: str, fg_l: str, fg_d: str) -> None:
+            nonlocal row_idx
+            if not items:
+                return
+            sec_bg = bg_d if is_dark else bg_l
+            sec_bd = bd_d if is_dark else bd_l
+            sec_fg = fg_d if is_dark else fg_l
+
+            ctk.CTkLabel(
+                scroll,
+                text=f"{title_txt} ({len(items)})",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                text_color=sec_fg,
+                fg_color=palette["scroll_bg"],
+                anchor="w",
+            ).grid(row=row_idx, column=0, sticky="ew", padx=6, pady=(8 if row_idx > 0 else 2, 4))
+            row_idx += 1
+
+            for it in items:
+                box = ctk.CTkFrame(
+                    scroll,
+                    corner_radius=8,
+                    border_width=1,
+                    fg_color=sec_bg,
+                    border_color=sec_bd,
+                    cursor="hand2",
+                )
+                box.grid(row=row_idx, column=0, sticky="ew", padx=4, pady=(0, 5))
+                box.grid_columnconfigure(0, weight=1)
+                row_idx += 1
+
+                if kind == "subtask":
+                    tid = int(it["task_id"])
+                    d_left = it.get("days_left")
+                    dl_tag = f"Просрочено {abs(d_left)} дн." if (d_left is not None and d_left < 0) else (
+                        "Сегодня" if d_left == 0 else f"Осталось {d_left} дн."
+                    )
+                    head_line = f"⏱ Этап задачи #{tid}  •  Срок: {it['deadline_ru']} ({dl_tag})"
+                    body_line = f"{it['title']}\nЗадача: {it['task_title']}"
+                    target_tab = self.parent_app.TAB_SUBTASKS
+                elif kind == "waiting":
+                    tid = int(it["id"])
+                    w_days = int(it.get("waiting_days") or 0)
+                    head_line = f"⏳ Задача #{tid}  •  Ожидание ответа: {w_days} дн. (дедлайн: {it.get('deadline_ru') or '—'})"
+                    body_line = it["title"]
+                    target_tab = self.parent_app.TAB_CARD
+                else:
+                    tid = int(it["id"])
+                    d_left = it.get("days_left")
+                    dl_tag = f"Просрочено {abs(d_left)} дн." if (d_left is not None and d_left < 0) else (
+                        "Сегодня" if d_left == 0 else f"Осталось {d_left} дн."
+                    )
+                    head_line = f"#{tid}  •  {it['deadline_ru']} ({dl_tag})  •  {it['status']}"
+                    body_line = it["title"]
+                    target_tab = self.parent_app.TAB_CARD
+
+                l1 = ctk.CTkLabel(
+                    box, text=head_line, font=ctk.CTkFont(size=11, weight="bold"),
+                    fg_color=sec_bg, text_color=sec_fg, anchor="w",
+                )
+                l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 1))
+
+                l2 = ctk.CTkLabel(
+                    box, text=body_line, font=ctk.CTkFont(size=12),
+                    fg_color=sec_bg, text_color=palette["label_fg"],
+                    anchor="w", justify="left", wraplength=660,
+                )
+                l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+                for w in (box, l1, l2):
+                    w.bind("<Button-1>", lambda _e, t_id=tid, tab=target_tab: self._open_task(t_id, tab))
+
+        _add_section("🔴 Просроченные задачи", self.data["overdue_tasks"], "task", "#fcecef", "#2e171f", "#e6b5be", "#5e2d3e", "#be123c", "#fda4af")
+        _add_section("🟠 Горящие задачи (≤ 3 дн.)", self.data["burning_tasks"], "task", "#fbf3e4", "#2a2216", "#e2c89d", "#54422a", "#b45309", "#fbbf24")
+        _add_section("🟣 Срочные промежуточные этапы", self.data["urgent_subtasks"], "subtask", "#f3eefb", "#231c34", "#cab8e6", "#463966", "#6d28d9", "#c4b5fd")
+        _add_section("⏳ На контроле «Ожидание ответа»", self.data["waiting_tasks"], "waiting", "#eaf5f7", "#14262d", "#a6cfd6", "#2a4d59", "#0e7490", "#67e8f9")
+
+        if row_idx == 0:
+            ctk.CTkLabel(
+                scroll,
+                text="✅ Отличные новости! Просроченных и горящих задач или этапов на сегодня нет.",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                text_color=("#15803d", "#86efac"),
+                fg_color=palette["scroll_bg"],
+            ).grid(row=0, column=0, pady=48, padx=16)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(0, weight=1)
+
+        startup_on = self.parent_app.db.get_setting("show_morning_briefing_on_startup", "1").strip() != "0"
+        self.var_startup = tk.BooleanVar(value=startup_on)
+        ctk.CTkCheckBox(
+            foot,
+            text="Показывать «Утренний брифинг» при запуске программы (если есть срочные дела)",
+            variable=self.var_startup,
+            font=ctk.CTkFont(size=12),
+            command=self._save_startup_pref,
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            foot,
+            text="Закрыть",
+            width=104,
+            height=30,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).grid(row=0, column=1, sticky="e")
+
+    def _save_startup_pref(self) -> None:
+        try:
+            self.parent_app.db.set_setting(
+                "show_morning_briefing_on_startup",
+                "1" if self.var_startup.get() else "0",
+            )
+        except Exception:
+            pass
+
+    def _open_task(self, task_id: int, target_tab: str) -> None:
+        self.destroy()
+        self.parent_app._navigate_to_task(task_id, target_tab=target_tab)
+
+
+# =============================================================================
 # Кликабельная карточка-фильтр верхнего дашборда
 # =============================================================================
 
@@ -6015,6 +6725,7 @@ class LegalPlannerApp(ctk.CTk):
             first_id = self.displayed_tasks[0]["id"]
             self._select_tree_row_by_id(first_id)
             self._load_task_into_detail(first_id)
+        self.after(420, self._maybe_show_startup_briefing)
 
     def _maximize_window(self) -> None:
         """Разворачивает главное окно на весь экран в оконном режиме (с заголовком и панелью задач)."""
@@ -6276,8 +6987,8 @@ class LegalPlannerApp(ctk.CTk):
         # 1. Главная CTA-кнопка — благородный изумрудно-шалфейный акцент
         ctk.CTkButton(
             buttons_box,
-            text="+ Новая задача",
-            width=136,
+            text="+ Новая",
+            width=96,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6289,15 +7000,48 @@ class LegalPlannerApp(ctk.CTk):
             command=self._start_new_task,
         ).pack(side="left", padx=(0, 8))
 
+        # 1б. Календарь дел — бирюзово-голубая пастель (v3.7)
+        ctk.CTkButton(
+            buttons_box,
+            text="📅 Календарь",
+            width=104,
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e7f5ed", "#162923"),
+            hover_color=("#d2edde", "#1e3a30"),
+            border_color=("#9ecfb6", "#2d5246"),
+            text_color=("#166534", "#86efac"),
+            command=self._open_calendar_dialog,
+        ).pack(side="left", padx=(0, 6))
+
+        # 1в. Утренний брифинг — янтарно-кремовая пастель (v3.7)
+        self.btn_briefing = ctk.CTkButton(
+            buttons_box,
+            text="🔔 Брифинг",
+            width=102,
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            border_color=("#e2c89d", "#54422a"),
+            text_color=("#92400e", "#fbbf24"),
+            command=self._open_morning_briefing,
+        )
+        self.btn_briefing.pack(side="left", padx=(0, 6))
+
         sep1 = ctk.CTkFrame(buttons_box, width=1, height=26, fg_color=DIVIDER_BG)
-        sep1.pack(side="left", padx=(0, 8))
+        sep1.pack(side="left", padx=(0, 6))
         self._divider_frames.append(sep1)
 
         # 2. Excel (.xlsx) — небесно-голубая пастель
         ctk.CTkButton(
             buttons_box,
-            text="Excel (.xlsx)",
-            width=110,
+            text="Excel",
+            width=68,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6312,8 +7056,8 @@ class LegalPlannerApp(ctk.CTk):
         # 3. Печать (HTML) — пыльно-лавандовая пастель
         ctk.CTkButton(
             buttons_box,
-            text="Печать (HTML)",
-            width=118,
+            text="Печать",
+            width=72,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6328,8 +7072,8 @@ class LegalPlannerApp(ctk.CTk):
         # 4. Бэкап (.zip) — бирюзово-дымчатая пастель
         ctk.CTkButton(
             buttons_box,
-            text="Бэкап (.zip)",
-            width=102,
+            text="Бэкап",
+            width=68,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6344,8 +7088,8 @@ class LegalPlannerApp(ctk.CTk):
         # 5. Перенос / Облако — персиково-кремовая пастель
         ctk.CTkButton(
             buttons_box,
-            text="⇄ Перенос / Облако",
-            width=158,
+            text="⇄ Перенос",
+            width=90,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6360,8 +7104,8 @@ class LegalPlannerApp(ctk.CTk):
         # 6. База данных — мягкая индиго-дымчатая пастель
         ctk.CTkButton(
             buttons_box,
-            text="База данных",
-            width=108,
+            text="База",
+            width=60,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -6380,7 +7124,7 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_theme = ctk.CTkButton(
             buttons_box,
             text=initial_theme_btn_text,
-            width=112,
+            width=94,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -7465,8 +8209,14 @@ class LegalPlannerApp(ctk.CTk):
         lbl_qd.grid(row=0, column=0, sticky="w", padx=(0, 4))
         self._card_labels.append(lbl_qd)
 
-        for idx, (label, delta) in enumerate(
-            [("Сегодня", 0), ("+3 дн.", 3), ("+7 дн.", 7), ("+10 дн.", 10), ("+30 дн.", 30)],
+        for idx, (label, delta, is_biz) in enumerate(
+            [
+                ("Сегодня", 0, False),
+                ("+3 р.д.", 3, True),
+                ("+5 р.д.", 5, True),
+                ("+10 р.д.", 10, True),
+                ("+30 дн.", 30, False),
+            ],
             start=1,
         ):
             quick_dates.grid_columnconfigure(idx, weight=1)
@@ -7476,13 +8226,13 @@ class LegalPlannerApp(ctk.CTk):
                 height=23,
                 corner_radius=6,
                 border_width=1,
-                border_color=("#94a3b8", "#334155"),
+                border_color=("#c3afe2", "#473a66") if is_biz else ("#94a3b8", "#334155"),
                 bg_color=SCROLL_BG,
-                font=ctk.CTkFont(size=11),
-                fg_color=("#ffffff", "#1e293b"),
-                hover_color=("#dbeafe", "#334155"),
-                text_color=("#0f172a", "#f8fafc"),
-                command=lambda d=delta: self._apply_quick_deadline(d),
+                font=ctk.CTkFont(size=11, weight="bold" if is_biz else "normal"),
+                fg_color=("#f1ebfa", "#241d36") if is_biz else ("#ffffff", "#1e293b"),
+                hover_color=("#e3d6f6", "#31274a") if is_biz else ("#dbeafe", "#334155"),
+                text_color=("#5b21b6", "#d8b4fe") if is_biz else ("#0f172a", "#f8fafc"),
+                command=lambda d=delta, b=is_biz: self._apply_quick_deadline(d, business_days=b),
             )
             qbtn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 1 else 4, 0))
             self._card_bg_widgets.append(qbtn)
@@ -8070,6 +8820,69 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_add_subtask.grid(row=0, column=1, sticky="n")
         self._detail_bg_widgets.append(self.btn_add_subtask)
 
+        sub_dl_row = ctk.CTkFrame(add_row, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        sub_dl_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self._detail_bg_frames.append(sub_dl_row)
+
+        lbl_sdl = ctk.CTkLabel(
+            sub_dl_row,
+            text="Срок этапа (необяз.):",
+            font=ctk.CTkFont(size=11),
+            fg_color=SCROLL_BG,
+            bg_color=SCROLL_BG,
+            text_color=("#475569", "#94a3b8"),
+        )
+        lbl_sdl.pack(side="left", padx=(0, 6))
+        self._detail_bg_muted_labels.append(lbl_sdl)
+
+        self.entry_new_subtask_deadline = ctk.CTkEntry(
+            sub_dl_row,
+            width=102,
+            height=25,
+            corner_radius=6,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            bg_color=SCROLL_BG,
+            placeholder_text="ДД.ММ.ГГГГ",
+            font=ctk.CTkFont(size=11),
+        )
+        self.entry_new_subtask_deadline.pack(side="left", padx=(0, 4))
+        self._bind_context_menu(self.entry_new_subtask_deadline)
+        self._detail_bg_widgets.append(self.entry_new_subtask_deadline)
+        self._detail_border_widgets.append(self.entry_new_subtask_deadline)
+
+        self.btn_pick_new_sub_dl = ctk.CTkButton(
+            sub_dl_row,
+            text="📅",
+            width=28,
+            height=25,
+            corner_radius=6,
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            text_color=("#1e40af", "#93c5fd"),
+            bg_color=SCROLL_BG,
+            command=self._pick_new_subtask_deadline,
+        )
+        self.btn_pick_new_sub_dl.pack(side="left", padx=(0, 3))
+        self._detail_bg_widgets.append(self.btn_pick_new_sub_dl)
+
+        btn_clr_nsdl = ctk.CTkButton(
+            sub_dl_row,
+            text="✕",
+            width=24,
+            height=25,
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=("#fee2e2", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            bg_color=SCROLL_BG,
+            command=lambda: self._set_new_subtask_deadline(""),
+        )
+        btn_clr_nsdl.pack(side="left")
+        self._detail_bg_widgets.append(btn_clr_nsdl)
+
         self.lbl_subtask_hint = ctk.CTkLabel(
             tab,
             text="",
@@ -8624,6 +9437,7 @@ class LegalPlannerApp(ctk.CTk):
         for key in ("active", "burning", "overdue", "procedural", "approval", "completed"):
             if key in self.dashboard_cards:
                 self.dashboard_cards[key].set_count(stats.get(key, 0))
+        self._refresh_briefing_badge()
 
     def _apply_focus_button_style(self) -> None:
         if not hasattr(self, "btn_focus_mode") or not self.btn_focus_mode.winfo_exists():
@@ -9620,6 +10434,30 @@ class LegalPlannerApp(ctk.CTk):
             lbl_sub.pack(side="left", padx=(0, 6))
             pills_list.append(lbl_sub)
 
+            if task.get("has_overdue_subtask") or task.get("has_burning_subtask"):
+                ns_ru = task.get("next_subtask_deadline_ru") or ""
+                ns_days = task.get("next_subtask_days_left")
+                if task.get("has_overdue_subtask") and ns_days is not None:
+                    ns_txt = f" ⏱ Этап: {ns_ru} (-{abs(ns_days)}д) "
+                    ns_bg, ns_fg = ("#7f1d1d", "#fecdd3") if is_dark else ("#fee2e2", "#991b1b")
+                else:
+                    d_lbl = "сег." if ns_days == 0 else f"+{ns_days}д"
+                    ns_txt = f" ⏱ Этап: {ns_ru} ({d_lbl}) "
+                    ns_bg, ns_fg = ("#78350f", "#fde68a") if is_dark else ("#fef3c7", "#92400e")
+                lbl_ns = ctk.CTkLabel(
+                    bottom_row,
+                    text=ns_txt,
+                    font=fonts["f11b"],
+                    fg_color=ns_bg,
+                    bg_color=bg,
+                    text_color=ns_fg,
+                    corner_radius=6,
+                    height=21,
+                    cursor="hand2",
+                )
+                lbl_ns.pack(side="left", padx=(0, 6))
+                pills_list.append(lbl_ns)
+
             att_cnt = int(task.get("attachments_count") or 0)
             lbl_files: Optional[ctk.CTkLabel] = None
             if att_cnt > 0:
@@ -9879,6 +10717,9 @@ class LegalPlannerApp(ctk.CTk):
             if not self._get_new_subtask_text():
                 self._show_subtask_placeholder()
         self.btn_add_subtask.configure(state=state)
+        if hasattr(self, 'entry_new_subtask_deadline'):
+            self.entry_new_subtask_deadline.configure(state=state)
+            self.btn_pick_new_sub_dl.configure(state=state)
         self.lbl_subtask_hint.configure(text=hint)
         if hint:
             self.lbl_subtask_hint.grid()
@@ -9922,7 +10763,7 @@ class LegalPlannerApp(ctk.CTk):
             on_select=self._set_deadline_text,
         )
 
-    def _apply_quick_deadline(self, delta_days: int) -> None:
+    def _apply_quick_deadline(self, delta_days: int, business_days: bool = False) -> None:
         if delta_days == 0:
             target = date.today()
         else:
@@ -9933,8 +10774,15 @@ class LegalPlannerApp(ctk.CTk):
                     base_dt = datetime.strptime(raw, DATE_FORMAT_RU).date()
                 except ValueError:
                     base_dt = date.today()
-            target = base_dt + timedelta(days=delta_days)
+            if business_days:
+                target = add_business_days_ru(base_dt, delta_days)
+            else:
+                target = base_dt + timedelta(days=delta_days)
         self._set_deadline_text(target.strftime(DATE_FORMAT_RU))
+        if business_days:
+            self._set_status(
+                f"Срок рассчитан с учётом выходных и праздников РФ (+{delta_days} р.д.): {target.strftime(DATE_FORMAT_RU)}"
+            )
 
     def _parse_task_id_field(self, allow_empty: bool) -> Optional[int]:
         raw = self.entry_task_id.get().strip()
@@ -10217,9 +11065,12 @@ class LegalPlannerApp(ctk.CTk):
         new_title: str,
         new_comment: str = "",
         target_index: Optional[int] = None,
+        new_deadline: Optional[str] = None,
     ) -> None:
         try:
-            task_id = self.db.update_subtask(subtask_id, new_title, comment=new_comment)
+            task_id = self.db.update_subtask(
+                subtask_id, new_title, comment=new_comment, deadline=new_deadline
+            )
             if task_id is None:
                 return
             moved = False
@@ -10527,6 +11378,38 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda sid=sub_id, v=var: self._toggle_subtask(sid, v.get()),
             )
             cb.grid(row=0, column=1, sticky="w")
+
+            sub_dl_ru = sub.get("deadline_ru") or ""
+            is_dark_m = self.appearance_mode == "Dark"
+            if sub_dl_ru:
+                if sub.get("is_overdue"):
+                    sdl_bg, sdl_fg = ("#7f1d1d", "#fecdd3") if is_dark_m else ("#fee2e2", "#991b1b")
+                    sdl_lbl = f" ⏱ {sub_dl_ru} (-{abs(int(sub['days_left']))}д) "
+                elif sub.get("is_burning"):
+                    sdl_bg, sdl_fg = ("#78350f", "#fde68a") if is_dark_m else ("#fef3c7", "#92400e")
+                    d_tag = "сег." if sub["days_left"] == 0 else f"+{sub['days_left']}д"
+                    sdl_lbl = f" ⏱ {sub_dl_ru} ({d_tag}) "
+                else:
+                    sdl_bg, sdl_fg = ("#1e3a5f", "#93c5fd") if is_dark_m else ("#e8f1fc", "#1e40af")
+                    sdl_lbl = f" 📅 {sub_dl_ru} "
+            else:
+                sdl_bg, sdl_fg = ("#1a2230", "#64748b") if is_dark_m else ("#f1f5f9", "#64748b")
+                sdl_lbl = " + срок "
+
+            lbl_sub_dl = ctk.CTkLabel(
+                top_bar,
+                text=sdl_lbl,
+                font=fonts["f10b"] if sub_dl_ru else fonts["f10"],
+                fg_color=sdl_bg,
+                bg_color=item_bg,
+                text_color=sdl_fg,
+                corner_radius=5,
+                height=21,
+                cursor="hand2",
+            )
+            lbl_sub_dl.grid(row=0, column=2, sticky="w", padx=(8, 4))
+            lbl_sub_dl.bind("<Button-1>", lambda _e, sid=sub_id, cur=sub_dl_ru: self._pick_existing_subtask_deadline(sid, cur))
+            lbl_sub_dl.bind("<MouseWheel>", _forward_wheel, add="+")
 
             actions_box = tk.Frame(top_bar, bg=item_bg, bd=0, highlightthickness=0)
             actions_box.grid(row=0, column=3, sticky="e")
@@ -10967,8 +11850,15 @@ class LegalPlannerApp(ctk.CTk):
         if not text:
             return
         try:
-            self.db.add_subtask(self.current_task_id, text)
+            sub_dl = (
+                self.entry_new_subtask_deadline.get().strip()
+                if hasattr(self, "entry_new_subtask_deadline")
+                else ""
+            )
+            self.db.add_subtask(self.current_task_id, text, deadline=sub_dl)
             self.txt_new_subtask.delete("1.0", "end")
+            if hasattr(self, "entry_new_subtask_deadline"):
+                self.entry_new_subtask_deadline.delete(0, "end")
             self._subtask_placeholder_active = False
             self._last_subtask_input_height = SUBTASK_INPUT_MIN_HEIGHT
             self.txt_new_subtask.configure(height=SUBTASK_INPUT_MIN_HEIGHT)
@@ -10984,14 +11874,14 @@ class LegalPlannerApp(ctk.CTk):
         if task_id is None:
             return
         self._render_subtasks(task_id, keep_scroll=True)
-        self._sync_tree_subtasks_cell(task_id)
+        self._refresh_all(keep_selection_id=task_id, keep_scroll=True)
 
     def _delete_subtask(self, subtask_id: int) -> None:
         task_id = self.db.delete_subtask(subtask_id)
         if task_id is None:
             return
         self._render_subtasks(task_id, keep_scroll=True)
-        self._sync_tree_subtasks_cell(task_id)
+        self._refresh_all(keep_selection_id=task_id, keep_scroll=True)
 
     # -------------------------------------------------------------------------
     # Вкладка 3: Документы и вложения (attachments)
@@ -11487,6 +12377,87 @@ class LegalPlannerApp(ctk.CTk):
                 "Ошибка открытия окна переноса",
                 f"Не удалось открыть окно «Перенос / Облако»:\n{exc}",
             )
+
+    def _refresh_briefing_badge(self) -> None:
+        if not hasattr(self, "btn_briefing") or not self.btn_briefing.winfo_exists():
+            return
+        try:
+            bdata = self.db.get_morning_briefing_data()
+            cnt = int(bdata.get("total_attention") or 0)
+            self.btn_briefing.configure(text=f"🔔 Брифинг ({cnt})" if cnt > 0 else "🔔 Брифинг")
+        except Exception:
+            pass
+
+    def _open_calendar_dialog(self) -> None:
+        CalendarOverviewDialog(self)
+
+    def _open_morning_briefing(self) -> None:
+        MorningBriefingDialog(self)
+
+    def _maybe_show_startup_briefing(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self.db.get_setting("show_morning_briefing_on_startup", "1").strip() == "0":
+            return
+        try:
+            bdata = self.db.get_morning_briefing_data()
+            if int(bdata.get("total_attention") or 0) > 0:
+                MorningBriefingDialog(self)
+        except Exception:
+            pass
+
+    def _navigate_to_task(self, task_id: int, target_tab: Optional[str] = None) -> None:
+        """Открывает конкретную задачу (при необходимости сбрасывая скрывающие фильтры) и нужную вкладку."""
+        task = self.db.get_task_by_id(task_id)
+        if task is None:
+            return
+        if task_id not in self._displayed_tasks_by_id:
+            self.var_search.set("")
+            self.var_filter_cat.set("Все")
+            self.var_filter_status.set("Все")
+            self.var_filter_prio.set("Все")
+            self.focus_mode = False
+            self._apply_focus_button_style()
+            self._apply_created_months_preset(None, refresh=False)
+            if task.get("is_completed"):
+                self.task_view_mode = "Выполненные"
+                self.seg_view_mode.set("Выполненные")
+                self.active_dashboard_filter = "completed"
+            else:
+                self.task_view_mode = "Активные"
+                self.seg_view_mode.set("Активные")
+                self.active_dashboard_filter = "all"
+            self._refresh_all(keep_selection_id=task_id, keep_scroll=False)
+        else:
+            self._select_tree_row_by_id(task_id)
+        self._load_task_into_detail(task_id)
+        if target_tab and target_tab in (self.TAB_CARD, self.TAB_SUBTASKS, self.TAB_DOCS, self.TAB_LOGS):
+            self.tabview.set(target_tab)
+            self._on_detail_tab_changed()
+
+    def _set_new_subtask_deadline(self, val: str) -> None:
+        if hasattr(self, "entry_new_subtask_deadline") and self.entry_new_subtask_deadline.winfo_exists():
+            self.entry_new_subtask_deadline.delete(0, "end")
+            if val:
+                self.entry_new_subtask_deadline.insert(0, val)
+
+    def _pick_new_subtask_deadline(self) -> None:
+        cur = self.entry_new_subtask_deadline.get().strip() if hasattr(self, "entry_new_subtask_deadline") else ""
+        DatePickerDialog(parent=self, initial_date_str=cur, on_select=self._set_new_subtask_deadline)
+
+    def _pick_existing_subtask_deadline(self, subtask_id: int, current_ru: str) -> None:
+        def _on_picked(new_val: str) -> None:
+            try:
+                tid = self.db.update_subtask_deadline(subtask_id, new_val)
+                if tid is not None:
+                    self._render_subtasks(tid, keep_scroll=True)
+                    self._refresh_all(keep_selection_id=tid, keep_scroll=True)
+                    self._set_status(
+                        f"Промежуточный срок этапа обновлён: {new_val or 'снят'} (задача #{tid})."
+                    )
+            except ValueError as exc:
+                messagebox.showwarning("Некорректная дата", str(exc))
+        DatePickerDialog(parent=self, initial_date_str=current_ru, on_select=_on_picked)
 
     def _open_database_settings(self) -> None:
         dlg = getattr(self, "_active_sync_dialog", None)

@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=3.6"
+if not defined APP_VERSION set "APP_VERSION=3.7"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="3.7" goto :write_v37_msg
 if "%APP_VERSION%"=="3.6" goto :write_v36_msg
 if "%APP_VERSION%"=="3.5" goto :write_v35_msg
 if "%APP_VERSION%"=="3.4" goto :write_v34_msg
@@ -95,6 +96,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v37_msg
+echo Release v3.7: Smart deadline control (subtask deadlines, Calendar of Affairs, Morning Briefing and Russian business-days calculator)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v3.7:>> "%COMMIT_MSG_FILE%"
+echo - feat(subtasks): add intermediate deadlines per subtask (subtasks.deadline migration), quick picker in add/edit dialogs, clickable deadline badges on stage cards and urgent stage alerts on registry cards and HTML/Excel reports>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): add interactive visual Calendar of Affairs (CalendarOverviewDialog) displaying task and subtask deadlines by month with direct one-click jump to tasks>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): add Morning Briefing dialog (overdue tasks, burning tasks, urgent intermediate stages and awaiting-response counter) with live badge and optional startup popup>> "%COMMIT_MSG_FILE%"
+echo - feat(dates): add Russian federal holidays and working-days calculator (Art. 112 LC RF) to DatePickerDialog and quick deadline buttons (+3, +5, +10 working days)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 3.7, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v36_msg
