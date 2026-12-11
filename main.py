@@ -771,6 +771,11 @@ class DistinctButtonGroup(ctk.CTkFrame):
         self._button_icons[value] = (active_icon, inactive_icon)
         self._refresh_visuals()
 
+    def set_button_tooltip(self, value: str, tip: Any) -> None:
+        btn = self._buttons.get(value)
+        if btn is not None:
+            attach_tooltip(btn, tip)
+
     def _refresh_visuals(self) -> None:
         mode_key = "Dark" if self._theme_mode == "Dark" else "Light"
         for val, btn in self._buttons.items():
@@ -926,6 +931,11 @@ class DistinctTabView(ctk.CTkFrame):
         self._tab_icons[name] = (active_icon, inactive_icon)
         self._refresh_tab_buttons()
 
+    def set_tab_tooltip(self, name: str, tip: Any) -> None:
+        btn = self._tab_buttons.get(name)
+        if btn is not None:
+            attach_tooltip(btn, tip)
+
     def set_tab_label(self, name: str, display_text: str) -> None:
         btn = self._tab_buttons.get(name)
         if btn is not None and btn.winfo_exists():
@@ -1043,6 +1053,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("bold"),
         )
         btn_b.pack(side="left", padx=(0, 3))
+        attach_tooltip(btn_b, "Полужирный шрифт (Ctrl+B)\nВыделить выбранный фрагмент жирным начертанием")
         self._controls.append(btn_b)
 
         btn_i = ctk.CTkButton(
@@ -1059,6 +1070,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("italic"),
         )
         btn_i.pack(side="left", padx=(0, 3))
+        attach_tooltip(btn_i, "Курсив (Ctrl+I)\nВыделить выбранный фрагмент курсивным начертанием")
         self._controls.append(btn_i)
 
         btn_u = ctk.CTkButton(
@@ -1075,6 +1087,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("underline"),
         )
         btn_u.pack(side="left", padx=(0, 7))
+        attach_tooltip(btn_u, "Подчёркивание (Ctrl+U)\nПодчеркнуть выделенный фрагмент текста")
         self._controls.append(btn_u)
 
         self._labels: list[ctk.CTkLabel] = []
@@ -1101,6 +1114,7 @@ class RichTextToolbar(ctk.CTkFrame):
                 command=lambda ck=color_key: self._apply("highlight", ck),
             )
             sw.pack(side="left", padx=(0, 3))
+            attach_tooltip(sw, f"{_label}\nПодсветить выделенный фрагмент цветом")
             self._controls.append(sw)
 
         btn_no_hl = ctk.CTkButton(
@@ -1117,6 +1131,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("clear_highlight"),
         )
         btn_no_hl.pack(side="left", padx=(2, 4))
+        attach_tooltip(btn_no_hl, "Снять цветной маркер\nУбрать цветовую заливку с выделенного фрагмента")
         self._controls.append(btn_no_hl)
 
         btn_clear = ctk.CTkButton(
@@ -1133,6 +1148,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("clear_all"),
         )
         btn_clear.pack(side="left")
+        attach_tooltip(btn_clear, "Сбросить всё форматирование\nОчистить жирность, курсив, подчёркивание и маркеры у выделения")
         self._controls.append(btn_clear)
 
         if not compact:
@@ -2195,6 +2211,278 @@ def open_path_in_os(path: str) -> None:
             "Ошибка открытия",
             f"Не удалось открыть объект:\n{path}\n\nСистемная ошибка: {exc}",
         )
+
+
+# =============================================================================
+# Единая система всплывающих подсказок для всех кнопок планера (v4.4)
+# =============================================================================
+
+class ButtonTooltipManager:
+    """
+    Управляет всплывающими подсказками при наведении курсора на любые кнопки
+    и интерактивные элементы планера (с защитой от мерцания на дочерних Canvas/Label
+    CustomTkinter, поддержкой динамических подсказок и автоматическим fallback для всех кнопок).
+    """
+
+    def __init__(self) -> None:
+        self._registry: dict[str, Any] = {}
+        self._after_id: Optional[str] = None
+        self._tip_win: Optional[tk.Toplevel] = None
+        self._active_owner_path: Optional[str] = None
+        self._last_xy: tuple[int, int] = (0, 0)
+        self._get_theme: Callable[[], str] = lambda: "Dark"
+        self._root: Optional[tk.Misc] = None
+
+    def bind_app(self, root_app: tk.Misc, get_theme: Callable[[], str]) -> None:
+        self._root = root_app
+        self._get_theme = get_theme
+        root_app.bind_all("<Enter>", self._on_global_enter, add="+")
+        root_app.bind_all("<Leave>", self._on_global_leave, add="+")
+        root_app.bind_all("<ButtonPress>", lambda _e: self.hide(), add="+")
+        root_app.bind_all("<MouseWheel>", lambda _e: self.hide(), add="+")
+        root_app.bind("<Unmap>", lambda _e: self.hide(), add="+")
+        root_app.bind("<FocusOut>", lambda _e: self.hide(), add="+")
+
+    def register(self, widget: tk.Misc, tip: Any) -> None:
+        if widget is None:
+            return
+        try:
+            w_path = str(widget)
+        except Exception:
+            return
+        self._registry[w_path] = tip
+        self._bind_subtree(widget, w_path)
+        try:
+            widget.after_idle(lambda w=widget, p=w_path: self._bind_subtree(w, p))
+        except Exception:
+            pass
+
+    def _bind_subtree(self, widget: tk.Misc, owner_path: str) -> None:
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+        if not getattr(widget, "_lp_tip_bound", False):
+            setattr(widget, "_lp_tip_bound", True)
+            setattr(widget, "_lp_tip_owner", owner_path)
+            widget.bind("<Enter>", lambda e, p=owner_path: self._on_owner_enter(e, p), add="+")
+            widget.bind("<Motion>", lambda e: self._on_owner_motion(e), add="+")
+            widget.bind("<Leave>", lambda e, p=owner_path: self._on_owner_leave(e, p), add="+")
+            widget.bind("<ButtonPress>", lambda _e: self.hide(), add="+")
+            if str(widget) == owner_path:
+                widget.bind("<Destroy>", lambda _e, p=owner_path: self._on_owner_destroy(p), add="+")
+        try:
+            for child in widget.winfo_children():
+                self._bind_subtree(child, owner_path)
+        except Exception:
+            pass
+
+    def _on_owner_destroy(self, owner_path: str) -> None:
+        self._registry.pop(owner_path, None)
+        if self._active_owner_path == owner_path:
+            self.hide()
+
+    def _resolve_owner_from_widget(self, w: Any) -> Optional[str]:
+        cur = w
+        while cur is not None:
+            try:
+                p = str(cur)
+            except Exception:
+                break
+            if p in self._registry:
+                return p
+            owner = getattr(cur, "_lp_tip_owner", None)
+            if owner and owner in self._registry:
+                return owner
+            if isinstance(cur, ctk.CTkButton):
+                return p
+            try:
+                parent_name = cur.winfo_parent()
+                cur = cur.nametowidget(parent_name) if parent_name else None
+            except Exception:
+                break
+        return None
+
+    def _get_fallback_tip_for_button(self, btn_path: str) -> Optional[str]:
+        if self._root is None:
+            return None
+        try:
+            btn = self._root.nametowidget(btn_path)
+        except Exception:
+            return None
+        if not isinstance(btn, ctk.CTkButton):
+            return None
+        try:
+            txt = " ".join(str(btn.cget("text") or "").split()).strip()
+        except Exception:
+            txt = ""
+        if not txt:
+            return None
+        static_fallbacks = {
+            "▲": "Переместить позицию выше",
+            "▼": "Переместить позицию ниже",
+            "✎": "Редактировать запись",
+            "✕": "Очистить / удалить",
+            "●": "Выбрать цвет бейджа",
+            "«": "Предыдущий год",
+            "»": "Следующий год",
+            "‹": "Предыдущий месяц",
+            "›": "Следующий месяц",
+            "Закрыть": "Закрыть окно (Esc)",
+            "Закрыть (Esc)": "Закрыть окно (Esc)",
+            "Отмена": "Отменить действие и закрыть окно",
+        }
+        if txt in static_fallbacks:
+            return static_fallbacks[txt]
+        if txt.isdigit():
+            return f"Выбрать дату: {txt}-е число месяца"
+        return f"Действие: {txt}"
+
+    def _on_global_enter(self, event: tk.Event) -> None:
+        owner_path = self._resolve_owner_from_widget(event.widget)
+        if owner_path is not None:
+            self._on_owner_enter(event, owner_path)
+
+    def _on_global_leave(self, event: tk.Event) -> None:
+        if self._active_owner_path is not None:
+            self._on_owner_leave(event, self._active_owner_path)
+
+    def _on_owner_enter(self, event: tk.Event, owner_path: str) -> None:
+        self._last_xy = (getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+        if owner_path == self._active_owner_path and (self._tip_win is not None or self._after_id is not None):
+            return
+        self.hide()
+        self._active_owner_path = owner_path
+        root_w = self._root or event.widget
+        try:
+            self._after_id = root_w.after(400, lambda p=owner_path: self._show(p))
+        except Exception:
+            self._after_id = None
+
+    def _on_owner_motion(self, event: tk.Event) -> None:
+        self._last_xy = (getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+
+    def _on_owner_leave(self, event: tk.Event, owner_path: str) -> None:
+        if self._active_owner_path != owner_path:
+            return
+        try:
+            xr = getattr(event, "x_root", -1)
+            yr = getattr(event, "y_root", -1)
+            under = event.widget.winfo_containing(xr, yr)
+            if under is not None:
+                under_path = str(under)
+                if under_path == owner_path or under_path.startswith(owner_path + "."):
+                    return
+        except Exception:
+            pass
+        self.hide()
+
+    def hide(self) -> None:
+        if self._after_id is not None and self._root is not None:
+            try:
+                self._root.after_cancel(self._after_id)
+            except Exception:
+                pass
+        self._after_id = None
+        self._active_owner_path = None
+        if self._tip_win is not None:
+            try:
+                if self._tip_win.winfo_exists():
+                    self._tip_win.destroy()
+            except Exception:
+                pass
+            self._tip_win = None
+
+    def _show(self, owner_path: str) -> None:
+        self._after_id = None
+        if self._active_owner_path != owner_path:
+            return
+        if self._root is not None:
+            try:
+                target_w = self._root.nametowidget(owner_path)
+                if not target_w.winfo_exists() or not target_w.winfo_ismapped():
+                    return
+            except Exception:
+                return
+
+        tip_entry = self._registry.get(owner_path)
+        if callable(tip_entry):
+            try:
+                tip_text = str(tip_entry() or "").strip()
+            except Exception:
+                tip_text = ""
+        elif isinstance(tip_entry, str):
+            tip_text = tip_entry.strip()
+        else:
+            tip_text = self._get_fallback_tip_for_button(owner_path) or ""
+
+        if not tip_text:
+            return
+
+        theme = self._get_theme()
+        if theme == "Light":
+            bg, fg, muted, border = "#ffffff", "#0f172a", "#475569", "#94a3b8"
+        else:
+            bg, fg, muted, border = "#1b2230", "#f8fafc", "#cbd5e1", "#3b4c68"
+
+        parent_win = self._root if self._root is not None else None
+        if parent_win is None:
+            return
+
+        win = tk.Toplevel(parent_win)
+        win.wm_overrideredirect(True)
+        try:
+            win.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        frame = tk.Frame(win, bg=bg, highlightbackground=border, highlightthickness=1, padx=9, pady=6)
+        frame.pack(fill="both", expand=True)
+
+        lines = [ln.strip() for ln in tip_text.splitlines() if ln.strip()]
+        tk.Label(
+            frame,
+            text=lines[0],
+            bg=bg,
+            fg=fg,
+            font=("Segoe UI", 9, "bold"),
+            justify="left",
+            anchor="w",
+            wraplength=340,
+        ).pack(anchor="w")
+
+        if len(lines) > 1:
+            tk.Label(
+                frame,
+                text="\n".join(lines[1:]),
+                bg=bg,
+                fg=muted,
+                font=("Segoe UI", 8),
+                justify="left",
+                anchor="w",
+                wraplength=340,
+            ).pack(anchor="w", pady=(2, 0))
+
+        win.update_idletasks()
+        tw = win.winfo_reqwidth()
+        th = win.winfo_reqheight()
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        x = min(self._last_xy[0] + 14, max(10, sw - tw - 12))
+        y = self._last_xy[1] + 20
+        if y + th > sh - 16:
+            y = max(10, self._last_xy[1] - th - 10)
+        win.wm_geometry(f"+{x}+{y}")
+        self._tip_win = win
+
+
+_GLOBAL_TOOLTIP_MANAGER = ButtonTooltipManager()
+
+
+def attach_tooltip(widget: tk.Misc, text_or_fn: Any) -> None:
+    """Назначает всплывающую подсказку при наведении курсора на кнопку или элемент управления."""
+    _GLOBAL_TOOLTIP_MANAGER.register(widget, text_or_fn)
 
 
 # =============================================================================
@@ -11325,6 +11613,7 @@ class LegalPlannerApp(ctk.CTk):
 
         super().__init__()
         apply_window_icon(self, is_root=True)
+        _GLOBAL_TOOLTIP_MANAGER.bind_app(self, lambda: self.appearance_mode)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.current_task_id: Optional[int] = None
@@ -11740,6 +12029,10 @@ class LegalPlannerApp(ctk.CTk):
         self._ver_pill_lbl.pack(padx=11, pady=1)
         self._ver_pill_frame.bind("<Button-1>", lambda _e: self._open_user_guide())
         self._ver_pill_lbl.bind("<Button-1>", lambda _e: self._open_user_guide())
+        attach_tooltip(
+            self._ver_pill_frame,
+            f"Версия LegalPlanner v{APP_VERSION}\nНажмите, чтобы открыть руководство пользователя и историю изменений",
+        )
 
         ctk.CTkLabel(
             title_text_col,
@@ -11753,7 +12046,7 @@ class LegalPlannerApp(ctk.CTk):
         buttons_box.grid(row=0, column=1, sticky="e")
 
         # 1. Главная CTA-кнопка — благородный изумрудно-шалфейный акцент
-        ctk.CTkButton(
+        btn_new_task = ctk.CTkButton(
             buttons_box,
             text="Новая",
             image=get_ui_icon("plus", "white", 16),
@@ -11768,10 +12061,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#15803d", "#34a86e"),
             text_color=("#ffffff", "#ecfdf5"),
             command=self._start_new_task,
-        ).pack(side="left", padx=(0, 7))
+        )
+        btn_new_task.pack(side="left", padx=(0, 7))
+        attach_tooltip(
+            btn_new_task,
+            "Создать новую задачу\nОткрыть чистую карточку дела с автоматическим подбором свободного ID",
+        )
 
         # 1а. Шаблоны дел — оливково-льняная пастель
-        ctk.CTkButton(
+        btn_templates = ctk.CTkButton(
             buttons_box,
             text="Шаблоны",
             image=get_ui_icon("templates", "olive", 16),
@@ -11786,10 +12084,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#c2ce9b", "#454f33"),
             text_color=("#3f6212", "#bef264"),
             command=self._open_templates_dialog,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_templates.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_templates,
+            "Библиотека и редактор шаблонов\nСоздание типовых дел с готовыми этапами, расчётом сроков РФ и импортом/экспортом .json",
+        )
 
         # 1б. Справочники планера — индиго-пастель (v4.3)
-        ctk.CTkButton(
+        btn_directories = ctk.CTkButton(
             buttons_box,
             text="Справочники",
             image=get_ui_icon("book", "indigo", 16),
@@ -11804,10 +12107,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#b4bfe8", "#3c4673"),
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_directories_dialog,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_directories.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_directories,
+            "Редактор справочников планера\nУправление категориями, статусами, приоритетами, контрагентами/объектами и цветами бейджей",
+        )
 
-        # 1б. Календарь дел — мятно-зелёная пастель
-        ctk.CTkButton(
+        # 1в. Календарь дел — мятно-зелёная пастель
+        btn_calendar = ctk.CTkButton(
             buttons_box,
             text="Календарь",
             image=get_ui_icon("calendar", "green", 16),
@@ -11822,9 +12130,14 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9ecfb6", "#2d5246"),
             text_color=("#166534", "#86efac"),
             command=self._open_calendar_dialog,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_calendar.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_calendar,
+            "Календарь дел и промежуточных сроков\nОбзор дедлайнов задач и этапов по месяцам с учётом выходных и праздников РФ",
+        )
 
-        # 1в. Утренний брифинг — янтарно-кремовая пастель
+        # 1г. Утренний брифинг — янтарно-кремовая пастель
         self.btn_briefing = ctk.CTkButton(
             buttons_box,
             text="Брифинг",
@@ -11842,13 +12155,17 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_morning_briefing,
         )
         self.btn_briefing.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            self.btn_briefing,
+            "Утренний брифинг юрисконсульта\nСводка на сегодня: просрочка, горящие сроки (≤ 3 дн.), срочные этапы и ожидание ответов",
+        )
 
         sep1 = ctk.CTkFrame(buttons_box, width=1, height=26, fg_color=DIVIDER_BG)
         sep1.pack(side="left", padx=(0, 5))
         self._divider_frames.append(sep1)
 
         # 2. Excel (.xlsx) — небесно-голубая пастель
-        ctk.CTkButton(
+        btn_excel = ctk.CTkButton(
             buttons_box,
             text="Excel",
             image=get_ui_icon("excel", "blue", 16),
@@ -11863,10 +12180,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9ebce4", "#304a6e"),
             text_color=("#1e40af", "#93c5fd"),
             command=self._export_excel,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_excel.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_excel,
+            "Управленческий отчёт Excel (.xlsx)\nВыгрузка 3-листовой книги с KPI-дашбордом, диаграммами, реестром задач и этапами",
+        )
 
         # 3. Печать (HTML) — пыльно-лавандовая пастель
-        ctk.CTkButton(
+        btn_print_html = ctk.CTkButton(
             buttons_box,
             text="Печать",
             image=get_ui_icon("print", "violet", 16),
@@ -11881,10 +12203,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#c3afe2", "#473a66"),
             text_color=("#5b21b6", "#d8b4fe"),
             command=self._export_html,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_print_html.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_print_html,
+            "Печать сводного реестра (HTML / A4)\nСформировать печатную форму текущей выборки задач и открыть в браузере",
+        )
 
         # 4. Бэкап (.zip) — бирюзово-дымчатая пастель
-        ctk.CTkButton(
+        btn_backup = ctk.CTkButton(
             buttons_box,
             text="Бэкап",
             image=get_ui_icon("backup", "teal", 16),
@@ -11899,10 +12226,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9acbd2", "#2b505d"),
             text_color=("#0e7490", "#67e8f9"),
             command=self._create_backup,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_backup.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_backup,
+            "Резервные копии (.zip) и очистка backups/\nСоздание полного архива базы данных и вложений, ручная и автоочистка старых копий",
+        )
 
         # 5. Перенос / Облако — персиково-кремовая пастель
-        ctk.CTkButton(
+        btn_sync = ctk.CTkButton(
             buttons_box,
             text="Перенос",
             image=get_ui_icon("sync", "peach", 16),
@@ -11917,10 +12249,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#e3ba9f", "#5a3e35"),
             text_color=("#9a3412", "#fdba74"),
             command=self._open_portable_sync,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_sync.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_sync,
+            "Перенос на носитель, другой ПК или в облако\nДвусторонняя синхронизация с USB-флешкой, внешним диском, папкой облака и Яндекс.Диском",
+        )
 
         # 6. База данных — мягкая индиго-дымчатая пастель
-        ctk.CTkButton(
+        btn_db = ctk.CTkButton(
             buttons_box,
             text="База",
             image=get_ui_icon("database", "indigo", 16),
@@ -11935,7 +12272,12 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#b4bfe8", "#3c4673"),
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_database_settings,
-        ).pack(side="left", padx=(0, 5))
+        )
+        btn_db.pack(side="left", padx=(0, 5))
+        attach_tooltip(
+            btn_db,
+            "Управление базой данных и безопасностью\nПодключение и перенос .db, восстановление из .zip, защита входа PIN/паролем",
+        )
 
         # 7. Переключатель темы — тёплая песочная пастель (динамическая иконка луна / солнце)
         initial_theme_btn_text = "Тёмная" if self.appearance_mode == "Light" else "Светлая"
@@ -11957,6 +12299,14 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_theme,
         )
         self.btn_theme.pack(side="left")
+        attach_tooltip(
+            self.btn_theme,
+            lambda: (
+                "Переключить на Тёмную тему\nОформление интерфейса в приглушённых тёмных тонах"
+                if self.appearance_mode == "Light"
+                else "Переключить на Светлую тему\nОформление интерфейса в нейтрально-пастельных светлых тонах"
+            ),
+        )
 
         # 2. Интерактивные KPI-карточки с мягкой пастельной заливкой в тон реестру
         cards_row = ctk.CTkFrame(top_container, fg_color="transparent")
@@ -12018,6 +12368,14 @@ class LegalPlannerApp(ctk.CTk):
                 },
             ),
         ]
+        kpi_tooltips = {
+            "active": "Фильтр: Все в работе\nПоказать все незавершённые задачи (повторный клик снимает фильтр)",
+            "burning": "Фильтр: Горит (≤ 3 дн.)\nПоказать задачи, срок исполнения которых наступает сегодня или в ближайшие 3 дня",
+            "overdue": "Фильтр: Просрочено\nПоказать активные задачи с истёкшим сроком исполнения",
+            "procedural": "Фильтр: Процессуальный срок\nПоказать задачи с критическим процессуальным приоритетом",
+            "approval": "Фильтр: На согласовании\nПоказать дела, находящиеся на согласовании",
+            "completed": "Раздел: Выполненные\nОткрыть список завершённых задач (повторный клик возвращает в «Активные»)",
+        }
         for idx, (key, title, accent, p_style) in enumerate(card_specs):
             cards_row.grid_columnconfigure(idx, weight=1, uniform="kpi_cards")
             card = DashboardCard(
@@ -12031,6 +12389,8 @@ class LegalPlannerApp(ctk.CTk):
             pad_right = 0 if idx == len(card_specs) - 1 else 8
             card.grid(row=0, column=idx, sticky="ew", padx=(0, pad_right))
             self.dashboard_cards[key] = card
+            if key in kpi_tooltips:
+                attach_tooltip(card, kpi_tooltips[key])
 
         # 3. Панель поиска и фильтров (elevated-карточка)
         filter_bar = ctk.CTkFrame(
@@ -12044,9 +12404,13 @@ class LegalPlannerApp(ctk.CTk):
         filter_bar.grid_columnconfigure(0, weight=1)
         self._surface_frames.append(filter_bar)
 
+        search_box = ctk.CTkFrame(filter_bar, fg_color="transparent")
+        search_box.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=(9, 7))
+        search_box.grid_columnconfigure(0, weight=1)
+
         self.var_search = tk.StringVar()
         self.entry_search = ctk.CTkEntry(
-            filter_bar,
+            search_box,
             textvariable=self.var_search,
             placeholder_text="🔍  Поиск по задаче, контрагенту, № дела, договору, описанию или ID...",
             height=34,
@@ -12054,8 +12418,31 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=INPUT_BG,
             border_color=INPUT_BORDER,
         )
-        self.entry_search.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=(9, 7))
+        self.entry_search.grid(row=0, column=0, sticky="ew")
         self._bind_context_menu(self.entry_search)
+        self.entry_search.bind("<Escape>", lambda _e: self._clear_search_query())
+
+        self.btn_clear_search = ctk.CTkButton(
+            search_box,
+            text="✕",
+            width=32,
+            height=34,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#ffffff", "#172132"),
+            border_color=("#b2c3d9", "#2f3f59"),
+            hover_color=("#fee2e2", "#3b1720"),
+            text_color=("#64748b", "#94a3b8"),
+            text_color_disabled=("#cbd5e1", "#334155"),
+            state="disabled",
+            command=self._clear_search_query,
+        )
+        self.btn_clear_search.grid(row=0, column=1, padx=(4, 0))
+        attach_tooltip(
+            self.btn_clear_search,
+            "Очистить строку поиска (Esc)\nСбросить введённый поисковый запрос",
+        )
         self.var_search.trace_add("write", self._on_search_changed)
 
         self.var_filter_cat = tk.StringVar(value="Все")
@@ -12117,6 +12504,14 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.seg_view_mode.set_button_icons("Активные", *get_ui_icon_pair("active", "blue", 14))
         self.seg_view_mode.set_button_icons("Выполненные", *get_ui_icon_pair("check_circle", "green", 14))
+        self.seg_view_mode.set_button_tooltip(
+            "Активные",
+            "Раздел «Активные дела»\nПоказать текущие незавершённые задачи в работе",
+        )
+        self.seg_view_mode.set_button_tooltip(
+            "Выполненные",
+            "Раздел «Выполненные дела»\nПоказать архив завершённых задач со статусом «Выполнена»",
+        )
         self.seg_view_mode.grid(row=0, column=4, padx=(0, 8), pady=(9, 7))
 
         # Кнопка «Режим концентрации» — оставляет только задачи со статусом «В работе»
@@ -12134,8 +12529,16 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_focus_mode,
         )
         self.btn_focus_mode.grid(row=0, column=5, padx=(0, 8), pady=(9, 7))
+        attach_tooltip(
+            self.btn_focus_mode,
+            lambda: (
+                "Выключить режим концентрации\nВернуть прежние фильтры реестра"
+                if self.focus_mode
+                else "Режим концентрации\nОставить в списке только задачи со статусом «В работе»"
+            ),
+        )
 
-        ctk.CTkButton(
+        btn_reset_filters = ctk.CTkButton(
             filter_bar,
             text="Сбросить",
             image=get_ui_icon("reset", "slate", 14),
@@ -12149,7 +12552,12 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#e8f1fc", "#23324a"),
             text_color=("#1e293b", "#cbd5e1"),
             command=self._reset_filters,
-        ).grid(row=0, column=6, padx=(0, 10), pady=(9, 7))
+        )
+        btn_reset_filters.grid(row=0, column=6, padx=(0, 10), pady=(9, 7))
+        attach_tooltip(
+            btn_reset_filters,
+            "Сбросить все фильтры\nОчистить строку поиска, категорию, статус, приоритет и срез дашборда",
+        )
 
         # Тонкий разделитель между строками фильтров
         filter_div = ctk.CTkFrame(filter_bar, height=1, fg_color=DIVIDER_BG)
@@ -12190,7 +12598,7 @@ class LegalPlannerApp(ctk.CTk):
         self._bind_context_menu(self.entry_created_from)
         self.var_created_from.trace_add("write", self._on_created_date_filter_changed)
 
-        ctk.CTkButton(
+        btn_cal_from = ctk.CTkButton(
             date_filter_row,
             text="",
             image=get_ui_icon("calendar", "blue", 15),
@@ -12202,9 +12610,11 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=("#e8f1fc", "#172438"),
             hover_color=("#d5e6fa", "#1e314d"),
             command=self._pick_created_from_date,
-        ).grid(row=0, column=3, padx=(0, 2))
+        )
+        btn_cal_from.grid(row=0, column=3, padx=(0, 2))
+        attach_tooltip(btn_cal_from, "Выбрать начальную дату создания задачи в календаре")
 
-        ctk.CTkButton(
+        btn_clr_from = ctk.CTkButton(
             date_filter_row,
             text="✕",
             width=24,
@@ -12214,7 +12624,9 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#e2e8f0", "#263247"),
             text_color=("#64748b", "#94a3b8"),
             command=lambda: self._set_created_from_date(""),
-        ).grid(row=0, column=4, padx=(0, 12))
+        )
+        btn_clr_from.grid(row=0, column=4, padx=(0, 12))
+        attach_tooltip(btn_clr_from, "Очистить начальную дату создания («с»)")
 
         ctk.CTkLabel(
             date_filter_row,
@@ -12238,7 +12650,7 @@ class LegalPlannerApp(ctk.CTk):
         self._bind_context_menu(self.entry_created_to)
         self.var_created_to.trace_add("write", self._on_created_date_filter_changed)
 
-        ctk.CTkButton(
+        btn_cal_to = ctk.CTkButton(
             date_filter_row,
             text="",
             image=get_ui_icon("calendar", "blue", 15),
@@ -12250,9 +12662,11 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=("#e8f1fc", "#172438"),
             hover_color=("#d5e6fa", "#1e314d"),
             command=self._pick_created_to_date,
-        ).grid(row=0, column=7, padx=(0, 2))
+        )
+        btn_cal_to.grid(row=0, column=7, padx=(0, 2))
+        attach_tooltip(btn_cal_to, "Выбрать конечную дату создания задачи в календаре")
 
-        ctk.CTkButton(
+        btn_clr_to = ctk.CTkButton(
             date_filter_row,
             text="✕",
             width=24,
@@ -12262,7 +12676,9 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#e2e8f0", "#263247"),
             text_color=("#64748b", "#94a3b8"),
             command=lambda: self._set_created_to_date(""),
-        ).grid(row=0, column=8, padx=(0, 10))
+        )
+        btn_clr_to.grid(row=0, column=8, padx=(0, 10))
+        attach_tooltip(btn_clr_to, "Очистить конечную дату создания («по»)")
 
         self.lbl_date_filter_hint = ctk.CTkLabel(
             date_filter_row,
@@ -12296,9 +12712,15 @@ class LegalPlannerApp(ctk.CTk):
             )
             pbtn.pack(side="left", padx=(5, 0))
             self._date_preset_buttons[q_months] = pbtn
+            attach_tooltip(
+                pbtn,
+                "Показать все задачи за всё время без ограничения по дате создания"
+                if q_months is None
+                else f"Показать задачи, созданные за последние {q_months} мес.",
+            )
 
         # Кнопки Глобальный поиск (Ctrl+K) и Корзина с векторными Duotone-иконками
-        ctk.CTkButton(
+        btn_global_search = ctk.CTkButton(
             quick_created_box,
             text="Ctrl+K",
             image=get_ui_icon("search", "blue", 14),
@@ -12313,7 +12735,12 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#d5e6fa", "#1e314d"),
             text_color=("#1e40af", "#93c5fd"),
             command=self._open_global_search,
-        ).pack(side="left", padx=(10, 0))
+        )
+        btn_global_search.pack(side="left", padx=(10, 0))
+        attach_tooltip(
+            btn_global_search,
+            "Глобальный поиск по всему планеру (Ctrl+K)\nПоиск по карточкам, этапам, всему журналу хода работы и именам файлов",
+        )
 
         self.btn_trash = ctk.CTkButton(
             quick_created_box,
@@ -12332,6 +12759,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_trash_dialog,
         )
         self.btn_trash.pack(side="left", padx=(5, 0))
+        attach_tooltip(
+            self.btn_trash,
+            "Корзина удалённых задач\nПросмотр, восстановление в 1 клик или окончательное удаление дел (хранение 30 дней)",
+        )
 
     def _build_main_workspace(self) -> None:
         palette = THEME_PALETTES[self.appearance_mode]
@@ -12461,6 +12892,14 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.seg_registry_view.set_button_icons("Карточки", *get_ui_icon_pair("cards", "blue", 14))
         self.seg_registry_view.set_button_icons("Таблица", *get_ui_icon_pair("table", "indigo", 14))
+        self.seg_registry_view.set_button_tooltip(
+            "Карточки",
+            "Карточный вид реестра\nОтображать дела в виде наглядных пастельных карточек с бейджами и скобками связей",
+        )
+        self.seg_registry_view.set_button_tooltip(
+            "Таблица",
+            "Табличный вид реестра\nОтображать дела в виде многострочной таблицы с сортировкой по колонкам",
+        )
         self.seg_registry_view.grid(row=0, column=2, sticky="e", padx=(0, 8))
 
         self.btn_renumber_ids = ctk.CTkButton(
@@ -12480,6 +12919,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._renumber_all_tasks,
         )
         self.btn_renumber_ids.grid(row=0, column=3, sticky="e")
+        attach_tooltip(
+            self.btn_renumber_ids,
+            "Устранить пропуски в нумерации (1..N)\nПеренумеровать все задачи по порядку без пробелов с перепривязкой вложений и связей",
+        )
 
         # 1. Панель сортировки (видна в режиме «Карточки»)
         self.cards_sort_bar = ctk.CTkFrame(left_frame, fg_color="transparent")
@@ -12530,6 +12973,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_card_sort_direction,
         )
         self.btn_card_sort_dir.grid(row=0, column=2, sticky="w")
+        attach_tooltip(
+            self.btn_card_sort_dir,
+            "Изменить направление сортировки\nПереключить между прямым (по возрастанию) и обратным (по убыванию) порядком",
+        )
 
         ctk.CTkLabel(
             self.cards_sort_bar,
@@ -12680,6 +13127,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_current_task_pin,
         )
         self.btn_pin_detail.grid(row=0, column=3, sticky="e")
+        attach_tooltip(
+            self.btn_pin_detail,
+            "Закрепить / открепить дело наверху списка\nЗакреплённые задачи всегда отображаются первыми в реестре",
+        )
 
         self.tabview = DistinctTabView(
             self.right_frame,
@@ -12700,6 +13151,10 @@ class LegalPlannerApp(ctk.CTk):
         self.tab_subtasks = self.tabview.add(self.TAB_SUBTASKS, style_key="green")
         self.tab_docs = self.tabview.add(self.TAB_DOCS, style_key="amber")
         self.tab_logs = self.tabview.add(self.TAB_LOGS, style_key="violet")
+        self.tabview.set_tab_tooltip(self.TAB_CARD, "Карточка дела\nОсновные реквизиты, сроки, правовая позиция и связанные дела")
+        self.tabview.set_tab_tooltip(self.TAB_SUBTASKS, "Этапы выполнения\nЧек-лист шагов, промежуточные дедлайны и комментарии к этапам")
+        self.tabview.set_tab_tooltip(self.TAB_DOCS, "Документы и вложения\nПрикреплённые файлы, скриншоты (Ctrl+V) и папка дела")
+        self.tabview.set_tab_tooltip(self.TAB_LOGS, "Журнал хода работы\nХронологическая история действий, звонков, писем и изменений")
 
         # Раздельные вкладки-кнопки с контрастными активными/неактивными HiDPI-иконками
         self._tab_icons: dict[str, dict[str, Any]] = create_tab_icons()
@@ -12899,6 +13354,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_card_meta_collapsed,
         )
         self.btn_collapse_meta.grid(row=0, column=2, sticky="e", padx=(6, 0))
+        attach_tooltip(
+            self.btn_collapse_meta,
+            "Свернуть верхние реквизиты\nОсвободить максимум высоты для поля «Описание / Правовая позиция»",
+        )
         self._card_bg_widgets.append(self.btn_collapse_meta)
 
         self.entry_task_id = ctk.CTkEntry(
@@ -12963,6 +13422,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_counterparty_picker,
         )
         btn_pick_cp.grid(row=0, column=1, sticky="e", padx=(4, 3))
+        attach_tooltip(btn_pick_cp, "Выбрать из справочника\nОткрыть список сохранённых контрагентов, договоров и кадастровых объектов")
         self._card_bg_widgets.append(btn_pick_cp)
 
         btn_add_cp = ctk.CTkButton(
@@ -12980,6 +13440,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._quick_save_current_counterparty,
         )
         btn_add_cp.grid(row=0, column=2, sticky="e")
+        attach_tooltip(btn_add_cp, "Добавить в справочник контрагентов\nСохранить текущее значение или добавить нового контрагента / объект")
         self._card_bg_widgets.append(btn_add_cp)
 
         self.txt_entity = ctk.CTkTextbox(
@@ -13044,6 +13505,7 @@ class LegalPlannerApp(ctk.CTk):
             command=lambda: self._open_quick_add_directory("category"),
         )
         btn_quick_cat.grid(row=0, column=1)
+        attach_tooltip(btn_quick_cat, "Добавить новую категорию\nБыстро пополнить справочник категорий и выбрать её для задачи")
         self._card_bg_widgets.append(btn_quick_cat)
 
         stat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
@@ -13083,6 +13545,7 @@ class LegalPlannerApp(ctk.CTk):
             command=lambda: self._open_quick_add_directory("status"),
         )
         btn_quick_stat.grid(row=0, column=1)
+        attach_tooltip(btn_quick_stat, "Добавить новый статус\nБыстро пополнить справочник статусов и выбрать его для задачи")
         self._card_bg_widgets.append(btn_quick_stat)
 
         # Строка 6-7: Приоритет (+ кнопка добавления) | Дедлайн
@@ -13131,6 +13594,7 @@ class LegalPlannerApp(ctk.CTk):
             command=lambda: self._open_quick_add_directory("priority"),
         )
         btn_quick_prio.grid(row=0, column=1)
+        attach_tooltip(btn_quick_prio, "Добавить новый приоритет\nБыстро пополнить справочник приоритетов и выбрать его для задачи")
         self._card_bg_widgets.append(btn_quick_prio)
 
         deadline_row = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
@@ -13167,6 +13631,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_date_picker,
         )
         btn_cal.grid(row=0, column=1, padx=(0, 3))
+        attach_tooltip(btn_cal, "Открыть календарь выбора срока\nВыбор даты с учётом рабочих и праздничных дней РФ")
         self._card_bg_widgets.append(btn_cal)
 
         btn_clear_dl = ctk.CTkButton(
@@ -13184,6 +13649,7 @@ class LegalPlannerApp(ctk.CTk):
             command=lambda: self._set_deadline_text(""),
         )
         btn_clear_dl.grid(row=0, column=2)
+        attach_tooltip(btn_clear_dl, "Очистить дедлайн задачи")
         self._card_bg_widgets.append(btn_clear_dl)
 
         # Строка 8: Быстрый срок (компактная полоса на всю ширину)
@@ -13230,6 +13696,11 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda d=delta, b=is_biz: self._apply_quick_deadline(d, business_days=b),
             )
             qbtn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 1 else 4, 0))
+            attach_tooltip(
+                qbtn,
+                f"Установить дедлайн: {label} от текущей даты"
+                + (" (по производственному календарю РФ)" if is_biz else ""),
+            )
             self._card_bg_widgets.append(qbtn)
 
         # -----------------------------------------------------------------
@@ -13318,6 +13789,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._toggle_card_meta_collapsed,
         )
         self.btn_expand_meta.grid(row=0, column=1, sticky="e", padx=(6, 0))
+        attach_tooltip(
+            self.btn_expand_meta,
+            "Развернуть реквизиты\nПоказать поля контрагента, категории, статуса, приоритета и дедлайна",
+        )
 
         self._coll_lbl_title = ctk.CTkLabel(
             self.card_collapsed_bar,
@@ -13378,6 +13853,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_description_modal,
         )
         btn_open_desc_modal.grid(row=0, column=1, sticky="e")
+        attach_tooltip(
+            btn_open_desc_modal,
+            "Открыть расширенный редактор\nПолноэкранное окно для просмотра, форматирования и копирования правовой позиции",
+        )
         self._card_bg_widgets.append(btn_open_desc_modal)
 
         self.txt_description = ctk.CTkTextbox(
@@ -13450,6 +13929,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_link_task_dialog,
         )
         self.btn_add_link.grid(row=0, column=2, sticky="e", padx=(6, 0))
+        attach_tooltip(
+            self.btn_add_link,
+            "Связать с другим делом\nСоздать двунаправленную связь с визуальной скобкой и переходом в 1 клик",
+        )
         self._card_bg_widgets.append(self.btn_add_link)
 
         # -----------------------------------------------------------------
@@ -13477,6 +13960,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._save_current_task,
         )
         self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        attach_tooltip(
+            self.btn_save_task,
+            "Сохранить изменения в карточке задачи\nЗаписать обновлённые реквизиты, статус, дедлайн и описание в базу данных",
+        )
         self._card_bg_widgets.append(self.btn_save_task)
 
         self.btn_duplicate_task = ctk.CTkButton(
@@ -13497,6 +13984,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._duplicate_current_task,
         )
         self.btn_duplicate_task.grid(row=0, column=1, padx=(0, 5))
+        attach_tooltip(
+            self.btn_duplicate_task,
+            "Дублировать (клонировать) задачу\nСоздать копию текущего дела с переносом этапов и настройкой срока",
+        )
         self._card_bg_widgets.append(self.btn_duplicate_task)
 
         self.btn_print_card = ctk.CTkButton(
@@ -13517,6 +14008,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._print_task_card,
         )
         self.btn_print_card.grid(row=0, column=2, padx=(0, 5))
+        attach_tooltip(
+            self.btn_print_card,
+            "Печать карточки задачи (HTML / A4)\nСформировать полную карточку дела с этапами и журналом для доклада руководству",
+        )
         self._card_bg_widgets.append(self.btn_print_card)
 
         self.btn_delete_task = ctk.CTkButton(
@@ -13537,6 +14032,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._delete_current_task,
         )
         self.btn_delete_task.grid(row=0, column=3)
+        attach_tooltip(
+            self.btn_delete_task,
+            "Удалить задачу в Корзину\nПереместить дело в корзину (хранится 30 дней с возможностью восстановления)",
+        )
         self._card_bg_widgets.append(self.btn_delete_task)
 
         # Применяем начальное состояние свернутости реквизитов
@@ -13886,6 +14385,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._add_subtask,
         )
         self.btn_add_subtask.grid(row=0, column=1, sticky="n")
+        attach_tooltip(self.btn_add_subtask, "Добавить этап в чек-лист (Enter)")
         self._detail_bg_widgets.append(self.btn_add_subtask)
 
         sub_dl_row = ctk.CTkFrame(add_row, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
@@ -13935,6 +14435,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._pick_new_subtask_deadline,
         )
         self.btn_pick_new_sub_dl.pack(side="left", padx=(0, 3))
+        attach_tooltip(self.btn_pick_new_sub_dl, "Выбрать промежуточный срок этапа в календаре")
         self._detail_bg_widgets.append(self.btn_pick_new_sub_dl)
 
         btn_clr_nsdl = ctk.CTkButton(
@@ -13950,6 +14451,7 @@ class LegalPlannerApp(ctk.CTk):
             command=lambda: self._set_new_subtask_deadline(""),
         )
         btn_clr_nsdl.pack(side="left")
+        attach_tooltip(btn_clr_nsdl, "Очистить промежуточный срок этапа")
         self._detail_bg_widgets.append(btn_clr_nsdl)
 
         self.lbl_subtask_hint = ctk.CTkLabel(
@@ -14005,6 +14507,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._attach_files,
         )
         self.btn_attach_files.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        attach_tooltip(
+            self.btn_attach_files,
+            "Прикрепить документы с диска\nСкопировать файлы в портативную папку задачи (поддерживается также Drag & Drop)",
+        )
         self._detail_bg_widgets.append(self.btn_attach_files)
 
         self.btn_paste_clipboard = ctk.CTkButton(
@@ -14024,6 +14530,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._paste_attachment_from_clipboard,
         )
         self.btn_paste_clipboard.grid(row=0, column=1, sticky="ew", padx=(2, 2))
+        attach_tooltip(
+            self.btn_paste_clipboard,
+            "Вставить скриншот или файл из буфера (Ctrl+V)\nСохранить снимок экрана или скопированный в Проводнике файл во вложения",
+        )
         self._detail_bg_widgets.append(self.btn_paste_clipboard)
 
         self.btn_open_folder = ctk.CTkButton(
@@ -14043,6 +14553,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_task_folder,
         )
         self.btn_open_folder.grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        attach_tooltip(
+            self.btn_open_folder,
+            "Открыть папку вложений задачи в Проводнике Windows",
+        )
         self._detail_bg_widgets.append(self.btn_open_folder)
 
         self.lbl_docs_hint = ctk.CTkLabel(
@@ -14131,6 +14645,10 @@ class LegalPlannerApp(ctk.CTk):
             command=self._add_log_entry,
         )
         self.btn_add_log.grid(row=2, column=0, sticky="ew")
+        attach_tooltip(
+            self.btn_add_log,
+            "Добавить запись в журнал хода работы (Ctrl+Enter)\nЗафиксировать событие с текущей датой и временем",
+        )
         self._detail_bg_widgets.append(self.btn_add_log)
 
         self.lbl_logs_hint = ctk.CTkLabel(
@@ -14663,7 +15181,34 @@ class LegalPlannerApp(ctk.CTk):
 
         self._refresh_task_list(keep_selection_id=self.current_task_id)
 
+    def _clear_search_query(self) -> None:
+        if self._search_after_id is not None:
+            try:
+                self.after_cancel(self._search_after_id)
+            except tk.TclError:
+                pass
+            self._search_after_id = None
+        if self.var_search.get():
+            self.var_search.set("")
+        self._refresh_task_list(keep_selection_id=self.current_task_id)
+        if hasattr(self, "entry_search") and self.entry_search.winfo_exists():
+            self.entry_search.focus_set()
+
     def _on_search_changed(self, *_args: Any) -> None:
+        has_text = bool(self.var_search.get())
+        if hasattr(self, "btn_clear_search") and self.btn_clear_search.winfo_exists():
+            if has_text:
+                self.btn_clear_search.configure(
+                    state="normal",
+                    text_color=("#b91c1c", "#fda4af"),
+                    border_color=("#e6a8b5", "#7f293b"),
+                )
+            else:
+                self.btn_clear_search.configure(
+                    state="disabled",
+                    text_color=("#64748b", "#94a3b8"),
+                    border_color=("#b2c3d9", "#2f3f59"),
+                )
         if self._search_after_id is not None:
             self.after_cancel(self._search_after_id)
         self._search_after_id = self.after(160, lambda: self._refresh_task_list(keep_selection_id=self.current_task_id))
@@ -16991,6 +17536,7 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda sid=sub_id: self._move_subtask(sid, -1),
             )
             btn_up.pack(side="left", padx=(0, 2))
+            attach_tooltip(btn_up, "Переместить этап выше")
 
             btn_down = ctk.CTkButton(
                 actions_box,
@@ -17009,6 +17555,7 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda sid=sub_id: self._move_subtask(sid, +1),
             )
             btn_down.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_down, "Переместить этап ниже")
 
             btn_comm = ctk.CTkButton(
                 actions_box,
@@ -17027,6 +17574,7 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
             )
             btn_comm.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_comm, "Комментарий к выполнению этапа\nДобавить или изменить примечание о ходе исполнения шага")
 
             btn_view = ctk.CTkButton(
                 actions_box,
@@ -17045,6 +17593,7 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
             )
             btn_view.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_view, "Редактировать этап\nИзменить текст, форматирование, промежуточный срок и позицию этапа")
 
             btn_del = ctk.CTkButton(
                 actions_box,
@@ -17058,6 +17607,7 @@ class LegalPlannerApp(ctk.CTk):
                 command=lambda sid=sub_id: self._delete_subtask(sid),
             )
             btn_del.pack(side="left")
+            attach_tooltip(btn_del, "Удалить этап из чек-листа")
 
             # Строка 1: текст этапа во всю ширину карточки
             rt_display = RichTextDisplay(
@@ -17517,7 +18067,7 @@ class LegalPlannerApp(ctk.CTk):
             actions_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
             actions_box.grid(row=0, column=1, sticky="e", padx=(4, 8), pady=6)
 
-            ctk.CTkButton(
+            btn_att_open = ctk.CTkButton(
                 actions_box,
                 text="Открыть",
                 image=get_ui_icon("folder", "white", 13),
@@ -17527,9 +18077,11 @@ class LegalPlannerApp(ctk.CTk):
                 bg_color=item_bg,
                 font=fonts["f12"],
                 command=lambda p=att["abs_path"]: open_path_in_os(p),
-            ).pack(side="left", padx=(0, 4))
+            )
+            btn_att_open.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_att_open, f"Открыть файл «{att['filename']}» в программе по умолчанию")
 
-            ctk.CTkButton(
+            btn_att_del = ctk.CTkButton(
                 actions_box,
                 text="Удалить",
                 image=get_ui_icon("trash", "white", 13),
@@ -17541,7 +18093,9 @@ class LegalPlannerApp(ctk.CTk):
                 fg_color=("#dc2626", "#b91c1c"),
                 hover_color=("#b91c1c", "#991b1b"),
                 command=lambda aid=att["id"], fn=att["filename"]: self._delete_attachment(aid, fn),
-            ).pack(side="left")
+            )
+            btn_att_del.pack(side="left")
+            attach_tooltip(btn_att_del, f"Удалить документ «{att['filename']}» из задачи")
 
         self.scroll_docs.sync_layout(reset_scroll=True)
 
@@ -17684,7 +18238,7 @@ class LegalPlannerApp(ctk.CTk):
             log_btns = tk.Frame(top_row, bg=log_bg, bd=0, highlightthickness=0)
             log_btns.grid(row=0, column=1, sticky="e")
 
-            ctk.CTkButton(
+            btn_log_ed = ctk.CTkButton(
                 log_btns,
                 text="Ред.",
                 image=get_ui_icon("edit", "slate", 12),
@@ -17699,9 +18253,11 @@ class LegalPlannerApp(ctk.CTk):
                 text_color=("#0f172a", "#f8fafc"),
                 bg_color=log_bg,
                 command=lambda ent=dict(entry): self._open_log_detail(ent),
-            ).pack(side="left", padx=(0, 4))
+            )
+            btn_log_ed.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_log_ed, "Редактировать запись журнала\nОткрыть модальный редактор с форматированием")
 
-            ctk.CTkButton(
+            btn_log_del = ctk.CTkButton(
                 log_btns,
                 text="",
                 image=get_ui_icon("trash", "muted", 12),
@@ -17711,7 +18267,9 @@ class LegalPlannerApp(ctk.CTk):
                 bg_color=log_bg,
                 hover_color=("#fee2e2", "#7f1d1d"),
                 command=lambda lid=entry["id"]: self._delete_log_entry(lid),
-            ).pack(side="left")
+            )
+            btn_log_del.pack(side="left")
+            attach_tooltip(btn_log_del, "Удалить запись из журнала")
 
             rt_log = RichTextDisplay(
                 card,
