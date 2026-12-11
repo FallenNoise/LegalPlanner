@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=4.1"
+if not defined APP_VERSION set "APP_VERSION=4.2"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="4.2" goto :write_v42_msg
 if "%APP_VERSION%"=="4.1" goto :write_v41_msg
 if "%APP_VERSION%"=="4.0" goto :write_v40_msg
 if "%APP_VERSION%"=="3.5" goto :write_v35_msg
@@ -96,6 +97,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v42_msg
+echo Release v4.2: Unified Pastel Duotone HiDPI Icon System across all panels, tabs, badges, cards and dialogs (Backup, Sync/Cloud, Database, PIN Lock, Templates, Calendar, Trash and Modals)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v4.2:>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,icons): build unified Pastel Duotone HiDPI vector icon engine (50 semantic icons, 4x supersampling, automatic Light/Dark theme adaptation via CTkImage and global icon cache)>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): apply Pastel Duotone icons across the entire main window (all 10 top toolbar buttons with live Moon/Sun theme icon, filters, Active/Completed and Cards/Table toggle groups, task card pin and link badges, right panel tabs, editor, links and card actions, subtasks, documents and work log)>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,dialogs): apply consistent Pastel Duotone icons across all secondary dialogs (BackupManagerDialog, DatabaseSettingsDialog with live lock/unlock icon, PortableSyncDialog with drive/cloud tabs, TemplatesDialog, AppLockSettingsDialog, PinUnlockDialog, TrashDialog, CalendarOverviewDialog, DuplicateTaskDialog and RichText modals)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 4.2, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v41_msg

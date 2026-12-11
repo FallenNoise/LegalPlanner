@@ -710,6 +710,7 @@ class DistinctButtonGroup(ctk.CTkFrame):
         self._surface_bg = bg_init
         self._style_keys = dict(style_keys or {})
         self._buttons: dict[str, ctk.CTkButton] = {}
+        self._button_icons: dict[str, tuple[Any, Any]] = {}
         self._current = (
             variable.get()
             if (variable is not None and variable.get() in self._values)
@@ -762,6 +763,12 @@ class DistinctButtonGroup(ctk.CTkFrame):
         self.configure(fg_color=self._surface_bg, bg_color=self._surface_bg)
         self._refresh_visuals()
 
+    def set_button_icons(self, value: str, active_icon: Any, inactive_icon: Any) -> None:
+        if value not in self._buttons:
+            return
+        self._button_icons[value] = (active_icon, inactive_icon)
+        self._refresh_visuals()
+
     def _refresh_visuals(self) -> None:
         mode_key = "Dark" if self._theme_mode == "Dark" else "Light"
         for val, btn in self._buttons.items():
@@ -771,14 +778,19 @@ class DistinctButtonGroup(ctk.CTkFrame):
             pal = DISTINCT_BUTTON_PALETTES.get(skey, DISTINCT_BUTTON_PALETTES["blue"])[mode_key]
             is_active = val == self._current
             st = pal["active"] if is_active else pal["inactive"]
-            btn.configure(
-                fg_color=st["bg"],
-                hover_color=st["hover"],
-                border_color=st["border"],
-                border_width=2 if is_active else 1,
-                text_color=st["text"],
-                bg_color=self._surface_bg,
-            )
+            cfg_kw: dict[str, Any] = {
+                "fg_color": st["bg"],
+                "hover_color": st["hover"],
+                "border_color": st["border"],
+                "border_width": 2 if is_active else 1,
+                "text_color": st["text"],
+                "bg_color": self._surface_bg,
+            }
+            if val in self._button_icons:
+                act_ic, inact_ic = self._button_icons[val]
+                cfg_kw["image"] = act_ic if is_active else inact_ic
+                cfg_kw["compound"] = "left"
+            btn.configure(**cfg_kw)
 
 
 class DistinctTabView(ctk.CTkFrame):
@@ -1719,103 +1731,386 @@ def create_brand_emblem_image(display_size: int = 42) -> tuple[Any, bool]:
     except Exception:
         return None, False
 
-def _render_tab_icon_pil(
+# =============================================================================
+# Единая система векторных HiDPI-иконок «Пастельный Duotone» (Вариант 1, v4.2)
+# =============================================================================
+
+UI_ICON_TONES: dict[str, tuple[tuple[str, str, int], tuple[str, str, int]]] = {
+    "white":  (("#ffffff", "#ffffff", 75),  ("#ffffff", "#ffffff", 75)),
+    "green":  (("#166534", "#9be0b8", 175), ("#86efac", "#236b4a", 165)),
+    "olive":  (("#3f6212", "#c8de94", 175), ("#bef264", "#455c1d", 165)),
+    "teal":   (("#0e7490", "#95dbe6", 175), ("#67e8f9", "#1d5d6e", 165)),
+    "amber":  (("#9a4a0c", "#f3cd8d", 175), ("#fbbf24", "#734f1a", 165)),
+    "blue":   (("#1e40af", "#a8c7f7", 175), ("#93c5fd", "#2b4f82", 165)),
+    "violet": (("#5b21b6", "#c9b3f2", 175), ("#d8b4fe", "#4e337a", 165)),
+    "peach":  (("#9a3412", "#f2bc9b", 175), ("#fdba74", "#733e24", 165)),
+    "indigo": (("#3730a3", "#b2bbf5", 175), ("#a5b4fc", "#353e7a", 165)),
+    "red":    (("#b91c1c", "#f5b0bc", 175), ("#fda4af", "#752536", 165)),
+    "slate":  (("#334155", "#cbd5e1", 170), ("#cbd5e1", "#3b4c66", 165)),
+    "muted":  (("#64748b", "#dbe3ee", 150), ("#94a3b8", "#2d3b52", 150)),
+}
+
+_UI_ICON_CACHE: dict[tuple[str, str, int], Any] = {}
+
+
+def _hex_to_rgba(hex_str: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    h = hex_str.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(alpha))
+
+
+def _render_duotone_icon_pil(
     kind: str,
-    color: tuple[int, int, int, int] = (255, 255, 255, 255),
+    stroke_rgba: tuple[int, int, int, int],
+    tint_rgba: tuple[int, int, int, int],
+    size: int = 16,
 ) -> Any:
     """
-    Генерирует сглаженную монохромную векторную иконку вкладки (4x supersampling -> 40x36 HiDPI)
-    с одинаковым оптическим размером и единой толщиной штриха.
+    Генерирует чёткую сглаженную векторную Duotone-иконку (4x supersampling -> 2x HiDPI):
+    тонкий контур + мягкая полупрозрачная заливка в пастельном дизайн-коде LegalPlanner.
     """
     if _PILImage is None or _PILImageDraw is None:
         return None
 
-    scale = 4
-    w, h = 20 * scale, 18 * scale  # 80x72 -> 40x36 HiDPI (display 20x18, 2px правого воздуха до текста)
-    img = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
+    sc = 4
+    S = max(12, int(size)) * sc
+    img = _PILImage.new("RGBA", (S, S), (0, 0, 0, 0))
     d = _PILImageDraw.Draw(img)
-    sw = 6  # ~1.5px логической толщины линии
+    fg = stroke_rgba
+    tn = tint_rgba
+    sw = max(4, round(S * 0.088))
+    lo = round(S * 0.11)
+    hi = S - lo
+    u = (hi - lo) / 100.0
 
-    if kind == "card":
-        # Карточка дела: скругленный бланк с шапкой и двумя строками реквизитов
-        d.rounded_rectangle((8, 10, 64, 62), radius=10, outline=color, width=sw)
-        d.line((10, 25, 62, 25), fill=color, width=sw)
-        d.line((18, 38, 54, 38), fill=color, width=sw)
-        d.line((18, 50, 44, 50), fill=color, width=sw)
+    def p(x: float, y: float) -> tuple[float, float]:
+        return (lo + x * u, lo + y * u)
+
+    def box(x1: float, y1: float, x2: float, y2: float) -> tuple[float, float, float, float]:
+        return (lo + x1 * u, lo + y1 * u, lo + x2 * u, lo + y2 * u)
+
+    def rrect(coords: tuple[float, float, float, float], rad: int, **kw: Any) -> None:
+        x0, y0, x1, y1 = coords
+        max_r = max(0, int(min(x1 - x0, y1 - y0) // 2) - 1)
+        rr = max(0, min(int(rad), max_r))
+        if rr >= 2:
+            d.rounded_rectangle(coords, radius=rr, **kw)
+        else:
+            d.rectangle(coords, **kw)
+
+    r_sm = max(2, round(8 * u))
+    r_md = max(3, round(13 * u))
+
+    if kind == "plus":
+        d.ellipse(box(4, 4, 96, 96), fill=tn, outline=fg, width=sw)
+        d.line([p(50, 26), p(50, 74)], fill=fg, width=sw + 1)
+        d.line([p(26, 50), p(74, 50)], fill=fg, width=sw + 1)
+    elif kind == "templates":
+        rrect(box(24, 4, 94, 78), r_md, fill=tn, outline=fg, width=sw)
+        rrect(box(6, 22, 76, 96), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(20, 44), p(62, 44)], fill=fg, width=sw)
+        d.line([p(20, 62), p(54, 62)], fill=fg, width=sw)
+        d.line([p(20, 78), p(44, 78)], fill=fg, width=sw)
+    elif kind == "calendar":
+        rrect(box(6, 16, 94, 94), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(8, 38), p(92, 38)], fill=fg, width=sw)
+        d.line([p(30, 5), p(30, 24)], fill=fg, width=sw)
+        d.line([p(70, 5), p(70, 24)], fill=fg, width=sw)
+        for cx in (26, 50, 74):
+            for cy in (55, 76):
+                rrect(box(cx - 5, cy - 5, cx + 5, cy + 5), 2, fill=fg)
+    elif kind == "bell":
+        d.chord(box(18, 12, 82, 76), 180, 360, fill=tn)
+        d.rectangle(box(18, 44, 82, 76), fill=tn)
+        d.arc(box(18, 12, 82, 76), 180, 360, fill=fg, width=sw)
+        d.line([p(18, 44), p(12, 76), p(88, 76), p(82, 44)], fill=fg, width=sw, joint="curve")
+        d.line([p(50, 4), p(50, 14)], fill=fg, width=sw)
+        d.arc(box(37, 72, 63, 94), 0, 180, fill=fg, width=sw)
+    elif kind == "excel":
+        rrect(box(6, 8, 94, 92), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(8, 36), p(92, 36)], fill=fg, width=sw)
+        d.line([p(8, 64), p(92, 64)], fill=fg, width=sw)
+        d.line([p(42, 10), p(42, 90)], fill=fg, width=sw)
+        d.line([p(68, 36), p(68, 90)], fill=fg, width=max(3, sw - 1))
+    elif kind == "print":
+        rrect(box(22, 6, 78, 34), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(6, 30, 94, 72), r_md, fill=tn, outline=fg, width=sw)
+        rrect(box(24, 56, 76, 94), r_sm, fill=tn, outline=fg, width=sw)
+        d.ellipse(box(74, 41, 84, 51), fill=fg)
+    elif kind == "backup":
+        rrect(box(6, 12, 94, 34), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(12, 32, 88, 92), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(50, 46), p(50, 76)], fill=fg, width=sw)
+        d.line([p(35, 62), p(50, 78), p(65, 62)], fill=fg, width=sw, joint="curve")
+    elif kind == "sync":
+        rrect(box(6, 14, 94, 86), r_md, fill=tn)
+        d.line([p(14, 34), p(82, 34)], fill=fg, width=sw)
+        d.line([p(64, 18), p(84, 34), p(64, 50)], fill=fg, width=sw, joint="curve")
+        d.line([p(86, 66), p(18, 66)], fill=fg, width=sw)
+        d.line([p(36, 50), p(16, 66), p(36, 82)], fill=fg, width=sw, joint="curve")
+    elif kind == "database":
+        d.rectangle(box(14, 22, 86, 78), fill=tn)
+        d.ellipse(box(14, 8, 86, 36), fill=tn, outline=fg, width=sw)
+        d.line([p(14, 22), p(14, 78)], fill=fg, width=sw)
+        d.line([p(86, 22), p(86, 78)], fill=fg, width=sw)
+        d.arc(box(14, 36, 86, 64), 0, 180, fill=fg, width=sw)
+        d.arc(box(14, 64, 86, 92), 0, 180, fill=fg, width=sw)
+    elif kind == "moon":
+        m = _PILImage.new("L", (S, S), 0)
+        dm = _PILImageDraw.Draw(m)
+        dm.ellipse(box(12, 10, 88, 86), fill=255)
+        dm.ellipse(box(38, 2, 102, 66), fill=0)
+        d.bitmap((0, 0), m, fill=tn)
+        d.arc(box(12, 10, 88, 86), 25, 250, fill=fg, width=sw)
+        d.arc(box(38, 2, 102, 66), 110, 245, fill=fg, width=sw)
+    elif kind == "sun":
+        d.ellipse(box(28, 28, 72, 72), fill=tn, outline=fg, width=sw)
+        for dx, dy in (
+            (0, -1), (0, 1), (-1, 0), (1, 0),
+            (-0.72, -0.72), (0.72, -0.72), (-0.72, 0.72), (0.72, 0.72),
+        ):
+            d.line([p(50 + dx * 32, 50 + dy * 32), p(50 + dx * 45, 50 + dy * 45)], fill=fg, width=sw)
+    elif kind == "focus":
+        d.ellipse(box(14, 14, 86, 86), fill=tn, outline=fg, width=sw)
+        d.ellipse(box(38, 38, 62, 62), fill=fg)
+        d.line([p(50, 2), p(50, 19)], fill=fg, width=sw)
+        d.line([p(50, 81), p(50, 98)], fill=fg, width=sw)
+        d.line([p(2, 50), p(19, 50)], fill=fg, width=sw)
+        d.line([p(81, 50), p(98, 50)], fill=fg, width=sw)
+    elif kind == "reset":
+        d.ellipse(box(12, 12, 88, 88), fill=tn)
+        d.arc(box(12, 12, 88, 88), 40, 325, fill=fg, width=sw)
+        d.line([p(24, 14), p(14, 34), p(36, 36)], fill=fg, width=sw, joint="curve")
+    elif kind == "search":
+        d.ellipse(box(10, 10, 70, 70), fill=tn, outline=fg, width=sw)
+        d.line([p(62, 62), p(92, 92)], fill=fg, width=sw + 2)
+    elif kind == "trash":
+        rrect(box(20, 26, 80, 94), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(10, 26), p(90, 26)], fill=fg, width=sw)
+        rrect(box(36, 8, 64, 26), max(2, r_sm // 2), outline=fg, width=sw)
+        d.line([p(39, 44), p(39, 78)], fill=fg, width=max(3, sw - 1))
+        d.line([p(61, 44), p(61, 78)], fill=fg, width=max(3, sw - 1))
+    elif kind == "cards":
+        rrect(box(6, 10, 94, 44), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(6, 56, 94, 90), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(20, 27), p(64, 27)], fill=fg, width=max(3, sw - 1))
+        d.line([p(20, 73), p(74, 73)], fill=fg, width=max(3, sw - 1))
+    elif kind == "table":
+        rrect(box(6, 12, 94, 88), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(8, 38), p(92, 38)], fill=fg, width=sw)
+        d.line([p(8, 63), p(92, 63)], fill=fg, width=sw)
+        d.line([p(36, 14), p(36, 86)], fill=fg, width=sw)
+    elif kind == "number":
+        rrect(box(8, 8, 92, 92), r_md, fill=tn)
+        d.line([p(34, 14), p(26, 86)], fill=fg, width=sw)
+        d.line([p(74, 14), p(66, 86)], fill=fg, width=sw)
+        d.line([p(14, 36), p(86, 36)], fill=fg, width=sw)
+        d.line([p(12, 64), p(84, 64)], fill=fg, width=sw)
+    elif kind == "active":
+        d.ellipse(box(8, 8, 92, 92), fill=tn, outline=fg, width=sw)
+        d.polygon([p(42, 30), p(74, 50), p(42, 70)], fill=fg)
+    elif kind == "check_circle":
+        d.ellipse(box(8, 8, 92, 92), fill=tn, outline=fg, width=sw)
+        d.line([p(28, 52), p(44, 68), p(74, 34)], fill=fg, width=sw + 1, joint="curve")
+    elif kind == "card":
+        rrect(box(8, 10, 92, 90), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(10, 34), p(90, 34)], fill=fg, width=sw)
+        d.line([p(22, 54), p(78, 54)], fill=fg, width=sw)
+        d.line([p(22, 72), p(62, 72)], fill=fg, width=sw)
     elif kind == "subtasks":
-        # Этапы: чек-лист (галочка + строка сверху, чекбокс + строка снизу)
-        d.line((9, 23, 16, 30, 28, 15), fill=color, width=sw, joint="curve")
-        d.line((35, 23, 63, 23), fill=color, width=sw)
-        d.rounded_rectangle((10, 40, 26, 56), radius=4, outline=color, width=sw)
-        d.line((35, 48, 63, 48), fill=color, width=sw)
-    elif kind == "docs":
-        # Документы: цельный контур папки с ярлычком сверху слева
-        mask_outer = _PILImage.new("L", (w, h), 0)
-        do = _PILImageDraw.Draw(mask_outer)
-        do.rounded_rectangle((8, 12, 33, 30), radius=6, fill=255)
-        do.polygon([(27, 12), (39, 22), (27, 26)], fill=255)
-        do.rounded_rectangle((8, 21, 64, 60), radius=9, fill=255)
-
-        mask_inner = _PILImage.new("L", (w, h), 0)
-        di = _PILImageDraw.Draw(mask_inner)
-        di.rounded_rectangle((8 + sw, 12 + sw, 33 - sw + 2, 30), radius=3, fill=255)
-        di.polygon([(26, 12 + sw), (36, 21 + sw), (26, 28)], fill=255)
-        di.rounded_rectangle((8 + sw, 21 + sw, 64 - sw, 60 - sw), radius=5, fill=255)
-
-        opx = mask_outer.load()
-        ipx = mask_inner.load()
-        out_px = img.load()
-        for yy in range(h):
-            for xx in range(w):
-                alpha = max(0, opx[xx, yy] - ipx[xx, yy])
-                if alpha:
-                    out_px[xx, yy] = (color[0], color[1], color[2], alpha)
+        rrect(box(8, 12, 36, 40), max(2, r_sm // 2), fill=tn)
+        d.line([p(10, 26), p(21, 37), p(38, 15)], fill=fg, width=sw, joint="curve")
+        d.line([p(48, 26), p(92, 26)], fill=fg, width=sw)
+        rrect(box(10, 58, 36, 84), max(2, r_sm // 2), fill=tn, outline=fg, width=sw)
+        d.line([p(48, 71), p(92, 71)], fill=fg, width=sw)
+    elif kind in ("docs", "folder"):
+        rrect(box(8, 14, 46, 38), r_sm, fill=tn)
+        rrect(box(8, 26, 92, 86), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(10, 28), p(10, 18), p(42, 18), p(52, 28)], fill=fg, width=sw, joint="curve")
     elif kind == "logs":
-        # Ход работы: часы / хронология событий
-        d.ellipse((9, 9, 63, 63), outline=color, width=sw)
-        d.line((36, 20, 36, 37, 50, 44), fill=color, width=sw, joint="curve")
-        d.ellipse((32, 33, 40, 41), fill=color)
+        d.ellipse(box(8, 8, 92, 92), fill=tn, outline=fg, width=sw)
+        d.line([p(50, 24), p(50, 52), p(72, 62)], fill=fg, width=sw, joint="curve")
+        d.ellipse(box(44, 46, 56, 58), fill=fg)
+    elif kind in ("pin", "pin_off"):
+        if kind == "pin":
+            d.polygon([p(56, 12), p(88, 44), p(68, 54), p(46, 32)], fill=tn)
+            d.polygon([p(42, 30), p(70, 58), p(52, 66), p(34, 48)], fill=tn)
+        d.line([p(56, 12), p(88, 44)], fill=fg, width=sw + 1)
+        d.line([p(64, 20), p(44, 40)], fill=fg, width=sw)
+        d.line([p(80, 36), p(60, 56)], fill=fg, width=sw)
+        d.line([p(34, 36), p(64, 66)], fill=fg, width=sw + 1)
+        d.line([p(48, 52), p(14, 86)], fill=fg, width=sw + 1)
+    elif kind == "link":
+        rrect(box(6, 30, 56, 70), r_md, fill=tn, outline=fg, width=sw)
+        rrect(box(44, 30, 94, 70), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(34, 50), p(66, 50)], fill=fg, width=sw)
+    elif kind == "edit":
+        d.polygon([p(14, 86), p(24, 56), p(72, 8), p(92, 28), p(44, 76)], fill=tn)
+        d.line([p(14, 86), p(24, 56), p(72, 8), p(92, 28), p(44, 76), p(14, 86)], fill=fg, width=sw, joint="curve")
+        d.line([p(60, 20), p(80, 40)], fill=fg, width=sw)
+    elif kind == "expand":
+        rrect(box(14, 14, 86, 86), r_sm, fill=tn)
+        d.line([p(58, 12), p(88, 12), p(88, 42)], fill=fg, width=sw, joint="curve")
+        d.line([p(86, 14), p(56, 44)], fill=fg, width=sw)
+        d.line([p(42, 88), p(12, 88), p(12, 58)], fill=fg, width=sw, joint="curve")
+        d.line([p(14, 86), p(44, 56)], fill=fg, width=sw)
+    elif kind == "save":
+        rrect(box(10, 10, 90, 90), r_md, fill=tn, outline=fg, width=sw)
+        rrect(box(26, 10, 70, 38), max(2, r_sm // 2), outline=fg, width=sw)
+        rrect(box(24, 54, 76, 90), max(2, r_sm // 2), outline=fg, width=sw)
+    elif kind == "copy":
+        rrect(box(30, 8, 90, 74), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(10, 26, 70, 92), r_sm, fill=tn, outline=fg, width=sw)
+    elif kind == "attach":
+        rrect(box(24, 12, 76, 88), round(24 * u), fill=tn)
+        d.arc(box(28, 10, 76, 56), 180, 360, fill=fg, width=sw)
+        d.line([p(76, 32), p(76, 68)], fill=fg, width=sw)
+        d.arc(box(20, 46, 76, 92), 0, 180, fill=fg, width=sw)
+        d.line([p(20, 68), p(20, 36)], fill=fg, width=sw)
+        d.arc(box(20, 22, 58, 58), 180, 360, fill=fg, width=sw)
+        d.line([p(58, 40), p(58, 66)], fill=fg, width=sw)
+    elif kind == "clipboard":
+        rrect(box(14, 18, 86, 94), r_md, fill=tn, outline=fg, width=sw)
+        rrect(box(32, 6, 68, 26), max(2, r_sm // 2), fill=tn, outline=fg, width=sw)
+        d.line([p(30, 48), p(70, 48)], fill=fg, width=sw)
+        d.line([p(30, 68), p(62, 68)], fill=fg, width=sw)
+    elif kind == "comment":
+        rrect(box(8, 12, 92, 72), r_md, fill=tn, outline=fg, width=sw)
+        d.polygon([p(24, 70), p(24, 92), p(46, 70)], fill=tn)
+        d.line([p(24, 72), p(24, 90), p(44, 72)], fill=fg, width=sw, joint="curve")
+        d.line([p(26, 36), p(74, 36)], fill=fg, width=sw)
+        d.line([p(26, 52), p(60, 52)], fill=fg, width=sw)
+    elif kind == "lock":
+        d.arc(box(28, 8, 72, 54), 180, 360, fill=fg, width=sw)
+        d.line([p(28, 30), p(28, 44)], fill=fg, width=sw)
+        d.line([p(72, 30), p(72, 44)], fill=fg, width=sw)
+        rrect(box(14, 42, 86, 92), r_md, fill=tn, outline=fg, width=sw)
+        d.ellipse(box(43, 58, 57, 72), fill=fg)
+    elif kind == "unlock":
+        d.arc(box(28, 8, 72, 54), 180, 330, fill=fg, width=sw)
+        d.line([p(28, 30), p(28, 44)], fill=fg, width=sw)
+        rrect(box(14, 42, 86, 92), r_md, fill=tn, outline=fg, width=sw)
+        d.ellipse(box(43, 58, 57, 72), fill=fg)
+    elif kind == "export":
+        rrect(box(10, 56, 90, 92), r_sm, fill=tn)
+        d.line([p(12, 60), p(12, 90), p(88, 90), p(88, 60)], fill=fg, width=sw, joint="curve")
+        d.line([p(50, 68), p(50, 14)], fill=fg, width=sw)
+        d.line([p(30, 34), p(50, 12), p(70, 34)], fill=fg, width=sw, joint="curve")
+    elif kind == "import":
+        rrect(box(10, 56, 90, 92), r_sm, fill=tn)
+        d.line([p(12, 60), p(12, 90), p(88, 90), p(88, 60)], fill=fg, width=sw, joint="curve")
+        d.line([p(50, 12), p(50, 66)], fill=fg, width=sw)
+        d.line([p(30, 46), p(50, 68), p(70, 46)], fill=fg, width=sw, joint="curve")
+    elif kind == "restore":
+        d.ellipse(box(14, 14, 86, 86), fill=tn)
+        d.arc(box(16, 20, 88, 88), -60, 200, fill=fg, width=sw)
+        d.line([p(16, 20), p(16, 48), p(44, 48)], fill=fg, width=sw, joint="curve")
+    elif kind == "cloud":
+        d.ellipse(box(24, 18, 68, 62), fill=tn)
+        d.ellipse(box(10, 36, 46, 76), fill=tn)
+        d.ellipse(box(52, 32, 92, 76), fill=tn)
+        d.rectangle(box(24, 52, 76, 76), fill=tn)
+        d.arc(box(24, 18, 68, 62), 190, 355, fill=fg, width=sw)
+        d.arc(box(10, 38, 46, 76), 90, 260, fill=fg, width=sw)
+        d.arc(box(54, 34, 92, 76), 275, 90, fill=fg, width=sw)
+        d.line([p(26, 76), p(74, 76)], fill=fg, width=sw)
+    elif kind == "drive":
+        rrect(box(8, 26, 92, 78), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(10, 56), p(90, 56)], fill=fg, width=sw)
+        d.ellipse(box(68, 63, 79, 73), fill=fg)
+        d.line([p(22, 68), p(46, 68)], fill=fg, width=sw)
+    elif kind == "refresh":
+        d.ellipse(box(14, 14, 86, 86), fill=tn)
+        d.arc(box(12, 12, 88, 88), 25, 165, fill=fg, width=sw)
+        d.arc(box(12, 12, 88, 88), 205, 345, fill=fg, width=sw)
+        d.line([p(74, 18), p(86, 34), p(68, 38)], fill=fg, width=sw, joint="curve")
+        d.line([p(26, 82), p(14, 66), p(32, 62)], fill=fg, width=sw, joint="curve")
+    elif kind == "eye":
+        d.arc(box(6, 16, 94, 84), 190, 350, fill=fg, width=sw)
+        d.arc(box(6, 16, 94, 84), 10, 170, fill=fg, width=sw)
+        d.ellipse(box(33, 33, 67, 67), fill=tn, outline=fg, width=sw)
+        d.ellipse(box(44, 44, 56, 56), fill=fg)
+    elif kind == "help":
+        d.ellipse(box(8, 8, 92, 92), fill=tn, outline=fg, width=sw)
+        d.arc(box(34, 24, 66, 54), 190, 40, fill=fg, width=sw)
+        d.line([p(50, 52), p(50, 62)], fill=fg, width=sw)
+        d.ellipse(box(45, 72, 55, 82), fill=fg)
+    elif kind == "broom":
+        d.polygon([p(50, 8), p(60, 40), p(92, 50), p(60, 60), p(50, 92), p(40, 60), p(8, 50), p(40, 40)], fill=tn)
+        d.line([p(50, 8), p(60, 40), p(92, 50), p(60, 60), p(50, 92), p(40, 60), p(8, 50), p(40, 40), p(50, 8)], fill=fg, width=max(3, sw - 1), joint="curve")
+    elif kind == "send":
+        d.polygon([p(10, 48), p(90, 14), p(66, 88), p(48, 56)], fill=tn)
+        d.line([p(10, 48), p(90, 14), p(66, 88), p(48, 56), p(10, 48)], fill=fg, width=sw, joint="curve")
+        d.line([p(48, 56), p(88, 16)], fill=fg, width=max(3, sw - 1))
+    elif kind == "close":
+        d.ellipse(box(10, 10, 90, 90), fill=tn)
+        d.line([p(28, 28), p(72, 72)], fill=fg, width=sw + 1)
+        d.line([p(72, 28), p(28, 72)], fill=fg, width=sw + 1)
+    elif kind == "chev_up":
+        d.line([p(20, 64), p(50, 34), p(80, 64)], fill=fg, width=sw + 1, joint="curve")
+    elif kind == "chev_down":
+        d.line([p(20, 36), p(50, 66), p(80, 36)], fill=fg, width=sw + 1, joint="curve")
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
-    return img.resize((40, 36), resample)
+    return img.resize((size * 2, size * 2), resample)
+
+
+def get_ui_icon(kind: str, tone: str = "blue", size: int = 16) -> Any:
+    """
+    Возвращает кешированную HiDPI CTkImage-иконку в едином стиле «Пастельный Duotone»
+    с автоматической адаптацией под Светлую и Тёмную темы.
+    """
+    if _PILImage is None or _PILImageDraw is None:
+        return None
+    cache_key = (kind, tone, int(size))
+    if cache_key in _UI_ICON_CACHE:
+        return _UI_ICON_CACHE[cache_key]
+    spec = UI_ICON_TONES.get(tone, UI_ICON_TONES["blue"])
+    (l_fg, l_tn, l_a), (d_fg, d_tn, d_a) = spec
+    try:
+        l_img = _render_duotone_icon_pil(kind, _hex_to_rgba(l_fg, 255), _hex_to_rgba(l_tn, l_a), size=int(size))
+        d_img = _render_duotone_icon_pil(kind, _hex_to_rgba(d_fg, 255), _hex_to_rgba(d_tn, d_a), size=int(size))
+        if l_img is not None and d_img is not None:
+            icon = ctk.CTkImage(light_image=l_img, dark_image=d_img, size=(int(size), int(size)))
+            _UI_ICON_CACHE[cache_key] = icon
+            return icon
+    except Exception:
+        return None
+    return None
+
+
+def get_ui_icon_pair(kind: str, inactive_tone: str = "blue", size: int = 16) -> tuple[Any, Any]:
+    """Возвращает пару (активная белая Duotone-иконка, неактивная тонированная Duotone-иконка)."""
+    return (
+        get_ui_icon(kind, "white", size=size),
+        get_ui_icon(kind, inactive_tone, size=size),
+    )
 
 
 def create_tab_icons() -> dict[str, dict[str, Any]]:
-    """
-    Создает парные HiDPI CTkImage-иконки для 4 вкладок карточки задачи:
-      - active: чистые белые (на насыщенной активной кнопке);
-      - inactive: тонированные в цвет текста каждой вкладки для Светлой и Тёмной тем.
-    """
+    """Создаёт парные «Пастельный Duotone» HiDPI-иконки для 4 вкладок карточки задачи."""
     icons: dict[str, dict[str, Any]] = {}
-    if _PILImage is None or _PILImageDraw is None:
-        return icons
-    color_specs = {
-        "card":     ((30, 58, 99, 255),  (191, 219, 254, 255)),
-        "subtasks": ((22, 92, 58, 255),  (167, 243, 208, 255)),
-        "docs":     ((110, 70, 18, 255), (253, 230, 138, 255)),
-        "logs":     ((76, 34, 138, 255), (221, 214, 254, 255)),
-    }
-    for kind, (light_rgba, dark_rgba) in color_specs.items():
-        try:
-            white_img = _render_tab_icon_pil(kind, color=(255, 255, 255, 255))
-            light_img = _render_tab_icon_pil(kind, color=light_rgba)
-            dark_img = _render_tab_icon_pil(kind, color=dark_rgba)
-            if white_img is not None and light_img is not None and dark_img is not None:
-                icons[kind] = {
-                    "active": ctk.CTkImage(
-                        light_image=white_img,
-                        dark_image=white_img,
-                        size=(18, 16),
-                    ),
-                    "inactive": ctk.CTkImage(
-                        light_image=light_img,
-                        dark_image=dark_img,
-                        size=(18, 16),
-                    ),
-                }
-        except Exception:
-            continue
+    for kind, tone in (
+        ("card", "blue"),
+        ("subtasks", "green"),
+        ("docs", "amber"),
+        ("logs", "violet"),
+    ):
+        act, inact = get_ui_icon_pair(kind, tone, size=17)
+        if act is not None and inact is not None:
+            icons[kind] = {"active": act, "inactive": inact}
     return icons
+
+
+def create_focus_icons() -> dict[str, Any]:
+    """Создаёт парные «Пастельный Duotone» HiDPI-иконки для кнопки режима концентрации."""
+    act, inact = get_ui_icon_pair("focus", "amber", size=16)
+    res: dict[str, Any] = {}
+    if inact is not None:
+        res["inactive"] = inact
+    if act is not None:
+        res["active"] = act
+    return res
+
 
 def _subtract_months(ref_date: date, months: int) -> date:
     """Корректно вычитает заданное количество календарных месяцев из даты."""
@@ -1824,58 +2119,6 @@ def _subtract_months(ref_date: date, months: int) -> date:
     month = (total_months % 12) + 1
     max_day = calendar.monthrange(year, month)[1]
     return date(year, month, min(ref_date.day, max_day))
-
-
-def _render_focus_icon_pil(
-    color: tuple[int, int, int, int] = (255, 255, 255, 255),
-) -> Any:
-    """Рисует четкую сглаженную иконку фокуса/концентрации (мишень) в едином стиле."""
-    if _PILImage is None or _PILImageDraw is None:
-        return None
-    scale = 4
-    w, h = 18 * scale, 18 * scale  # 72x72 -> 36x36 HiDPI (display 18x18)
-    img = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = _PILImageDraw.Draw(img)
-    sw = 6
-    # Внешнее кольцо
-    d.ellipse((12, 12, 60, 60), outline=color, width=sw)
-    # Центральная точка фокуса
-    d.ellipse((29, 29, 43, 43), fill=color)
-    # 4 коротких штриха прицела по сторонам
-    d.line((36, 4, 36, 15), fill=color, width=sw)
-    d.line((36, 57, 36, 68), fill=color, width=sw)
-    d.line((4, 36, 15, 36), fill=color, width=sw)
-    d.line((57, 36, 68, 36), fill=color, width=sw)
-    resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
-    return img.resize((36, 36), resample)
-
-
-def create_focus_icons() -> dict[str, Any]:
-    """Создает набор HiDPI CTkImage-иконок для кнопки режима концентрации (обычная и активная)."""
-    result: dict[str, Any] = {}
-    if _PILImage is None or _PILImageDraw is None:
-        return result
-    try:
-        light_inactive = _render_focus_icon_pil((146, 64, 14, 255))
-        dark_inactive = _render_focus_icon_pil((251, 191, 36, 255))
-        active_white = _render_focus_icon_pil((255, 255, 255, 255))
-        if light_inactive is not None and dark_inactive is not None:
-            result["inactive"] = ctk.CTkImage(
-                light_image=light_inactive,
-                dark_image=dark_inactive,
-                size=(17, 17),
-            )
-        if active_white is not None:
-            result["active"] = ctk.CTkImage(
-                light_image=active_white,
-                dark_image=active_white,
-                size=(17, 17),
-            )
-    except Exception:
-        pass
-    return result
-
-
 
 
 # =============================================================================
@@ -2405,6 +2648,8 @@ class RichTextModalDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             btn_row,
             text=save_btn_text,
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
             height=34,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -2417,7 +2662,9 @@ class RichTextModalDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             btn_row,
             text="Копировать текст",
-            width=136,
+            image=get_ui_icon("copy", "white", 14),
+            compound="left",
+            width=150,
             height=34,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
@@ -2427,7 +2674,9 @@ class RichTextModalDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             btn_row,
             text="Закрыть",
-            width=96,
+            image=get_ui_icon("close", "slate", 14),
+            compound="left",
+            width=102,
             height=34,
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
@@ -2572,14 +2821,14 @@ class SubtaskDetailDialog(RichTextModalDialog):
 
         ctk.CTkButton(
             dl_bar,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 15),
             width=30,
             height=28,
             fg_color=("#e8f1fc", "#172438"),
             hover_color=("#d5e6fa", "#1e314d"),
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
-            text_color=("#1e40af", "#93c5fd"),
             command=self._pick_sub_deadline,
         ).pack(side="left", padx=(0, 4))
 
@@ -2777,7 +3026,9 @@ class SubtaskCommentDialog(RichTextModalDialog):
         ctk.CTkButton(
             btn_row,
             text="Удалить комм.",
-            width=120,
+            image=get_ui_icon("trash", "red", 14),
+            compound="left",
+            width=136,
             height=34,
             border_width=1,
             border_color=("#dc2626", "#991b1b"),
@@ -2914,8 +3165,10 @@ class BackupManagerDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             head_btns,
-            text="+ Создать бэкап (.zip)",
-            width=162,
+            text="Создать бэкап (.zip)",
+            image=get_ui_icon("backup", "white", 15),
+            compound="left",
+            width=174,
             height=34,
             corner_radius=8,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -2928,7 +3181,9 @@ class BackupManagerDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             head_btns,
             text="Открыть папку",
-            width=118,
+            image=get_ui_icon("folder", "white", 15),
+            compound="left",
+            width=134,
             height=34,
             corner_radius=8,
             fg_color=("#475569", "#334155"),
@@ -2999,7 +3254,9 @@ class BackupManagerDialog(ctk.CTkToplevel):
         self.btn_delete_selected = ctk.CTkButton(
             manual_bar,
             text="Удалить отмеченные (0)",
-            width=185,
+            image=get_ui_icon("trash", "white", 14),
+            compound="left",
+            width=196,
             height=28,
             corner_radius=7,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -3116,6 +3373,8 @@ class BackupManagerDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             auto_btns,
             text="Сохранить настройки автоочистки",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
             height=34,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -3127,6 +3386,8 @@ class BackupManagerDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             auto_btns,
             text="Очистить старые по правилу сейчас",
+            image=get_ui_icon("broom", "white", 15),
+            compound="left",
             height=34,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#d97706", "#b45309"),
@@ -3358,13 +3619,13 @@ class BackupManagerDialog(ctk.CTkToplevel):
 
             ctk.CTkButton(
                 row_frame,
-                text="✕",
-                width=26,
-                height=24,
+                text="",
+                image=get_ui_icon("trash", "red", 14),
+                width=28,
+                height=26,
                 fg_color="transparent",
                 bg_color=palette["item_bg"],
                 hover_color=("#fee2e2", "#7f1d1d"),
-                text_color=("#dc2626", "#f87171"),
                 command=lambda it=dict(item): self._delete_single_backup(it),
             ).grid(row=0, column=2, padx=(0, 8), pady=7)
 
@@ -3673,7 +3934,9 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             path_row,
             text="Открыть папку",
-            width=120,
+            image=get_ui_icon("folder", "white", 15),
+            compound="left",
+            width=136,
             height=32,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
@@ -3712,6 +3975,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             actions_grid,
             text="Подключить существующую БД...",
+            image=get_ui_icon("drive", "white", 16),
+            compound="left",
             height=38,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -3722,6 +3987,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             actions_grid,
             text="Перенести текущую базу в...",
+            image=get_ui_icon("sync", "white", 16),
+            compound="left",
             height=38,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#0f766e", "#0f766e"),
@@ -3732,6 +3999,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             actions_grid,
             text="Создать новую пустую БД...",
+            image=get_ui_icon("plus", "white", 15),
+            compound="left",
             height=36,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
@@ -3741,6 +4010,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             actions_grid,
             text="Сбросить на путь по умолчанию",
+            image=get_ui_icon("reset", "slate", 15),
+            compound="left",
             height=36,
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
@@ -3751,6 +4022,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             actions_grid,
             text="Восстановить базу и вложения из бэкапа (.zip)...",
+            image=get_ui_icon("import", "white", 16),
+            compound="left",
             height=38,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#d97706", "#b45309"),
@@ -3762,6 +4035,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.btn_manage_backups = ctk.CTkButton(
             actions_grid,
             text="Управление и очистка архивов backups/...",
+            image=get_ui_icon("backup", "white", 16),
+            compound="left",
             height=36,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#0891b2", "#0e7490"),
@@ -3773,7 +4048,9 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
 
         self.btn_app_lock = ctk.CTkButton(
             actions_grid,
-            text="🔒 Защита входа PIN / паролем (для USB-флешки)...",
+            text="Защита входа PIN / паролем (для USB-флешки)...",
+            image=get_ui_icon("lock", "white", 16),
+            compound="left",
             height=36,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#6d48c7", "#5b21b6"),
@@ -3827,19 +4104,22 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         if hasattr(self, "btn_app_lock"):
             if db.is_app_lock_enabled():
                 self.btn_app_lock.configure(
-                    text="🔒 Защита входа: ВКЛ (вход по PIN / паролю)...",
+                    text="Защита входа: ВКЛ (вход по PIN / паролю)...",
+                    image=get_ui_icon("lock", "white", 16),
                     fg_color=("#6d48c7", "#5b21b6"),
                     hover_color=("#5b38b0", "#6d28d9"),
                 )
             elif db.has_app_lock_secret():
                 self.btn_app_lock.configure(
-                    text="🔓 Защита входа: ВЫКЛ (свободный вход, PIN сохранён)...",
+                    text="Защита входа: ВЫКЛ (свободный вход, PIN сохранён)...",
+                    image=get_ui_icon("unlock", "white", 16),
                     fg_color=("#0f766e", "#0f766e"),
                     hover_color=("#115e59", "#115e59"),
                 )
             else:
                 self.btn_app_lock.configure(
-                    text="🔓 Защита входа: ВЫКЛ (свободный вход без PIN)...",
+                    text="Защита входа: ВЫКЛ (свободный вход без PIN)...",
+                    image=get_ui_icon("unlock", "white", 16),
                     fg_color=("#475569", "#334155"),
                     hover_color=("#334155", "#475569"),
                 )
@@ -4303,6 +4583,8 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.sync_tabs.grid(row=1, column=0, sticky="nsew", padx=12, pady=(4, 8))
         tab_local = self.sync_tabs.add(self.TAB_LOCAL, style_key="blue")
         tab_yandex = self.sync_tabs.add(self.TAB_YANDEX, style_key="amber")
+        self.sync_tabs.set_tab_icons(self.TAB_LOCAL, *get_ui_icon_pair("drive", "blue", 16))
+        self.sync_tabs.set_tab_icons(self.TAB_YANDEX, *get_ui_icon_pair("cloud", "amber", 16))
         self._sync_controls.append(self.sync_tabs)
 
         self._build_local_tab(tab_local, palette)
@@ -4362,7 +4644,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_cancel_sync = ctk.CTkButton(
             footer_row,
             text="Отмена",
-            width=96,
+            image=get_ui_icon("close", "red", 14),
+            compound="left",
+            width=102,
             height=30,
             fg_color=("#fef2f2", "#3b1720"),
             border_width=1,
@@ -4436,7 +4720,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_refresh_drives = ctk.CTkButton(
             drive_row,
             text="Обновить список",
-            width=130,
+            image=get_ui_icon("refresh", "white", 14),
+            compound="left",
+            width=146,
             height=32,
             fg_color=("#475569", "#334155"),
             hover_color=("#334155", "#475569"),
@@ -4473,7 +4759,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_browse_target = ctk.CTkButton(
             target_row,
             text="Выбрать папку...",
-            width=126,
+            image=get_ui_icon("folder", "white", 15),
+            compound="left",
+            width=142,
             height=32,
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
@@ -4485,7 +4773,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_compare_target = ctk.CTkButton(
             target_row,
             text="Сверить",
-            width=82,
+            image=get_ui_icon("search", "slate", 14),
+            compound="left",
+            width=96,
             height=32,
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
@@ -4600,7 +4890,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_sync_clean_backups = ctk.CTkButton(
             backups_opt_row,
             text="Очистка backups...",
-            width=152,
+            image=get_ui_icon("broom", "teal", 13),
+            compound="left",
+            width=166,
             height=26,
             corner_radius=7,
             border_width=1,
@@ -4622,7 +4914,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_push = ctk.CTkButton(
             actions_frame,
-            text="Отправить программу и данные  →",
+            text="Отправить программу и данные",
+            image=get_ui_icon("export", "white", 16),
+            compound="left",
             height=40,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#16a34a", "#15803d"),
@@ -4634,7 +4928,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_pull = ctk.CTkButton(
             actions_frame,
-            text="←  Забрать данные ОТТУДА сюда",
+            text="Забрать данные ОТТУДА сюда",
+            image=get_ui_icon("import", "white", 16),
+            compound="left",
             height=40,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -4678,7 +4974,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_ya_help = ctk.CTkButton(
             tok_head,
             text="Как получить токен?",
-            width=142,
+            image=get_ui_icon("help", "blue", 13),
+            compound="left",
+            width=158,
             height=24,
             corner_radius=7,
             border_width=1,
@@ -4710,7 +5008,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_ya_toggle_token = ctk.CTkButton(
             tok_row,
             text="Показать",
-            width=86,
+            image=get_ui_icon("eye", "slate", 14),
+            compound="left",
+            width=102,
             height=32,
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
@@ -4762,7 +5062,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.btn_ya_check = ctk.CTkButton(
             ya_folder_row,
             text="Проверить / Сверить",
-            width=162,
+            image=get_ui_icon("refresh", "white", 15),
+            compound="left",
+            width=174,
             height=32,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -4841,7 +5143,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_ya_push = ctk.CTkButton(
             ya_actions,
-            text="Отправить данные в Яндекс.Диск  →",
+            text="Отправить в Яндекс.Диск",
+            image=get_ui_icon("export", "white", 16),
+            compound="left",
             height=42,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#16a34a", "#15803d"),
@@ -4853,7 +5157,9 @@ class PortableSyncDialog(ctk.CTkToplevel):
 
         self.btn_ya_pull = ctk.CTkButton(
             ya_actions,
-            text="←  Забрать данные из Яндекс.Диска",
+            text="Забрать из Яндекс.Диска",
+            image=get_ui_icon("import", "white", 16),
+            compound="left",
             height=42,
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#ea580c", "#d97706"),
@@ -6075,7 +6381,8 @@ class TrashDialog(ctk.CTkToplevel):
         head.grid_columnconfigure(0, weight=1)
 
         self.lbl_title = ctk.CTkLabel(
-            head, text="🗑  Корзина удалённых задач", font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
+            head, text="  Корзина удалённых задач", image=get_ui_icon("trash", "red", 18), compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"), anchor="w"
         )
         self.lbl_title.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
 
@@ -6086,7 +6393,7 @@ class TrashDialog(ctk.CTkToplevel):
         ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 8))
 
         self.btn_empty = ctk.CTkButton(
-            head, text="Очистить корзину", width=140, height=30,
+            head, text="Очистить корзину", image=get_ui_icon("broom", "white", 14), compound="left", width=156, height=30,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#dc2626", "#b91c1c"), hover_color=("#b91c1c", "#991b1b"),
             text_color="#ffffff", command=self._empty_all
@@ -6111,7 +6418,7 @@ class TrashDialog(ctk.CTkToplevel):
             ch.destroy()
         items = self.parent_app.db.get_trash_tasks()
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
-        self.lbl_title.configure(text=f"🗑  Корзина удалённых задач ({len(items)})")
+        self.lbl_title.configure(text=f"  Корзина удалённых задач ({len(items)})")
         self.btn_empty.configure(state="normal" if items else "disabled")
 
         if not items:
@@ -6148,14 +6455,14 @@ class TrashDialog(ctk.CTkToplevel):
             act.grid(row=0, column=1, rowspan=2, sticky="e", padx=8)
 
             ctk.CTkButton(
-                act, text="↩ Восстановить", width=116, height=28,
+                act, text="Восстановить", image=get_ui_icon("restore", "white", 13), compound="left", width=124, height=28,
                 font=ctk.CTkFont(size=11, weight="bold"),
                 fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"),
                 command=lambda i=tid: self._restore(i)
             ).pack(side="left", padx=(0, 5))
 
             ctk.CTkButton(
-                act, text="✕ Навсегда", width=86, height=28,
+                act, text="Навсегда", image=get_ui_icon("trash", "red", 13), compound="left", width=96, height=28,
                 font=ctk.CTkFont(size=11, weight="bold"),
                 fg_color=("#fcecef", "#361720"), hover_color=("#f9d4dc", "#4a1e2b"),
                 border_width=1, border_color=("#e6a8b5", "#7f293b"),
@@ -6220,7 +6527,8 @@ class PinUnlockDialog(ctk.CTkToplevel):
         box.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            box, text="🔒  Вход в Юридический планер", font=ctk.CTkFont(size=16, weight="bold")
+            box, text="  Вход в Юридический планер", image=get_ui_icon("lock", "violet", 20), compound="left",
+            font=ctk.CTkFont(size=16, weight="bold")
         ).grid(row=0, column=0, pady=(14, 4), padx=14)
 
         hint = parent.db.get_app_lock_hint()
@@ -6246,13 +6554,14 @@ class PinUnlockDialog(ctk.CTkToplevel):
         btns.grid_columnconfigure(0, weight=1)
 
         ctk.CTkButton(
-            btns, text="Войти", height=34, font=ctk.CTkFont(size=13, weight="bold"),
+            btns, text="Войти", image=get_ui_icon("unlock", "white", 15), compound="left",
+            height=34, font=ctk.CTkFont(size=13, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
             command=self._try_unlock
         ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         ctk.CTkButton(
-            btns, text="Выход", width=88, height=34,
+            btns, text="Выход", image=get_ui_icon("close", "slate", 14), compound="left", width=98, height=34,
             fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"), command=self._cancel
         ).grid(row=0, column=1)
@@ -6380,7 +6689,9 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
         # Заголовок
         ctk.CTkLabel(
             box,
-            text="🔒  Защита запуска (PIN-код / пароль)",
+            text="  Защита запуска (PIN-код / пароль)",
+            image=get_ui_icon("lock", "violet", 18),
+            compound="left",
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=palette["label_fg"],
             anchor="w",
@@ -6434,7 +6745,9 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
 
         self.btn_clear_pin = ctk.CTkButton(
             self.mode_card,
-            text="🔓 Отключить и удалить PIN (свободный вход без PIN)",
+            text="Отключить и удалить PIN (свободный вход без PIN)",
+            image=get_ui_icon("unlock", "red", 15),
+            compound="left",
             height=32,
             corner_radius=8,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -6474,7 +6787,9 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
         self.btn_toggle_show = ctk.CTkButton(
             form_head,
             text="Показать",
-            width=82,
+            image=get_ui_icon("eye", "slate", 13),
+            compound="left",
+            width=96,
             height=24,
             corner_radius=6,
             font=ctk.CTkFont(size=11),
@@ -6545,6 +6860,8 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
         self.btn_save = ctk.CTkButton(
             btns,
             text="Сохранить PIN и включить защиту",
+            image=get_ui_icon("lock", "white", 15),
+            compound="left",
             height=36,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"),
@@ -6595,7 +6912,7 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
             self.btn_save.configure(text="Сохранить новый PIN / пароль")
             self.btn_clear_pin.configure(
                 state="normal",
-                text="🔓 Отключить и удалить PIN (свободный вход без PIN)",
+                text="Отключить и удалить PIN (свободный вход без PIN)",
             )
         elif has_secret:
             self.lbl_status.configure(
@@ -6609,7 +6926,7 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
             self.btn_save.configure(text="Сохранить новый PIN и включить защиту")
             self.btn_clear_pin.configure(
                 state="normal",
-                text="🗑 Удалить сохранённый PIN из базы полностью",
+                text="Удалить сохранённый PIN из базы полностью",
             )
         else:
             self.lbl_status.configure(
@@ -6623,7 +6940,7 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
             self.btn_save.configure(text="Сохранить PIN и включить защиту")
             self.btn_clear_pin.configure(
                 state="disabled",
-                text="🔓 PIN-код не установлен (включён свободный вход)",
+                text="PIN-код не установлен (включён свободный вход)",
             )
 
     def _on_toggle_lock_switch(self) -> None:
@@ -6810,8 +7127,8 @@ class TemplatesDialog(ctk.CTkToplevel):
       - Экспорт и импорт библиотеки шаблонов в .json и восстановление базовых шаблонов.
     """
 
-    MODE_USE: str = "▶ Создать дело"
-    MODE_EDIT: str = "✎ Редактор шаблона"
+    MODE_USE: str = "Создать дело"
+    MODE_EDIT: str = "Редактор шаблона"
 
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
@@ -6912,7 +7229,9 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             top,
-            text="📑  Библиотека и редактор шаблонов юридических дел",
+            text="  Библиотека и редактор шаблонов юридических дел",
+            image=get_ui_icon("templates", "olive", 20),
+            compound="left",
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=palette["label_fg"],
             anchor="w",
@@ -6923,8 +7242,10 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             top_acts,
-            text="+ Новый шаблон",
-            width=132,
+            text="Новый шаблон",
+            image=get_ui_icon("plus", "white", 15),
+            compound="left",
+            width=136,
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -6939,7 +7260,9 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.btn_save_cur = ctk.CTkButton(
             top_acts,
             text=save_cur_txt,
-            width=142,
+            image=get_ui_icon("templates", "green", 14),
+            compound="left",
+            width=148,
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -6956,7 +7279,9 @@ class TemplatesDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             top_acts,
             text="Экспорт .json",
-            width=102,
+            image=get_ui_icon("export", "blue", 14),
+            compound="left",
+            width=114,
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -6971,7 +7296,9 @@ class TemplatesDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             top_acts,
             text="Импорт .json",
-            width=100,
+            image=get_ui_icon("import", "violet", 14),
+            compound="left",
+            width=112,
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -7011,7 +7338,9 @@ class TemplatesDialog(ctk.CTkToplevel):
         ctk.CTkButton(
             left_head,
             text="Базовые",
-            width=68,
+            image=get_ui_icon("restore", "slate", 12),
+            compound="left",
+            width=82,
             height=24,
             corner_radius=6,
             font=ctk.CTkFont(size=10, weight="bold"),
@@ -7065,7 +7394,9 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.btn_dup_tpl = ctk.CTkButton(
             left_btns,
-            text="⧉ Копировать",
+            text="Копировать",
+            image=get_ui_icon("copy", "blue", 14),
+            compound="left",
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -7080,7 +7411,9 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.btn_del_tpl = ctk.CTkButton(
             left_btns,
-            text="✕ Удалить",
+            text="Удалить",
+            image=get_ui_icon("trash", "red", 14),
+            compound="left",
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -7118,11 +7451,13 @@ class TemplatesDialog(ctk.CTkToplevel):
             height=32,
             corner_radius=9,
             gap=8,
-            button_widths={self.MODE_USE: 162, self.MODE_EDIT: 196},
+            button_widths={self.MODE_USE: 158, self.MODE_EDIT: 190},
             style_keys={self.MODE_USE: "green", self.MODE_EDIT: "blue"},
             theme_mode=self.parent_app.appearance_mode,
             surface_bg=palette["surface_bg"],
         )
+        self.mode_switch.set_button_icons(self.MODE_USE, *get_ui_icon_pair("check_circle", "green", 15))
+        self.mode_switch.set_button_icons(self.MODE_EDIT, *get_ui_icon_pair("edit", "blue", 15))
         self.mode_switch.grid(row=0, column=0, sticky="w")
 
         self.lbl_mode_hint = ctk.CTkLabel(
@@ -7206,14 +7541,14 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             dl_row,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 15),
             width=32,
             height=30,
             fg_color=("#e8f1fc", "#172438"),
             hover_color=("#d5e6fa", "#1e314d"),
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
-            text_color=("#1e40af", "#93c5fd"),
             command=lambda: DatePickerDialog(self, self.entry_new_dl.get().strip(), self._set_tpl_dl),
         ).pack(side="left", padx=(0, 4))
 
@@ -7257,7 +7592,9 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.btn_use_tpl = ctk.CTkButton(
             btns,
-            text="✓ Создать новую задачу по шаблону",
+            text="Создать новую задачу по шаблону",
+            image=get_ui_icon("check_circle", "white", 16),
+            compound="left",
             height=36,
             corner_radius=9,
             font=ctk.CTkFont(size=13, weight="bold"),
@@ -7269,11 +7606,13 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.btn_use_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         cur_tid = self.parent_app.current_task_id
-        apply_txt = f"+ Этапы в дело #{cur_tid}" if cur_tid is not None else "+ Этапы в текущее дело"
+        apply_txt = f"Этапы в дело #{cur_tid}" if cur_tid is not None else "Этапы в текущее дело"
         self.btn_apply_to_cur = ctk.CTkButton(
             btns,
             text=apply_txt,
-            width=182,
+            image=get_ui_icon("subtasks", "teal", 15),
+            compound="left",
+            width=192,
             height=36,
             corner_radius=9,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -7431,8 +7770,10 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.btn_stage_add = ctk.CTkButton(
             add_card,
-            text="+ Добавить этап",
-            width=126,
+            text="Добавить этап",
+            image=get_ui_icon("plus", "white", 13),
+            compound="left",
+            width=132,
             height=27,
             corner_radius=7,
             font=ctk.CTkFont(size=11, weight="bold"),
@@ -7453,7 +7794,9 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.btn_save_tpl = ctk.CTkButton(
             ed_btns,
-            text="💾 Сохранить шаблон",
+            text="Сохранить шаблон",
+            image=get_ui_icon("save", "white", 16),
+            compound="left",
             height=36,
             corner_radius=9,
             font=ctk.CTkFont(size=13, weight="bold"),
@@ -7676,7 +8019,7 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         if self._editing_new:
             self.lbl_mode_hint.configure(text="Создание нового шаблона с нуля")
-            self.btn_save_tpl.configure(text="💾 Создать шаблон")
+            self.btn_save_tpl.configure(text="Создать шаблон")
             self.entry_edit_name.delete(0, "end")
             self.var_edit_cat.set(CATEGORIES[0])
             self.var_edit_prio.set(PRIORITIES[1])
@@ -7697,7 +8040,7 @@ class TemplatesDialog(ctk.CTkToplevel):
             return
 
         self.lbl_mode_hint.configure(text=f"Редактирование шаблона #{tpl['id']}")
-        self.btn_save_tpl.configure(text="💾 Сохранить изменения шаблона")
+        self.btn_save_tpl.configure(text="Сохранить изменения шаблона")
         self.entry_edit_name.delete(0, "end")
         self.entry_edit_name.insert(0, tpl["name"])
         self.var_edit_cat.set(tpl["category"] if tpl["category"] in CATEGORIES else CATEGORIES[0])
@@ -7724,7 +8067,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.entry_stage_days.insert(0, "0")
         self.var_stage_mode.set("р.д.")
         self.btn_stage_add.configure(
-            text="+ Добавить этап",
+            text="Добавить этап",
             fg_color=("#2563eb", "#1d4ed8"),
             hover_color=("#1d4ed8", "#1e40af"),
         )
@@ -8164,7 +8507,8 @@ class DuplicateTaskDialog(ctk.CTkToplevel):
         btns.grid_columnconfigure(0, weight=1)
 
         ctk.CTkButton(
-            btns, text="⧉ Создать копию", height=32, font=ctk.CTkFont(size=12, weight="bold"),
+            btns, text="Создать копию", image=get_ui_icon("copy", "white", 15), compound="left",
+            height=32, font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
             command=self._do_clone
         ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -8437,8 +8781,10 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             nav_group,
-            text="● Сегодня",
-            width=92,
+            text="Сегодня",
+            image=get_ui_icon("calendar", "green", 15),
+            compound="left",
+            width=102,
             height=32,
             corner_radius=8,
             border_width=1,
@@ -10129,8 +10475,10 @@ class LegalPlannerApp(ctk.CTk):
         # 1. Главная CTA-кнопка — благородный изумрудно-шалфейный акцент
         ctk.CTkButton(
             buttons_box,
-            text="+ Новая",
-            width=96,
+            text="Новая",
+            image=get_ui_icon("plus", "white", 16),
+            compound="left",
+            width=94,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10140,13 +10488,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#15803d", "#34a86e"),
             text_color=("#ffffff", "#ecfdf5"),
             command=self._start_new_task,
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 7))
 
-        # 1а. Шаблоны дел — оливково-льняная пастель (v3.8)
+        # 1а. Шаблоны дел — оливково-льняная пастель
         ctk.CTkButton(
             buttons_box,
-            text="📑 Шаблоны",
-            width=96,
+            text="Шаблоны",
+            image=get_ui_icon("templates", "olive", 16),
+            compound="left",
+            width=104,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10156,13 +10506,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#c2ce9b", "#454f33"),
             text_color=("#3f6212", "#bef264"),
             command=self._open_templates_dialog,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
-        # 1б. Календарь дел — бирюзово-голубая пастель (v3.7)
+        # 1б. Календарь дел — мятно-зелёная пастель
         ctk.CTkButton(
             buttons_box,
-            text="📅 Календарь",
-            width=104,
+            text="Календарь",
+            image=get_ui_icon("calendar", "green", 16),
+            compound="left",
+            width=112,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10172,13 +10524,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9ecfb6", "#2d5246"),
             text_color=("#166534", "#86efac"),
             command=self._open_calendar_dialog,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
-        # 1в. Утренний брифинг — янтарно-кремовая пастель (v3.7)
+        # 1в. Утренний брифинг — янтарно-кремовая пастель
         self.btn_briefing = ctk.CTkButton(
             buttons_box,
-            text="🔔 Брифинг",
-            width=102,
+            text="Брифинг",
+            image=get_ui_icon("bell", "amber", 16),
+            compound="left",
+            width=112,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10189,17 +10543,19 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#92400e", "#fbbf24"),
             command=self._open_morning_briefing,
         )
-        self.btn_briefing.pack(side="left", padx=(0, 6))
+        self.btn_briefing.pack(side="left", padx=(0, 5))
 
         sep1 = ctk.CTkFrame(buttons_box, width=1, height=26, fg_color=DIVIDER_BG)
-        sep1.pack(side="left", padx=(0, 6))
+        sep1.pack(side="left", padx=(0, 5))
         self._divider_frames.append(sep1)
 
         # 2. Excel (.xlsx) — небесно-голубая пастель
         ctk.CTkButton(
             buttons_box,
             text="Excel",
-            width=68,
+            image=get_ui_icon("excel", "blue", 16),
+            compound="left",
+            width=80,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10209,13 +10565,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9ebce4", "#304a6e"),
             text_color=("#1e40af", "#93c5fd"),
             command=self._export_excel,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
         # 3. Печать (HTML) — пыльно-лавандовая пастель
         ctk.CTkButton(
             buttons_box,
             text="Печать",
-            width=72,
+            image=get_ui_icon("print", "violet", 16),
+            compound="left",
+            width=88,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10225,13 +10583,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#c3afe2", "#473a66"),
             text_color=("#5b21b6", "#d8b4fe"),
             command=self._export_html,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
         # 4. Бэкап (.zip) — бирюзово-дымчатая пастель
         ctk.CTkButton(
             buttons_box,
             text="Бэкап",
-            width=68,
+            image=get_ui_icon("backup", "teal", 16),
+            compound="left",
+            width=84,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10241,13 +10601,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9acbd2", "#2b505d"),
             text_color=("#0e7490", "#67e8f9"),
             command=self._create_backup,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
         # 5. Перенос / Облако — персиково-кремовая пастель
         ctk.CTkButton(
             buttons_box,
-            text="⇄ Перенос",
-            width=90,
+            text="Перенос",
+            image=get_ui_icon("sync", "peach", 16),
+            compound="left",
+            width=96,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10257,13 +10619,15 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#e3ba9f", "#5a3e35"),
             text_color=("#9a3412", "#fdba74"),
             command=self._open_portable_sync,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
         # 6. База данных — мягкая индиго-дымчатая пастель
         ctk.CTkButton(
             buttons_box,
             text="База",
-            width=60,
+            image=get_ui_icon("database", "indigo", 16),
+            compound="left",
+            width=76,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10273,15 +10637,16 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#b4bfe8", "#3c4673"),
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_database_settings,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
-        # 7. Переключатель темы — тёплая песочная пастель
-        initial_theme_btn_text = (
-            "Тёмная тема" if self.appearance_mode == "Light" else "Светлая тема"
-        )
+        # 7. Переключатель темы — тёплая песочная пастель (динамическая иконка луна / солнце)
+        initial_theme_btn_text = "Тёмная" if self.appearance_mode == "Light" else "Светлая"
+        initial_theme_icon = get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16)
         self.btn_theme = ctk.CTkButton(
             buttons_box,
             text=initial_theme_btn_text,
+            image=initial_theme_icon,
+            compound="left",
             width=94,
             height=36,
             corner_radius=9,
@@ -10447,11 +10812,13 @@ class LegalPlannerApp(ctk.CTk):
             corner_radius=9,
             font=ctk.CTkFont(size=12, weight="bold"),
             gap=6,
-            button_widths={"Активные": 88, "Выполненные": 114},
+            button_widths={"Активные": 106, "Выполненные": 128},
             style_keys={"Активные": "blue", "Выполненные": "green"},
             theme_mode=self.appearance_mode,
             surface_bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
         )
+        self.seg_view_mode.set_button_icons("Активные", *get_ui_icon_pair("active", "blue", 14))
+        self.seg_view_mode.set_button_icons("Выполненные", *get_ui_icon_pair("check_circle", "green", 14))
         self.seg_view_mode.grid(row=0, column=4, padx=(0, 8), pady=(9, 7))
 
         # Кнопка «Режим концентрации» — оставляет только задачи со статусом «В работе»
@@ -10473,7 +10840,9 @@ class LegalPlannerApp(ctk.CTk):
         ctk.CTkButton(
             filter_bar,
             text="Сбросить",
-            width=86,
+            image=get_ui_icon("reset", "slate", 14),
+            compound="left",
+            width=102,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -10525,15 +10894,15 @@ class LegalPlannerApp(ctk.CTk):
 
         ctk.CTkButton(
             date_filter_row,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 15),
             width=28,
             height=28,
             corner_radius=7,
             border_width=1,
-            border_color=("#94a3b8", "#334155"),
-            fg_color=("#ffffff", "#1c2432"),
-            hover_color=("#dbeafe", "#263247"),
-            text_color=("#0f172a", "#f8fafc"),
+            border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
             command=self._pick_created_from_date,
         ).grid(row=0, column=3, padx=(0, 2))
 
@@ -10573,15 +10942,15 @@ class LegalPlannerApp(ctk.CTk):
 
         ctk.CTkButton(
             date_filter_row,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 15),
             width=28,
             height=28,
             corner_radius=7,
             border_width=1,
-            border_color=("#94a3b8", "#334155"),
-            fg_color=("#ffffff", "#1c2432"),
-            hover_color=("#dbeafe", "#263247"),
-            text_color=("#0f172a", "#f8fafc"),
+            border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
             command=self._pick_created_to_date,
         ).grid(row=0, column=7, padx=(0, 2))
 
@@ -10630,11 +10999,13 @@ class LegalPlannerApp(ctk.CTk):
             pbtn.pack(side="left", padx=(5, 0))
             self._date_preset_buttons[q_months] = pbtn
 
-        # Кнопки v3.9: Глобальный поиск (Ctrl+K) и Корзина
+        # Кнопки Глобальный поиск (Ctrl+K) и Корзина с векторными Duotone-иконками
         ctk.CTkButton(
             quick_created_box,
-            text="🔎 Ctrl+K",
-            width=78,
+            text="Ctrl+K",
+            image=get_ui_icon("search", "blue", 14),
+            compound="left",
+            width=82,
             height=26,
             corner_radius=10,
             border_width=1,
@@ -10648,8 +11019,10 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_trash = ctk.CTkButton(
             quick_created_box,
-            text="🗑 Корзина",
-            width=92,
+            text="Корзина",
+            image=get_ui_icon("trash", "red", 14),
+            compound="left",
+            width=98,
             height=26,
             corner_radius=10,
             border_width=1,
@@ -10783,17 +11156,21 @@ class LegalPlannerApp(ctk.CTk):
             corner_radius=8,
             font=ctk.CTkFont(size=11, weight="bold"),
             gap=6,
-            button_widths={"Карточки": 82, "Таблица": 76},
+            button_widths={"Карточки": 98, "Таблица": 92},
             style_keys={"Карточки": "blue", "Таблица": "indigo"},
             theme_mode=self.appearance_mode,
             surface_bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
         )
+        self.seg_registry_view.set_button_icons("Карточки", *get_ui_icon_pair("cards", "blue", 14))
+        self.seg_registry_view.set_button_icons("Таблица", *get_ui_icon_pair("table", "indigo", 14))
         self.seg_registry_view.grid(row=0, column=2, sticky="e", padx=(0, 8))
 
         self.btn_renumber_ids = ctk.CTkButton(
             header_row,
             text="Нумерация 1..N",
-            width=114,
+            image=get_ui_icon("number", "slate", 13),
+            compound="left",
+            width=128,
             height=28,
             corner_radius=7,
             border_width=1,
@@ -10993,16 +11370,15 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_pin_detail = ctk.CTkButton(
             detail_top,
-            text="📌",
+            text="",
+            image=get_ui_icon("pin_off", "muted", 14),
             width=30,
             height=24,
             corner_radius=6,
             border_width=1,
-            font=ctk.CTkFont(size=12),
             fg_color=("#ffffff", "#192436"),
             hover_color=("#fef3c7", "#36260d"),
             border_color=("#cbd5e1", "#334155"),
-            text_color=("#64748b", "#94a3b8"),
             command=self._toggle_current_task_pin,
         )
         self.btn_pin_detail.grid(row=0, column=3, sticky="e")
@@ -11209,8 +11585,10 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_collapse_meta = ctk.CTkButton(
             id_title_head,
-            text="▲ Свернуть реквизиты",
-            width=138,
+            text="Свернуть реквизиты",
+            image=get_ui_icon("chev_up", "slate", 12),
+            compound="left",
+            width=148,
             height=22,
             corner_radius=6,
             border_width=1,
@@ -11366,7 +11744,8 @@ class LegalPlannerApp(ctk.CTk):
 
         btn_cal = ctk.CTkButton(
             deadline_row,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 15),
             width=32,
             height=30,
             corner_radius=8,
@@ -11374,7 +11753,6 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#9ebce4", "#304a6e"),
             fg_color=("#e8f1fc", "#172438"),
             hover_color=("#d5e6fa", "#1e314d"),
-            text_color=("#1e40af", "#93c5fd"),
             bg_color=SCROLL_BG,
             command=self._open_date_picker,
         )
@@ -11515,8 +11893,10 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_expand_meta = ctk.CTkButton(
             self._coll_top_row,
-            text="▼ Реквизиты",
-            width=98,
+            text="Реквизиты",
+            image=get_ui_icon("chev_down", "blue", 12),
+            compound="left",
+            width=106,
             height=22,
             corner_radius=6,
             border_width=1,
@@ -11572,17 +11952,19 @@ class LegalPlannerApp(ctk.CTk):
 
         btn_open_desc_modal = ctk.CTkButton(
             desc_header,
-            text="Редактор ⤢",
-            width=92,
-            height=22,
+            text="Редактор",
+            image=get_ui_icon("expand", "blue", 13),
+            compound="left",
+            width=96,
+            height=24,
             corner_radius=6,
             border_width=1,
-            border_color=("#94a3b8", "#475569"),
+            border_color=("#9ebce4", "#304a6e"),
             font=ctk.CTkFont(size=11, weight="bold"),
             bg_color=SCROLL_BG,
-            fg_color=("#ffffff", "#263247"),
-            hover_color=("#dbeafe", "#334155"),
-            text_color=("#0f172a", "#f8fafc"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            text_color=("#1e40af", "#93c5fd"),
             command=self._open_description_modal,
         )
         btn_open_desc_modal.grid(row=0, column=1, sticky="e")
@@ -11625,7 +12007,9 @@ class LegalPlannerApp(ctk.CTk):
 
         lbl_lnk = ctk.CTkLabel(
             self.linked_tasks_bar,
-            text="🔗 Связи:",
+            text=" Связи:",
+            image=get_ui_icon("link", "teal", 13),
+            compound="left",
             font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=SCROLL_BG,
             bg_color=SCROLL_BG,
@@ -11640,9 +12024,11 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_add_link = ctk.CTkButton(
             self.linked_tasks_bar,
-            text="+ Связать",
-            width=76,
-            height=22,
+            text="Связать",
+            image=get_ui_icon("link", "teal", 12),
+            compound="left",
+            width=88,
+            height=24,
             corner_radius=6,
             border_width=1,
             border_color=("#9acbd2", "#2b505d"),
@@ -11667,6 +12053,8 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task = ctk.CTkButton(
             card_actions,
             text="Сохранить задачу",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
             height=34,
             corner_radius=8,
             border_width=1,
@@ -11683,8 +12071,10 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_duplicate_task = ctk.CTkButton(
             card_actions,
-            text="⧉ Дубл.",
-            width=82,
+            text="Дубл.",
+            image=get_ui_icon("copy", "teal", 15),
+            compound="left",
+            width=86,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -11701,7 +12091,9 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_print_card = ctk.CTkButton(
             card_actions,
-            text="🖨 Печать",
+            text="Печать",
+            image=get_ui_icon("print", "violet", 15),
+            compound="left",
             width=96,
             height=34,
             corner_radius=8,
@@ -11720,7 +12112,9 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_delete_task = ctk.CTkButton(
             card_actions,
             text="Удалить",
-            width=84,
+            image=get_ui_icon("trash", "red", 15),
+            compound="left",
+            width=96,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -12068,12 +12462,12 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_add_subtask = ctk.CTkButton(
             add_row,
-            text="+",
-            width=44,
+            text="",
+            image=get_ui_icon("plus", "blue", 20),
+            width=46,
             height=SUBTASK_INPUT_MIN_HEIGHT,
             corner_radius=8,
             border_width=1,
-            font=ctk.CTkFont(size=18, weight="bold"),
             fg_color=("#d5e6fc", "#1e3a63"),
             hover_color=("#bdd7fb", "#284c80"),
             border_color=("#8cb4e8", "#3b82f6"),
@@ -12117,7 +12511,8 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_pick_new_sub_dl = ctk.CTkButton(
             sub_dl_row,
-            text="📅",
+            text="",
+            image=get_ui_icon("calendar", "blue", 14),
             width=28,
             height=25,
             corner_radius=6,
@@ -12185,7 +12580,9 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_attach_files = ctk.CTkButton(
             btn_row,
-            text="+ Прикрепить",
+            text="Прикрепить",
+            image=get_ui_icon("attach", "blue", 15),
+            compound="left",
             height=32,
             corner_radius=8,
             border_width=1,
@@ -12202,7 +12599,9 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_paste_clipboard = ctk.CTkButton(
             btn_row,
-            text="📋 Скрин (Ctrl+V)",
+            text="Скрин (Ctrl+V)",
+            image=get_ui_icon("clipboard", "violet", 15),
+            compound="left",
             height=32,
             corner_radius=8,
             border_width=1,
@@ -12219,7 +12618,9 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_open_folder = ctk.CTkButton(
             btn_row,
-            text="📂 Папка задачи",
+            text="Папка задачи",
+            image=get_ui_icon("folder", "slate", 15),
+            compound="left",
             height=32,
             corner_radius=8,
             border_width=1,
@@ -12306,6 +12707,8 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_add_log = ctk.CTkButton(
             input_frame,
             text="Записать в журнал (Ctrl+Enter)",
+            image=get_ui_icon("send", "blue", 14),
+            compound="left",
             height=30,
             corner_radius=8,
             border_width=1,
@@ -12420,7 +12823,8 @@ class LegalPlannerApp(ctk.CTk):
                 f"Не удалось сохранить выбранную тему в базе данных:\n{exc}",
             )
         self.btn_theme.configure(
-            text="Тёмная тема" if self.appearance_mode == "Light" else "Светлая тема"
+            text="Тёмная" if self.appearance_mode == "Light" else "Светлая",
+            image=get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16),
         )
         self._apply_theme_styles()
         self._cards_dirty = True
@@ -13740,19 +14144,21 @@ class LegalPlannerApp(ctk.CTk):
             if pill.winfo_exists():
                 pill.configure(bg_color=bg)
 
-        # Подсветка бейджа связи 🔗 на выбранной карточке и её связанных партнёрах
+        # Подсветка бейджа связи на выбранной карточке и её связанных партнёрах
         lbl_link = info.get("lbl_link")
         if lbl_link is not None and lbl_link.winfo_exists() and link_style is not None:
             if is_selected or is_linked_partner:
                 lbl_link.configure(
                     fg_color=link_style["active"],
                     text_color="#ffffff",
+                    image=get_ui_icon("link", "white", 12),
                     bg_color=bg,
                 )
             else:
                 lbl_link.configure(
                     fg_color=link_style["pill_bg"],
                     text_color=link_style["pill_fg"],
+                    image=get_ui_icon("link", "teal", 12),
                     bg_color=bg,
                 )
 
@@ -13953,8 +14359,9 @@ class LegalPlannerApp(ctk.CTk):
             )
             lbl_pin = ctk.CTkLabel(
                 left_pills,
-                text=" 📌 " if is_pinned else " ○ ",
-                font=fonts["f11b"],
+                text="",
+                image=get_ui_icon("pin", "amber", 13) if is_pinned else get_ui_icon("pin_off", "muted", 13),
+                width=22,
                 fg_color=pin_bg,
                 bg_color=bg,
                 text_color=pin_fg,
@@ -14014,21 +14421,25 @@ class LegalPlannerApp(ctk.CTk):
             lbl_status.pack(side="left")
             pills_list.append(lbl_status)
 
-            # Кликабельная цветовая метка связи прямо на карточке (🔗 #5)
+            # Кликабельная цветовая метка связи прямо на карточке с векторной Duotone-иконкой
             lbl_link: Optional[ctk.CTkLabel] = None
             if linked_ids and link_style is not None:
                 if len(linked_ids) == 1:
-                    link_txt = f" 🔗 #{linked_ids[0]} "
+                    link_txt = f" #{linked_ids[0]} "
                 elif len(linked_ids) == 2:
-                    link_txt = f" 🔗 #{linked_ids[0]}, #{linked_ids[1]} "
+                    link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} "
                 else:
-                    link_txt = f" 🔗 #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
+                    link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
 
-                lp_bg = link_style["active"] if (is_sel or is_linked_partner) else link_style["pill_bg"]
-                lp_fg = "#ffffff" if (is_sel or is_linked_partner) else link_style["pill_fg"]
+                is_link_hl = is_sel or is_linked_partner
+                lp_bg = link_style["active"] if is_link_hl else link_style["pill_bg"]
+                lp_fg = "#ffffff" if is_link_hl else link_style["pill_fg"]
                 lbl_link = ctk.CTkLabel(
                     left_pills,
                     text=link_txt,
+                    image=get_ui_icon("link", "white" if is_link_hl else "teal", 12),
+                    compound="left",
+                    padx=5,
                     font=fonts["f11b"],
                     fg_color=lp_bg,
                     bg_color=bg,
@@ -15179,8 +15590,10 @@ class LegalPlannerApp(ctk.CTk):
 
             btn_comm = ctk.CTkButton(
                 actions_box,
-                text="Комм. ●" if has_comment else "Комм.",
-                width=62 if has_comment else 52,
+                text="Комм.",
+                image=get_ui_icon("comment", "amber" if has_comment else "slate", 12),
+                compound="left",
+                width=70,
                 height=24,
                 border_width=1,
                 border_color=("#d97706", "#b45309") if has_comment else ("#94a3b8", "#475569"),
@@ -15196,7 +15609,9 @@ class LegalPlannerApp(ctk.CTk):
             btn_view = ctk.CTkButton(
                 actions_box,
                 text="Ред.",
-                width=44,
+                image=get_ui_icon("edit", "slate", 12),
+                compound="left",
+                width=58,
                 height=24,
                 border_width=1,
                 border_color=("#94a3b8", "#475569"),
@@ -15211,13 +15626,13 @@ class LegalPlannerApp(ctk.CTk):
 
             btn_del = ctk.CTkButton(
                 actions_box,
-                text="✕",
-                width=24,
+                text="",
+                image=get_ui_icon("trash", "red", 13),
+                width=26,
                 height=24,
                 fg_color="transparent",
                 bg_color=palette["item_bg"],
                 hover_color=("#fee2e2", "#7f1d1d"),
-                text_color=("#dc2626", "#f87171"),
                 command=lambda sid=sub_id: self._delete_subtask(sid),
             )
             btn_del.pack(side="left")
@@ -15683,7 +16098,9 @@ class LegalPlannerApp(ctk.CTk):
             ctk.CTkButton(
                 actions_box,
                 text="Открыть",
-                width=74,
+                image=get_ui_icon("folder", "white", 13),
+                compound="left",
+                width=88,
                 height=28,
                 bg_color=item_bg,
                 font=fonts["f12"],
@@ -15693,7 +16110,9 @@ class LegalPlannerApp(ctk.CTk):
             ctk.CTkButton(
                 actions_box,
                 text="Удалить",
-                width=72,
+                image=get_ui_icon("trash", "white", 13),
+                compound="left",
+                width=86,
                 height=28,
                 bg_color=item_bg,
                 font=fonts["f12"],
@@ -15846,8 +16265,10 @@ class LegalPlannerApp(ctk.CTk):
             ctk.CTkButton(
                 log_btns,
                 text="Ред.",
-                width=42,
-                height=20,
+                image=get_ui_icon("edit", "slate", 12),
+                compound="left",
+                width=56,
+                height=22,
                 border_width=1,
                 border_color=("#94a3b8", "#475569"),
                 font=fonts["f10"],
@@ -15860,13 +16281,13 @@ class LegalPlannerApp(ctk.CTk):
 
             ctk.CTkButton(
                 log_btns,
-                text="✕",
-                width=22,
-                height=20,
+                text="",
+                image=get_ui_icon("trash", "muted", 12),
+                width=24,
+                height=22,
                 fg_color="transparent",
                 bg_color=log_bg,
                 hover_color=("#fee2e2", "#7f1d1d"),
-                text_color=("#94a3b8", "#64748b"),
                 command=lambda lid=entry["id"]: self._delete_log_entry(lid),
             ).pack(side="left")
 
@@ -16205,17 +16626,17 @@ class LegalPlannerApp(ctk.CTk):
             return
         if is_pinned:
             self.btn_pin_detail.configure(
-                text="📌",
+                text="",
+                image=get_ui_icon("pin", "amber", 14),
                 fg_color=("#fef3c7", "#78350f"),
                 border_color=("#f59e0b", "#fbbf24"),
-                text_color=("#b45309", "#fde68a"),
             )
         else:
             self.btn_pin_detail.configure(
-                text="📌",
+                text="",
+                image=get_ui_icon("pin_off", "muted", 14),
                 fg_color=("#ffffff", "#192436"),
                 border_color=("#cbd5e1", "#334155"),
-                text_color=("#64748b", "#94a3b8"),
             )
 
     def _toggle_task_pin_from_card(self, task_id: int) -> str:
@@ -16312,7 +16733,7 @@ class LegalPlannerApp(ctk.CTk):
             return
         try:
             cnt = self.db.get_trash_count()
-            self.btn_trash.configure(text=f"🗑 Корзина ({cnt})" if cnt > 0 else "🗑 Корзина")
+            self.btn_trash.configure(text=f"Корзина ({cnt})" if cnt > 0 else "Корзина")
         except Exception:
             pass
 
@@ -16340,7 +16761,7 @@ class LegalPlannerApp(ctk.CTk):
         try:
             bdata = self.db.get_morning_briefing_data()
             cnt = int(bdata.get("total_attention") or 0)
-            self.btn_briefing.configure(text=f"🔔 Брифинг ({cnt})" if cnt > 0 else "🔔 Брифинг")
+            self.btn_briefing.configure(text=f"Брифинг ({cnt})" if cnt > 0 else "Брифинг")
         except Exception:
             pass
 
@@ -16431,7 +16852,8 @@ class LegalPlannerApp(ctk.CTk):
                 self.appearance_mode = target_theme
                 ctk.set_appearance_mode(self.appearance_mode)
                 self.btn_theme.configure(
-                    text="Тёмная тема" if self.appearance_mode == "Light" else "Светлая тема"
+                    text="Тёмная" if self.appearance_mode == "Light" else "Светлая",
+                    image=get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16),
                 )
         else:
             try:
