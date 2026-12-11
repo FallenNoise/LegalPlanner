@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=4.2"
+if not defined APP_VERSION set "APP_VERSION=4.3"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="4.3" goto :write_v43_msg
 if "%APP_VERSION%"=="4.2" goto :write_v42_msg
 if "%APP_VERSION%"=="4.1" goto :write_v41_msg
 if "%APP_VERSION%"=="4.0" goto :write_v40_msg
@@ -97,6 +98,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v43_msg
+echo Release v4.3: Editable Directories Manager (Categories, Statuses, Priorities, Counterparties/Objects) with pastel badge colors, cascade rename/transfer, quick-add buttons in task card and JSON import/export> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v4.3:>> "%COMMIT_MSG_FILE%"
+echo - feat(directories): add SQLite directories table with auto-migration and full CRUD for Categories, Statuses, Priorities and Counterparties/Objects (including 9 pastel badge colors, reordering, system item protection and JSON export/import)>> "%COMMIT_MSG_FILE%"
+echo - feat(directories): add cascade rename across existing tasks and templates, safe replacement transfer when deleting used items, and restore built-in defaults>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): add DirectoriesDialog (top toolbar and Database settings), inline quick-add "+" buttons next to Category/Status/Priority/Counterparty fields in task card and CounterpartyPickerDialog>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 4.3, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v42_msg

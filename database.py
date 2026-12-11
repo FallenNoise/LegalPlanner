@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.2"
+APP_VERSION: str = "4.3"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -78,6 +78,59 @@ STATUS_IN_PROGRESS = "В работе"
 STATUS_COMPLETED = "Выполнена"
 STATUS_APPROVAL = "На согласовании"
 PRIORITY_PROCEDURAL = "Критический (Процессуальный срок)"
+
+# Палитра пастельных бейджей для записей пользовательских и системных справочников (v4.3)
+DIRECTORY_BADGE_COLORS: tuple[dict[str, str], ...] = (
+    {"key": "slate",  "label": "Нейтральный",      "light_bg": "#ffffff", "light_fg": "#334155", "dark_bg": "#2d3748", "dark_fg": "#e2e8f0"},
+    {"key": "blue",   "label": "Небесно-голубой",  "light_bg": "#cfe2ff", "light_fg": "#1e40af", "dark_bg": "#1e3a63", "dark_fg": "#bfdbfe"},
+    {"key": "green",  "label": "Мятно-шалфейный",  "light_bg": "#ccf4da", "light_fg": "#166534", "dark_bg": "#155730", "dark_fg": "#bbf7d0"},
+    {"key": "amber",  "label": "Янтарно-песочный", "light_bg": "#fde9a8", "light_fg": "#92400e", "dark_bg": "#4f2607", "dark_fg": "#fde68a"},
+    {"key": "violet", "label": "Лавандовый",       "light_bg": "#e4d7fe", "light_fg": "#5b21b6", "dark_bg": "#43216b", "dark_fg": "#e9d5ff"},
+    {"key": "teal",   "label": "Бирюзовый",        "light_bg": "#c5f2f8", "light_fg": "#0e7490", "dark_bg": "#165166", "dark_fg": "#a5f3fc"},
+    {"key": "peach",  "label": "Персиковый",       "light_bg": "#ffe5c4", "light_fg": "#9a3412", "dark_bg": "#4f200e", "dark_fg": "#fed7aa"},
+    {"key": "rose",   "label": "Пудрово-розовый",  "light_bg": "#fce7f3", "light_fg": "#be185d", "dark_bg": "#4c1d36", "dark_fg": "#fbcfe8"},
+    {"key": "indigo", "label": "Индиго",           "light_bg": "#d8e0ff", "light_fg": "#3730a3", "dark_bg": "#34308a", "dark_fg": "#c7d2fe"},
+)
+
+DIRECTORY_BADGE_COLOR_MAP: dict[str, dict[str, str]] = {
+    item["key"]: item for item in DIRECTORY_BADGE_COLORS
+}
+
+DIRECTORY_TYPES: tuple[str, ...] = ("category", "status", "priority", "counterparty")
+
+# Системные значения, к которым привязаны счётчики дашборда, «Выполненные», «Брифинг» и «Концентрация»
+SYSTEM_PROTECTED_DIRECTORIES: dict[str, frozenset[str]] = {
+    "category": frozenset(),
+    "status": frozenset({STATUS_IN_PROGRESS, STATUS_COMPLETED, STATUS_APPROVAL, "Ожидание ответа"}),
+    "priority": frozenset({PRIORITY_PROCEDURAL}),
+    "counterparty": frozenset(),
+}
+
+DEFAULT_DIRECTORY_COLORS: dict[str, dict[str, str]] = {
+    "category": {
+        "Договорная работа": "blue",
+        "Суды и претензии": "rose",
+        "Закупки (44-ФЗ / 223-ФЗ)": "green",
+        "Недвижимость и реестры": "indigo",
+        "Аренда и контроль оплат": "amber",
+        "Запросы органов / Прочее": "teal",
+    },
+    "status": {
+        "Новая": "indigo",
+        "В работе": "blue",
+        "На согласовании": "teal",
+        "Ожидание ответа": "amber",
+        "Выполнена": "green",
+        "Отложена": "slate",
+    },
+    "priority": {
+        "Низкий": "slate",
+        "Средний": "blue",
+        "Высокий": "peach",
+        "Критический (Процессуальный срок)": "violet",
+    },
+    "counterparty": {},
+}
 
 DATE_FORMAT_RU = "%d.%m.%Y"
 DATE_FORMAT_ISO = "%Y-%m-%d"
@@ -2235,6 +2288,24 @@ class DatabaseManager:
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_templates_seeded', '1')"
                 )
+
+            # v4.3: редактируемые справочники планера (Категории, Статусы, Приоритеты, Контрагенты/Объекты)
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS directories (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dir_type   TEXT NOT NULL,
+                    name       TEXT NOT NULL,
+                    color_key  TEXT NOT NULL DEFAULT '',
+                    position   INTEGER NOT NULL DEFAULT 0,
+                    is_system  INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (dir_type, name)
+                );
+                CREATE INDEX IF NOT EXISTS idx_directories_type_pos ON directories(dir_type, position, id);
+                """
+            )
+            self._ensure_default_directories(conn)
 
     # -------------------------------------------------------------------------
     # Настройки приложения (settings)
@@ -4456,6 +4527,559 @@ class DatabaseManager:
                 )
                 added += 1
         return added
+
+    # -------------------------------------------------------------------------
+    # Управление справочниками планера (Категории, Статусы, Приоритеты, Контрагенты) — v4.3
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _ensure_default_directories(conn: sqlite3.Connection) -> None:
+        """
+        Инициализирует и синхронизирует справочники планера:
+          - Базовые категории, статусы и приоритеты (при первом запуске);
+          - Любые нестандартные значения, уже имеющиеся в задачах или шаблонах;
+          - Уникальные непустые контрагенты/объекты из существующих задач (при первой инициализации).
+        """
+        ts_now = now_ru_str()
+        dir_seeded = conn.execute(
+            "SELECT value FROM settings WHERE key = 'directories_seeded'"
+        ).fetchone()
+
+        defaults_by_type: dict[str, tuple[str, ...]] = {
+            "category": CATEGORIES,
+            "status": STATUSES,
+            "priority": PRIORITIES,
+        }
+
+        for dtype, base_items in defaults_by_type.items():
+            existing_rows = conn.execute(
+                "SELECT id, name, position FROM directories WHERE dir_type = ? ORDER BY position ASC, id ASC",
+                (dtype,),
+            ).fetchall()
+            existing_cf = {str(r["name"]).strip().casefold() for r in existing_rows}
+            next_pos = len(existing_rows)
+            protected = SYSTEM_PROTECTED_DIRECTORIES.get(dtype, frozenset())
+            color_defaults = DEFAULT_DIRECTORY_COLORS.get(dtype, {})
+
+            if dir_seeded is None or len(existing_rows) == 0:
+                for item_name in base_items:
+                    if item_name.casefold() not in existing_cf:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                dtype,
+                                item_name,
+                                color_defaults.get(item_name, "blue"),
+                                next_pos,
+                                1 if item_name in protected else 0,
+                                ts_now,
+                            ),
+                        )
+                        existing_cf.add(item_name.casefold())
+                        next_pos += 1
+            else:
+                for sys_name in protected:
+                    if sys_name.casefold() not in existing_cf:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                            VALUES (?, ?, ?, ?, 1, ?)
+                            """,
+                            (
+                                dtype,
+                                sys_name,
+                                color_defaults.get(sys_name, "blue"),
+                                next_pos,
+                                ts_now,
+                            ),
+                        )
+                        existing_cf.add(sys_name.casefold())
+                        next_pos += 1
+
+            db_values: list[str] = []
+            for (val,) in conn.execute(f"SELECT DISTINCT {dtype} FROM tasks WHERE COALESCE({dtype}, '') != ''").fetchall():
+                db_values.append(str(val).strip())
+            if dtype in ("category", "priority"):
+                for (val,) in conn.execute(
+                    f"SELECT DISTINCT {dtype} FROM task_templates WHERE COALESCE({dtype}, '') != ''"
+                ).fetchall():
+                    db_values.append(str(val).strip())
+
+            for v in db_values:
+                if v and v.casefold() not in existing_cf:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            dtype,
+                            v,
+                            color_defaults.get(v, "teal"),
+                            next_pos,
+                            1 if v in protected else 0,
+                            ts_now,
+                        ),
+                    )
+                    existing_cf.add(v.casefold())
+                    next_pos += 1
+
+        if dir_seeded is None:
+            cp_rows = conn.execute(
+                "SELECT name FROM directories WHERE dir_type = 'counterparty'"
+            ).fetchall()
+            cp_cf = {str(r["name"]).strip().casefold() for r in cp_rows}
+            cp_pos = len(cp_rows)
+            for (ent,) in conn.execute(
+                "SELECT DISTINCT entity_ref FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != '' ORDER BY id ASC"
+            ).fetchall():
+                clean_ent = " ".join(str(ent).split())
+                if clean_ent and clean_ent.casefold() not in cp_cf:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                        VALUES ('counterparty', ?, 'teal', ?, 0, ?)
+                        """,
+                        (clean_ent, cp_pos, ts_now),
+                    )
+                    cp_cf.add(clean_ent.casefold())
+                    cp_pos += 1
+
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('directories_seeded', '1')"
+            )
+
+    @staticmethod
+    def _validate_directory_type(dir_type: str) -> str:
+        dt = (dir_type or "").strip().lower()
+        if dt not in DIRECTORY_TYPES:
+            raise ValueError(f"Неизвестный тип справочника: {dir_type}")
+        return dt
+
+    @staticmethod
+    def _normalize_directory_positions(conn: sqlite3.Connection, dir_type: str) -> list[int]:
+        rows = conn.execute(
+            "SELECT id FROM directories WHERE dir_type = ? ORDER BY position ASC, id ASC",
+            (dir_type,),
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        for pos, did in enumerate(ids):
+            conn.execute("UPDATE directories SET position = ? WHERE id = ?", (pos, did))
+        return ids
+
+    def get_directory_items(self, dir_type: str, search_query: str = "") -> list[dict[str, Any]]:
+        """Возвращает упорядоченный список записей справочника с подсчётом использования в задачах и шаблонах."""
+        dt = self._validate_directory_type(dir_type)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, dir_type, name, color_key, position, is_system, created_at
+                FROM directories
+                WHERE dir_type = ?
+                ORDER BY position ASC, id ASC
+                """,
+                (dt,),
+            ).fetchall()
+
+            tasks_counts: dict[str, int] = {}
+            tpl_counts: dict[str, int] = {}
+            if dt == "category":
+                for r in conn.execute("SELECT category AS k, COUNT(*) AS c FROM tasks GROUP BY category").fetchall():
+                    tasks_counts[str(r["k"])] = int(r["c"])
+                for r in conn.execute("SELECT category AS k, COUNT(*) AS c FROM task_templates GROUP BY category").fetchall():
+                    tpl_counts[str(r["k"])] = int(r["c"])
+            elif dt == "status":
+                for r in conn.execute("SELECT status AS k, COUNT(*) AS c FROM tasks GROUP BY status").fetchall():
+                    tasks_counts[str(r["k"])] = int(r["c"])
+            elif dt == "priority":
+                for r in conn.execute("SELECT priority AS k, COUNT(*) AS c FROM tasks GROUP BY priority").fetchall():
+                    tasks_counts[str(r["k"])] = int(r["c"])
+                for r in conn.execute("SELECT priority AS k, COUNT(*) AS c FROM task_templates GROUP BY priority").fetchall():
+                    tpl_counts[str(r["k"])] = int(r["c"])
+            elif dt == "counterparty":
+                for r in conn.execute(
+                    "SELECT entity_ref AS k, COUNT(*) AS c FROM tasks WHERE COALESCE(entity_ref, '') != '' GROUP BY entity_ref"
+                ).fetchall():
+                    tasks_counts[str(r["k"])] = int(r["c"])
+
+        q = (search_query or "").strip().casefold()
+        protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            nm = str(d["name"])
+            if q and q not in nm.casefold():
+                continue
+            d["is_system"] = bool(d.get("is_system")) or (nm in protected)
+            d["color_key"] = str(d.get("color_key") or DEFAULT_DIRECTORY_COLORS.get(dt, {}).get(nm, "blue"))
+            d["tasks_count"] = tasks_counts.get(nm, 0)
+            d["templates_count"] = tpl_counts.get(nm, 0)
+            d["usage_total"] = d["tasks_count"] + d["templates_count"]
+            out.append(d)
+        return out
+
+    def get_directory_names(self, dir_type: str) -> list[str]:
+        """Возвращает список наименований записей справочника в пользовательском порядке."""
+        dt = self._validate_directory_type(dir_type)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT name FROM directories WHERE dir_type = ? ORDER BY position ASC, id ASC",
+                (dt,),
+            ).fetchall()
+        names = [str(r["name"]) for r in rows if str(r["name"]).strip()]
+        if names:
+            return names
+        if dt == "category":
+            return list(CATEGORIES)
+        if dt == "status":
+            return list(STATUSES)
+        if dt == "priority":
+            return list(PRIORITIES)
+        return []
+
+    def get_directory_color_map(self, dir_type: str) -> dict[str, str]:
+        """Возвращает словарь {наименование: color_key} для оформления бейджей."""
+        dt = self._validate_directory_type(dir_type)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT name, color_key FROM directories WHERE dir_type = ?",
+                (dt,),
+            ).fetchall()
+        res: dict[str, str] = {}
+        defaults = DEFAULT_DIRECTORY_COLORS.get(dt, {})
+        for r in rows:
+            nm = str(r["name"])
+            ck = str(r["color_key"] or "").strip()
+            res[nm] = ck if ck in DIRECTORY_BADGE_COLOR_MAP else defaults.get(nm, "slate")
+        return res
+
+    def add_directory_item(
+        self,
+        dir_type: str,
+        name: str,
+        color_key: str = "",
+    ) -> int:
+        """Добавляет новую запись в указанный справочник и возвращает её ID."""
+        dt = self._validate_directory_type(dir_type)
+        clean_name = " ".join((name or "").split()).strip()
+        if not clean_name:
+            raise ValueError("Наименование записи справочника не может быть пустым.")
+        if dt in ("category", "status", "priority") and clean_name.casefold() == "все":
+            raise ValueError("Слово «Все» зарезервировано для фильтра реестра.")
+
+        ck = (color_key or "").strip()
+        if ck not in DIRECTORY_BADGE_COLOR_MAP:
+            palette_keys = [c["key"] for c in DIRECTORY_BADGE_COLORS if c["key"] != "slate"]
+            existing_cnt = len(self.get_directory_names(dt))
+            ck = "teal" if dt == "counterparty" else palette_keys[existing_cnt % len(palette_keys)]
+
+        with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM directories WHERE dir_type = ? AND PY_LOWER(name) = ?",
+                (dt, clean_name.casefold()),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"Запись «{clean_name}» уже существует в этом справочнике.")
+
+            ordered = self._normalize_directory_positions(conn, dt)
+            next_pos = len(ordered)
+            cur = conn.execute(
+                """
+                INSERT INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (dt, clean_name, ck, next_pos, now_ru_str()),
+            )
+            return int(cur.lastrowid)
+
+    def update_directory_item(
+        self,
+        item_id: int,
+        new_name: str,
+        color_key: Optional[str] = None,
+        propagate: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Обновляет наименование и/или цвет бейджа записи справочника.
+        Для системных статусов и приоритетов запрещает переименование, но разрешает смену цвета.
+        При propagate=True автоматически обновляет значение во всех существующих задачах и шаблонах.
+        """
+        clean_new = " ".join((new_name or "").split()).strip()
+        if not clean_new:
+            raise ValueError("Наименование записи справочника не может быть пустым.")
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, dir_type, name, color_key, is_system FROM directories WHERE id = ?",
+                (int(item_id),),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Запись справочника не найдена.")
+
+            dt = str(row["dir_type"])
+            old_name = str(row["name"])
+            protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
+            is_sys = bool(row["is_system"]) or (old_name in protected)
+
+            if is_sys and clean_new != old_name:
+                raise ValueError(
+                    f"«{old_name}» — системное значение (используется для расчёта показателей дашборда и разделов). "
+                    "Его нельзя переименовать, но можно изменить цвет бейджа или порядок в списке."
+                )
+
+            if dt in ("category", "status", "priority") and clean_new.casefold() == "все":
+                raise ValueError("Слово «Все» зарезервировано для фильтра реестра.")
+
+            if clean_new.casefold() != old_name.casefold():
+                dup = conn.execute(
+                    "SELECT id FROM directories WHERE dir_type = ? AND PY_LOWER(name) = ? AND id != ?",
+                    (dt, clean_new.casefold(), int(item_id)),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(f"Запись «{clean_new}» уже существует в этом справочнике.")
+
+            eff_color = str(row["color_key"] or "blue")
+            if color_key is not None and color_key.strip() in DIRECTORY_BADGE_COLOR_MAP:
+                eff_color = color_key.strip()
+
+            conn.execute(
+                "UPDATE directories SET name = ?, color_key = ? WHERE id = ?",
+                (clean_new, eff_color, int(item_id)),
+            )
+
+            updated_tasks = 0
+            updated_templates = 0
+            if propagate and clean_new != old_name:
+                if dt == "category":
+                    c1 = conn.execute("UPDATE tasks SET category = ? WHERE category = ?", (clean_new, old_name))
+                    c2 = conn.execute("UPDATE task_templates SET category = ? WHERE category = ?", (clean_new, old_name))
+                    updated_tasks = int(c1.rowcount)
+                    updated_templates = int(c2.rowcount)
+                elif dt == "status":
+                    c1 = conn.execute("UPDATE tasks SET status = ? WHERE status = ?", (clean_new, old_name))
+                    updated_tasks = int(c1.rowcount)
+                elif dt == "priority":
+                    c1 = conn.execute("UPDATE tasks SET priority = ? WHERE priority = ?", (clean_new, old_name))
+                    c2 = conn.execute("UPDATE task_templates SET priority = ? WHERE priority = ?", (clean_new, old_name))
+                    updated_tasks = int(c1.rowcount)
+                    updated_templates = int(c2.rowcount)
+                elif dt == "counterparty":
+                    c1 = conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (clean_new, old_name))
+                    updated_tasks = int(c1.rowcount)
+
+        return {
+            "id": int(item_id),
+            "dir_type": dt,
+            "old_name": old_name,
+            "new_name": clean_new,
+            "color_key": eff_color,
+            "updated_tasks": updated_tasks,
+            "updated_templates": updated_templates,
+        }
+
+    def move_directory_item(self, item_id: int, direction: int) -> bool:
+        """Перемещает запись справочника вверх (direction < 0) или вниз (direction > 0)."""
+        if direction == 0:
+            return False
+        step = -1 if direction < 0 else 1
+        with self._connect() as conn:
+            row = conn.execute("SELECT dir_type FROM directories WHERE id = ?", (int(item_id),)).fetchone()
+            if row is None:
+                return False
+            dt = str(row["dir_type"])
+            ordered = self._normalize_directory_positions(conn, dt)
+            if int(item_id) not in ordered:
+                return False
+            idx = ordered.index(int(item_id))
+            target = idx + step
+            if target < 0 or target >= len(ordered):
+                return False
+            ordered[idx], ordered[target] = ordered[target], ordered[idx]
+            for pos, did in enumerate(ordered):
+                conn.execute("UPDATE directories SET position = ? WHERE id = ?", (pos, did))
+            return True
+
+    def delete_directory_item(
+        self,
+        item_id: int,
+        replacement_name: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        Удаляет запись справочника.
+        Системные записи защищены от удаления.
+        Если запись используется в задачах или шаблонах:
+          - для category/status/priority требует replacement_name и переносит на него все задачи/шаблоны;
+          - для counterparty при replacement_name=None очищает поле или переносит на replacement_name.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, dir_type, name, is_system FROM directories WHERE id = ?",
+                (int(item_id),),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Запись справочника не найдена.")
+
+            dt = str(row["dir_type"])
+            name = str(row["name"])
+            protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
+            if bool(row["is_system"]) or (name in protected):
+                raise ValueError(f"Системную запись «{name}» нельзя удалить.")
+
+            remaining_rows = conn.execute(
+                "SELECT name FROM directories WHERE dir_type = ? AND id != ? ORDER BY position ASC, id ASC",
+                (dt, int(item_id)),
+            ).fetchall()
+            remaining_names = [str(r["name"]) for r in remaining_rows]
+
+            if dt in ("category", "status", "priority") and not remaining_names:
+                raise ValueError("В справочнике должна оставаться хотя бы одна запись.")
+
+            t_cnt = 0
+            tpl_cnt = 0
+            if dt == "category":
+                t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE category = ?", (name,)).fetchone()[0])
+                tpl_cnt = int(conn.execute("SELECT COUNT(*) FROM task_templates WHERE category = ?", (name,)).fetchone()[0])
+            elif dt == "status":
+                t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = ?", (name,)).fetchone()[0])
+            elif dt == "priority":
+                t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE priority = ?", (name,)).fetchone()[0])
+                tpl_cnt = int(conn.execute("SELECT COUNT(*) FROM task_templates WHERE priority = ?", (name,)).fetchone()[0])
+            elif dt == "counterparty":
+                t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE entity_ref = ?", (name,)).fetchone()[0])
+
+            reassigned_tasks = 0
+            reassigned_templates = 0
+            if (t_cnt + tpl_cnt) > 0:
+                if dt in ("category", "status", "priority"):
+                    repl = (replacement_name or "").strip()
+                    if not repl or repl not in remaining_names:
+                        raise ValueError(
+                            f"Запись «{name}» используется (задач: {t_cnt}, шаблонов: {tpl_cnt}). "
+                            "Укажите, на какое значение перенести эти записи перед удалением."
+                        )
+                    if dt == "category":
+                        reassigned_tasks = int(conn.execute("UPDATE tasks SET category = ? WHERE category = ?", (repl, name)).rowcount)
+                        reassigned_templates = int(conn.execute("UPDATE task_templates SET category = ? WHERE category = ?", (repl, name)).rowcount)
+                    elif dt == "status":
+                        reassigned_tasks = int(conn.execute("UPDATE tasks SET status = ? WHERE status = ?", (repl, name)).rowcount)
+                    elif dt == "priority":
+                        reassigned_tasks = int(conn.execute("UPDATE tasks SET priority = ? WHERE priority = ?", (repl, name)).rowcount)
+                        reassigned_templates = int(conn.execute("UPDATE task_templates SET priority = ? WHERE priority = ?", (repl, name)).rowcount)
+                elif dt == "counterparty" and replacement_name is not None:
+                    repl = replacement_name.strip()
+                    reassigned_tasks = int(
+                        conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (repl, name)).rowcount
+                    )
+
+            conn.execute("DELETE FROM directories WHERE id = ?", (int(item_id),))
+            self._normalize_directory_positions(conn, dt)
+
+        return {
+            "deleted_name": name,
+            "dir_type": dt,
+            "reassigned_tasks": reassigned_tasks,
+            "reassigned_templates": reassigned_templates,
+        }
+
+    def restore_default_directories(self, dir_type: Optional[str] = None) -> int:
+        """Добавляет недостающие базовые значения справочников без удаления пользовательских записей."""
+        types_to_check = (self._validate_directory_type(dir_type),) if dir_type else ("category", "status", "priority")
+        defaults_by_type: dict[str, tuple[str, ...]] = {
+            "category": CATEGORIES,
+            "status": STATUSES,
+            "priority": PRIORITIES,
+        }
+        added = 0
+        ts_now = now_ru_str()
+        with self._connect() as conn:
+            for dt in types_to_check:
+                base_items = defaults_by_type.get(dt, ())
+                if not base_items:
+                    continue
+                rows = conn.execute(
+                    "SELECT name FROM directories WHERE dir_type = ?",
+                    (dt,),
+                ).fetchall()
+                existing_cf = {str(r["name"]).strip().casefold() for r in rows}
+                next_pos = len(rows)
+                protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
+                color_defaults = DEFAULT_DIRECTORY_COLORS.get(dt, {})
+                for nm in base_items:
+                    if nm.casefold() not in existing_cf:
+                        conn.execute(
+                            """
+                            INSERT INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                dt,
+                                nm,
+                                color_defaults.get(nm, "blue"),
+                                next_pos,
+                                1 if nm in protected else 0,
+                                ts_now,
+                            ),
+                        )
+                        existing_cf.add(nm.casefold())
+                        next_pos += 1
+                        added += 1
+        return added
+
+    def export_directories_to_json(self, output_path: str) -> dict[str, Any]:
+        """Экспортирует все справочники планера в переносной .json файл."""
+        payload: dict[str, Any] = {
+            "format": "legal_planner_directories_v1",
+            "app_version": APP_VERSION,
+            "exported_at": now_ru_str(),
+            "directories": {},
+        }
+        total = 0
+        for dt in DIRECTORY_TYPES:
+            items = self.get_directory_items(dt)
+            payload["directories"][dt] = [
+                {"name": it["name"], "color_key": it["color_key"]}
+                for it in items
+            ]
+            total += len(items)
+
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with open(abs_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return {"path": abs_out, "count": total}
+
+    def import_directories_from_json(self, json_path: str) -> dict[str, Any]:
+        """Импортирует отсутствующие записи справочников из .json файла."""
+        if not json_path or not os.path.isfile(json_path):
+            raise FileNotFoundError(f"Файл не найден: {json_path}")
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        dirs_obj = data.get("directories") if isinstance(data, dict) else None
+        if not isinstance(dirs_obj, dict):
+            raise ValueError("Файл не содержит корректного раздела directories LegalPlanner.")
+
+        imported = 0
+        for dt in DIRECTORY_TYPES:
+            raw_list = dirs_obj.get(dt)
+            if not isinstance(raw_list, list):
+                continue
+            existing_cf = {n.casefold() for n in self.get_directory_names(dt)}
+            for raw_item in raw_list:
+                if isinstance(raw_item, dict):
+                    nm = " ".join(str(raw_item.get("name") or "").split()).strip()
+                    ck = str(raw_item.get("color_key") or "").strip()
+                else:
+                    nm = " ".join(str(raw_item or "").split()).strip()
+                    ck = ""
+                if not nm or nm.casefold() in existing_cf:
+                    continue
+                self.add_directory_item(dt, nm, color_key=ck)
+                existing_cf.add(nm.casefold())
+                imported += 1
+        return {"imported_count": imported}
 
     def get_task_links_map(self) -> dict[int, list[int]]:
         """

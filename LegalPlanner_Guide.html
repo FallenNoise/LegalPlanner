@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v4.2 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v4.3 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
             --bg: #f8fafc;
@@ -323,7 +323,7 @@
                 <h1>Юридический планер — Задачник юрисконсульта</h1>
                 <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов и журнала работы</p>
             </div>
-            <div class="version-badge">Версия 4.2 &nbsp;|&nbsp; 11.12.2026</div>
+            <div class="version-badge">Версия 4.3 &nbsp;|&nbsp; 11.12.2026</div>
         </div>
         <div class="hero-copyright">
             <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
@@ -538,7 +538,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v4.2.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v4.3.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -604,7 +604,7 @@
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 4.2 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 4.3 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -616,6 +616,19 @@
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
         <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v4.3</span>
+                <span class="ver-title">Редактируемые справочники планера (Категории, Статусы, Приоритеты, Контрагенты / Объекты)</span>
+                <span class="ver-date">11.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>Полноценный редактор справочников (<code>Справочники</code>):</strong> добавление, переименование (с автоматическим обновлением во всех существующих задачах и шаблонах), изменение порядка (<code>▲</code>/<code>▼</code>), выбор одного из 9 пастельных цветов бейджей и безопасное удаление с переносом привязанных задач/шаблонов.</li>
+                <li><strong>Справочник «Контрагенты / Объекты» и быстрые кнопки <code>+</code> в карточке:</strong> сохранение и подстановка частых контрагентов, договоров и кадастровых номеров в 1 клик, а также добавление новых категорий, статусов и приоритетов прямо из карточки задачи.</li>
+                <li><strong>Защита системных значений и обмен <code>.json</code>:</strong> системные статусы и приоритеты защищены от удаления, а все справочники можно экспортировать и импортировать в <code>.json</code>.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v4.2</span>
                 <span class="ver-title">Единый векторный дизайн-код HiDPI-иконок «Пастельный Duotone» во всём интерфейсе</span>
@@ -1052,7 +1065,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 4.2</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 4.3</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>

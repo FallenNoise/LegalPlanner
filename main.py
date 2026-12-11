@@ -38,6 +38,8 @@ from database import (
     CATEGORIES,
     DATE_FORMAT_RU,
     DEVELOPER_COPYRIGHT,
+    DIRECTORY_BADGE_COLOR_MAP,
+    DIRECTORY_BADGE_COLORS,
     GUIDE_FILENAME,
     HIGHLIGHT_COLORS,
     PRIORITIES,
@@ -2049,6 +2051,16 @@ def _render_duotone_icon_pil(
         d.line([p(20, 64), p(50, 34), p(80, 64)], fill=fg, width=sw + 1, joint="curve")
     elif kind == "chev_down":
         d.line([p(20, 36), p(50, 66), p(80, 36)], fill=fg, width=sw + 1, joint="curve")
+    elif kind == "book":
+        # Справочники: раскрытая книга с двумя страницами и закладкой
+        rrect(box(8, 16, 50, 86), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(50, 16, 92, 86), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(20, 36), p(40, 36)], fill=fg, width=max(3, sw - 1))
+        d.line([p(20, 52), p(40, 52)], fill=fg, width=max(3, sw - 1))
+        d.line([p(20, 68), p(36, 68)], fill=fg, width=max(3, sw - 1))
+        d.line([p(60, 36), p(80, 36)], fill=fg, width=max(3, sw - 1))
+        d.line([p(60, 52), p(80, 52)], fill=fg, width=max(3, sw - 1))
+        d.line([p(60, 68), p(76, 68)], fill=fg, width=max(3, sw - 1))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -3846,8 +3858,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.parent_app = parent
 
         self.title("Управление базой данных")
-        self.geometry("640x610")
-        self.minsize(560, 585)
+        self.geometry("640x655")
+        self.minsize(560, 630)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -4059,6 +4071,19 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
             command=self._open_app_lock_settings,
         )
         self.btn_app_lock.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
+        ctk.CTkButton(
+            actions_grid,
+            text="Справочники планера (Категории, Статусы, Приоритеты, Контрагенты)...",
+            image=get_ui_icon("book", "white", 16),
+            compound="left",
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#4348b8", "#3b429f"),
+            hover_color=("#363ba3", "#4952bd"),
+            text_color="#ffffff",
+            command=lambda: DirectoriesDialog(self.parent_app, owner=self),
+        ).grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         ctk.CTkButton(
             container,
@@ -7368,7 +7393,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.var_tpl_cat_filter = tk.StringVar(value="Все")
         cat_f_wrap, _cat_f_opt = create_bordered_option_menu(
             left,
-            values=["Все", *CATEGORIES],
+            values=["Все", *self.parent_app.db.get_directory_names("category")],
             variable=self.var_tpl_cat_filter,
             theme_mode=self.parent_app.appearance_mode,
             height=29,
@@ -7673,14 +7698,14 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         self.var_edit_cat = tk.StringVar(value=CATEGORIES[0])
         w_cat, _o_cat = create_bordered_option_menu(
-            meta_row, list(CATEGORIES), self.var_edit_cat,
+            meta_row, self.parent_app.db.get_directory_names("category"), self.var_edit_cat,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
         w_cat.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(2, 0))
 
         self.var_edit_prio = tk.StringVar(value=PRIORITIES[1])
         w_prio, _o_prio = create_bordered_option_menu(
-            meta_row, list(PRIORITIES), self.var_edit_prio,
+            meta_row, self.parent_app.db.get_directory_names("priority"), self.var_edit_prio,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
         w_prio.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
@@ -8043,8 +8068,10 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.btn_save_tpl.configure(text="Сохранить изменения шаблона")
         self.entry_edit_name.delete(0, "end")
         self.entry_edit_name.insert(0, tpl["name"])
-        self.var_edit_cat.set(tpl["category"] if tpl["category"] in CATEGORIES else CATEGORIES[0])
-        self.var_edit_prio.set(tpl["priority"] if tpl["priority"] in PRIORITIES else PRIORITIES[1])
+        live_cats = self.parent_app.db.get_directory_names("category")
+        live_prios = self.parent_app.db.get_directory_names("priority")
+        self.var_edit_cat.set(tpl["category"] if tpl["category"] in live_cats else (live_cats[0] if live_cats else CATEGORIES[0]))
+        self.var_edit_prio.set(tpl["priority"] if tpl["priority"] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1]))
         self.entry_edit_days.delete(0, "end")
         self.entry_edit_days.insert(0, str(int(tpl.get("default_days") or 0)))
         self.var_edit_days_mode.set(
@@ -8449,6 +8476,1255 @@ class TemplatesDialog(ctk.CTkToplevel):
                 "Все 4 встроенных юридических шаблона уже присутствуют в библиотеке.",
                 parent=self,
             )
+
+
+# =============================================================================
+# Быстрое добавление записи в справочник и редактор справочников планера (v4.3)
+# =============================================================================
+
+DIRECTORY_TYPE_META: dict[str, dict[str, str]] = {
+    "category": {
+        "tab": "Категории",
+        "title": "Категории дел",
+        "singular": "категорию",
+        "placeholder": "Например: Корпоративное право / Кадры и трудовые споры...",
+        "style_key": "blue",
+    },
+    "status": {
+        "tab": "Статусы",
+        "title": "Статусы задач",
+        "singular": "статус",
+        "placeholder": "Например: Передано на подпись / Приостановлено...",
+        "style_key": "green",
+    },
+    "priority": {
+        "tab": "Приоритеты",
+        "title": "Приоритеты задач",
+        "singular": "приоритет",
+        "placeholder": "Например: Срочный (контроль руководства)...",
+        "style_key": "amber",
+    },
+    "counterparty": {
+        "tab": "Контрагенты / Объекты",
+        "title": "Справочник контрагентов, договоров и объектов",
+        "singular": "контрагента / объект",
+        "placeholder": "Например: ООО «СтройИнвест» / КН 23:43:0141005:279...",
+        "style_key": "teal",
+    },
+}
+
+
+class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
+    """Компактное модальное окно быстрого добавления новой записи справочника прямо из карточки задачи."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        dir_type: str,
+        initial_name: str = "",
+        on_created: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.dir_type = dir_type
+        self.on_created = on_created
+        self._selected_color = "teal" if dir_type == "counterparty" else "blue"
+        self._swatch_btns: dict[str, ctk.CTkButton] = {}
+
+        meta = DIRECTORY_TYPE_META[dir_type]
+        self.title(f"Добавить {meta['singular']}")
+        self.geometry("460x255" if dir_type != "counterparty" else "480x195")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        palette = THEME_PALETTES[parent.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+
+        box = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box,
+            text=f"Новая запись в справочник «{meta['tab']}»:",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        self.entry_name = ctk.CTkEntry(
+            box,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text=meta["placeholder"],
+        )
+        if initial_name.strip():
+            self.entry_name.insert(0, initial_name.strip())
+        self.entry_name.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self.parent_app._bind_context_menu(self.entry_name)
+        self.entry_name.bind("<Return>", lambda _e: self._save())
+
+        row_next = 2
+        if dir_type != "counterparty":
+            ctk.CTkLabel(
+                box,
+                text="Цвет пастельного бейджа:",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 4))
+
+            sw_row = ctk.CTkFrame(box, fg_color="transparent")
+            sw_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 10))
+            is_dark = parent.appearance_mode == "Dark"
+            for cspec in DIRECTORY_BADGE_COLORS:
+                ck = cspec["key"]
+                bg_c = cspec["dark_bg"] if is_dark else cspec["light_bg"]
+                fg_c = cspec["dark_fg"] if is_dark else cspec["light_fg"]
+                b = ctk.CTkButton(
+                    sw_row,
+                    text="●",
+                    width=34,
+                    height=26,
+                    corner_radius=7,
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                    fg_color=bg_c,
+                    hover_color=bg_c,
+                    text_color=fg_c,
+                    border_width=2 if ck == self._selected_color else 1,
+                    border_color=("#2563eb", "#60a5fa") if ck == self._selected_color else ("#94a3b8", "#475569"),
+                    command=lambda k=ck: self._pick_color(k),
+                )
+                b.pack(side="left", padx=(0, 4))
+                self._swatch_btns[ck] = b
+            row_next = 4
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=row_next, column=0, sticky="ew", padx=14, pady=(2, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text="Добавить и выбрать",
+            image=get_ui_icon("plus", "white", 15),
+            compound="left",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            command=self._save,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=92,
+            height=34,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        w, h = self.winfo_width(), self.winfo_height()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+        self.after(25, lambda: (self.focus_force(), self.entry_name.focus_set()))
+
+    def _pick_color(self, key: str) -> None:
+        self._selected_color = key
+        for ck, btn in self._swatch_btns.items():
+            if btn.winfo_exists():
+                btn.configure(
+                    border_width=2 if ck == key else 1,
+                    border_color=("#2563eb", "#60a5fa") if ck == key else ("#94a3b8", "#475569"),
+                )
+
+    def _save(self) -> None:
+        raw = self.entry_name.get().strip()
+        try:
+            self.parent_app.db.add_directory_item(self.dir_type, raw, color_key=self._selected_color)
+            clean_name = " ".join(raw.split()).strip()
+            self.parent_app._reload_directories_ui()
+            if self.on_created is not None:
+                self.on_created(clean_name)
+            self.parent_app._set_status(f"В справочник «{DIRECTORY_TYPE_META[self.dir_type]['tab']}» добавлено: «{clean_name}».")
+            self.destroy()
+        except Exception as exc:
+            messagebox.showwarning("Справочник", str(exc), parent=self)
+
+
+class CounterpartyPickerDialog(ctk.CTkToplevel):
+    """Быстрый выбор контрагента, договора или кадастрового объекта из справочника."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        on_select: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.on_select = on_select
+
+        self.title("Выбор из справочника «Контрагенты / Объекты»")
+        self.geometry("580x440")
+        self.minsize(480, 360)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        palette = THEME_PALETTES[parent.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top.grid_columnconfigure(0, weight=1)
+
+        self.var_q = tk.StringVar()
+        self.entry_q = ctk.CTkEntry(
+            top,
+            textvariable=self.var_q,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="🔍 Поиск по контрагенту, номеру договора, дела или кадастровому №...",
+        )
+        self.entry_q.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_q)
+        self.var_q.trace_add("write", lambda *_a: self._render())
+
+        ctk.CTkButton(
+            top,
+            text="Справочник",
+            image=get_ui_icon("book", "indigo", 14),
+            compound="left",
+            width=116,
+            height=32,
+            fg_color=("#eceffd", "#1d2238"),
+            hover_color=("#dce2fb", "#272e4c"),
+            border_width=1,
+            border_color=("#b4bfe8", "#3c4673"),
+            text_color=("#3730a3", "#a5b4fc"),
+            command=self._open_full_dir,
+        ).grid(row=0, column=1)
+
+        self.scroll_list = SmoothScrollableFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_list.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_list.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            self,
+            text="Закрыть",
+            width=96,
+            height=30,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+
+        self._render()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"580x440+{max(20, px + (pw - 580) // 2)}+{max(20, py + (ph - 440) // 2)}")
+        self.after(25, lambda: self.entry_q.focus_set())
+
+    def _open_full_dir(self) -> None:
+        self.destroy()
+        DirectoriesDialog(self.parent_app, initial_type="counterparty")
+
+    def _render(self) -> None:
+        for ch in self.scroll_list.winfo_children():
+            ch.destroy()
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        items = self.parent_app.db.get_directory_items("counterparty", search_query=self.var_q.get().strip())
+        if not items:
+            ctk.CTkLabel(
+                self.scroll_list,
+                text="Записей в справочнике контрагентов/объектов пока нет.\nВведите значение в карточке и нажмите кнопку «+» рядом с полем.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=36, padx=12)
+            return
+
+        for idx, it in enumerate(items):
+            box = ctk.CTkFrame(
+                self.scroll_list,
+                corner_radius=8,
+                border_width=1,
+                fg_color=palette["item_bg"],
+                border_color=palette["item_border"],
+                cursor="hand2",
+            )
+            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            box.grid_columnconfigure(0, weight=1)
+
+            l1 = ctk.CTkLabel(
+                box,
+                text=it["name"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=palette["item_bg"],
+                text_color=palette["label_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=450,
+                cursor="hand2",
+            )
+            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=7)
+
+            l2 = ctk.CTkLabel(
+                box,
+                text=f"Дел: {it['tasks_count']}",
+                font=ctk.CTkFont(size=10),
+                fg_color=palette["item_bg"],
+                text_color=palette["muted_text"],
+                anchor="e",
+                cursor="hand2",
+            )
+            l2.grid(row=0, column=1, sticky="e", padx=(4, 10), pady=7)
+
+            for w in (box, l1, l2):
+                w.bind("<Button-1>", lambda _e, nm=it["name"]: self._choose(nm))
+
+        self.scroll_list.sync_layout(reset_scroll=True)
+
+    def _choose(self, name: str) -> None:
+        self.on_select(name)
+        self.destroy()
+
+
+class DirectoriesDialog(ctk.CTkToplevel):
+    """
+    Полноценный редактор всех справочников планера (v4.3):
+      - 4 справочника: Категории, Статусы, Приоритеты, Контрагенты / Объекты;
+      - Добавление новых записей, переименование (с автообновлением во всех задачах и шаблонах),
+        выбор пастельного цвета бейджа, изменение порядка (▲/▼) и безопасное удаление
+        с переносом привязанных задач/шаблонов на другую запись справочника;
+      - Защита системных значений статусов/приоритетов от случайного удаления;
+      - Восстановление базовых значений и обмен справочниками через .json.
+    """
+
+    TAB_NAMES: dict[str, str] = {
+        "category": "Категории",
+        "status": "Статусы",
+        "priority": "Приоритеты",
+        "counterparty": "Контрагенты / Объекты",
+    }
+    TAB_TO_TYPE: dict[str, str] = {v: k for k, v in TAB_NAMES.items()}
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        initial_type: str = "category",
+        owner: Optional[tk.Misc] = None,
+    ) -> None:
+        self._owner = owner if owner is not None else parent
+        super().__init__(self._owner)
+        self.parent_app = parent
+        self._cur_type: str = initial_type if initial_type in DIRECTORY_TYPE_META else "category"
+        self._items: list[dict[str, Any]] = []
+        self._editing_item: Optional[dict[str, Any]] = None
+        self._selected_color: str = "blue"
+        self._swatch_btns: dict[str, ctk.CTkButton] = {}
+
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        self._win_w = min(1020, max(880, sw - 100))
+        self._win_h = min(680, max(560, sh - 100))
+
+        self.title("Справочники Юридического планера")
+        self.geometry(f"{self._win_w}x{self._win_h}")
+        self.minsize(860, 540)
+        self.transient(self._owner)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
+
+        self._build_ui()
+        self.dir_tabs.set(self.TAB_NAMES[self._cur_type])
+        self._reload_list()
+
+        self.update_idletasks()
+        px, py = self._owner.winfo_rootx(), self._owner.winfo_rooty()
+        pw, ph = self._owner.winfo_width(), self._owner.winfo_height()
+        self.geometry(
+            f"{self._win_w}x{self._win_h}+{max(16, px + (pw - self._win_w) // 2)}+{max(16, py + (ph - self._win_h) // 2)}"
+        )
+        self.after(25, self.focus_force)
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    def _build_ui(self) -> None:
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        self.configure(fg_color=palette["app_bg"])
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        top = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            top,
+            text="  Редактор справочников планера",
+            image=get_ui_icon("book", "indigo", 20),
+            compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
+
+        top_acts = ctk.CTkFrame(top, fg_color="transparent")
+        top_acts.grid(row=0, column=1, sticky="e", padx=10, pady=8)
+
+        ctk.CTkButton(
+            top_acts,
+            text="Базовые значения",
+            image=get_ui_icon("restore", "slate", 14),
+            compound="left",
+            width=142,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1f5f9", "#1e293b"),
+            hover_color=("#e2e8f0", "#334155"),
+            border_width=1,
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._restore_defaults,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            top_acts,
+            text="Экспорт .json",
+            image=get_ui_icon("export", "blue", 14),
+            compound="left",
+            width=114,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._export_json,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            top_acts,
+            text="Импорт .json",
+            image=get_ui_icon("import", "violet", 14),
+            compound="left",
+            width=112,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e3d6f6", "#31274a"),
+            border_width=1,
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            command=self._import_json,
+        ).pack(side="left")
+
+        tab_bar_wrap = ctk.CTkFrame(
+            self,
+            corner_radius=11,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        tab_bar_wrap.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        tab_bar_wrap.grid_columnconfigure(0, weight=1)
+
+        self.var_dir_tab = tk.StringVar(value=self.TAB_NAMES[self._cur_type])
+        self.dir_tabs = DistinctButtonGroup(
+            tab_bar_wrap,
+            values=list(self.TAB_NAMES.values()),
+            variable=self.var_dir_tab,
+            command=self._on_tab_changed,
+            height=34,
+            corner_radius=9,
+            gap=8,
+            button_widths={
+                "Категории": 152,
+                "Статусы": 142,
+                "Приоритеты": 154,
+                "Контрагенты / Объекты": 218,
+            },
+            style_keys={
+                "Категории": "blue",
+                "Статусы": "green",
+                "Приоритеты": "amber",
+                "Контрагенты / Объекты": "teal",
+            },
+            theme_mode=self.parent_app.appearance_mode,
+            surface_bg=palette["surface_bg"],
+        )
+        self.dir_tabs.set_button_icons("Категории", *get_ui_icon_pair("cards", "blue", 15))
+        self.dir_tabs.set_button_icons("Статусы", *get_ui_icon_pair("check_circle", "green", 15))
+        self.dir_tabs.set_button_icons("Приоритеты", *get_ui_icon_pair("bell", "amber", 15))
+        self.dir_tabs.set_button_icons("Контрагенты / Объекты", *get_ui_icon_pair("book", "teal", 15))
+        self.dir_tabs.grid(row=0, column=0, sticky="w", padx=10, pady=8)
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        body.grid_columnconfigure(0, weight=7, uniform="dir_cols")
+        body.grid_columnconfigure(1, weight=5, uniform="dir_cols")
+        body.grid_rowconfigure(0, weight=1)
+
+        left = ctk.CTkFrame(
+            body,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left.grid_columnconfigure(0, weight=1)
+        left.grid_rowconfigure(2, weight=1)
+
+        self.lbl_list_hdr = ctk.CTkLabel(
+            left,
+            text="Записи справочника (0)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_list_hdr.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        self.var_search = tk.StringVar()
+        self.entry_search = ctk.CTkEntry(
+            left,
+            textvariable=self.var_search,
+            height=30,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="🔍 Поиск по справочнику...",
+        )
+        self.entry_search.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 7))
+        self.parent_app._bind_context_menu(self.entry_search)
+        self.var_search.trace_add("write", lambda *_a: self._reload_list())
+
+        self.scroll_items = SmoothScrollableFrame(
+            left,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_items.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 10))
+        self.scroll_items.grid_columnconfigure(0, weight=1)
+
+        right = ctk.CTkFrame(
+            body,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right.grid_columnconfigure(0, weight=1)
+
+        self.lbl_form_hdr = ctk.CTkLabel(
+            right,
+            text="Добавить новую запись",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_form_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        self.lbl_form_note = ctk.CTkLabel(
+            right,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=360,
+        )
+        self.lbl_form_note.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        ctk.CTkLabel(
+            right,
+            text="Наименование *:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        self.entry_name = ctk.CTkEntry(
+            right,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+        )
+        self.entry_name.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 10))
+        self.parent_app._bind_context_menu(self.entry_name)
+        self.entry_name.bind("<Return>", lambda _e: self._save_item())
+        self.entry_name.bind("<KeyRelease>", lambda _e: self._update_badge_preview())
+
+        self.color_section = ctk.CTkFrame(right, fg_color="transparent")
+        self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+        self.color_section.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            self.color_section,
+            text="Цвет пастельного бейджа:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 5))
+
+        sw_grid = ctk.CTkFrame(self.color_section, fg_color="transparent")
+        sw_grid.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        for cspec in DIRECTORY_BADGE_COLORS:
+            ck = cspec["key"]
+            bg_c = cspec["dark_bg"] if is_dark else cspec["light_bg"]
+            fg_c = cspec["dark_fg"] if is_dark else cspec["light_fg"]
+            b = ctk.CTkButton(
+                sw_grid,
+                text="●",
+                width=34,
+                height=26,
+                corner_radius=7,
+                font=ctk.CTkFont(size=13, weight="bold"),
+                fg_color=bg_c,
+                hover_color=bg_c,
+                text_color=fg_c,
+                border_width=1,
+                border_color=("#94a3b8", "#475569"),
+                command=lambda k=ck: self._select_color(k),
+            )
+            b.pack(side="left", padx=(0, 4))
+            self._swatch_btns[ck] = b
+
+        prev_box = ctk.CTkFrame(
+            self.color_section,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        prev_box.grid(row=2, column=0, sticky="ew")
+        ctk.CTkLabel(
+            prev_box,
+            text="Предпросмотр бейджа:",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+        ).pack(side="left", padx=(10, 8), pady=8)
+
+        self.lbl_badge_preview = ctk.CTkLabel(
+            prev_box,
+            text=" Пример записи ",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            corner_radius=6,
+            height=22,
+        )
+        self.lbl_badge_preview.pack(side="left", pady=8)
+
+        self.var_propagate = tk.BooleanVar(value=True)
+        self.chk_propagate = ctk.CTkCheckBox(
+            right,
+            text="Обновить во всех существующих задачах и шаблонах",
+            variable=self.var_propagate,
+            font=ctk.CTkFont(size=11),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+        )
+        self.chk_propagate.grid(row=5, column=0, sticky="w", padx=14, pady=(0, 10))
+
+        form_btns = ctk.CTkFrame(right, fg_color="transparent")
+        form_btns.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 10))
+        form_btns.grid_columnconfigure(0, weight=1)
+
+        self.btn_save = ctk.CTkButton(
+            form_btns,
+            text="Добавить в справочник",
+            image=get_ui_icon("plus", "white", 15),
+            compound="left",
+            height=36,
+            corner_radius=9,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            command=self._save_item,
+        )
+        self.btn_save.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_cancel_edit = ctk.CTkButton(
+            form_btns,
+            text="Отмена",
+            width=90,
+            height=36,
+            corner_radius=9,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._reset_form,
+        )
+        self.btn_cancel_edit.grid(row=0, column=1)
+        self.btn_cancel_edit.grid_remove()
+
+        ctk.CTkButton(
+            right,
+            text="Закрыть окно справочников",
+            height=32,
+            corner_radius=8,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            hover_color=("#e2e8f0", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._close,
+        ).grid(row=7, column=0, sticky="sew", padx=14, pady=(16, 12))
+
+    def _on_tab_changed(self, tab_label: str) -> None:
+        self._cur_type = self.TAB_TO_TYPE.get(tab_label, "category")
+        self.var_search.set("")
+        self._reset_form()
+        self._reload_list()
+
+    def _select_color(self, key: str) -> None:
+        self._selected_color = key
+        for ck, btn in self._swatch_btns.items():
+            if btn.winfo_exists():
+                btn.configure(
+                    border_width=2 if ck == key else 1,
+                    border_color=("#2563eb", "#60a5fa") if ck == key else ("#94a3b8", "#475569"),
+                )
+        self._update_badge_preview()
+
+    def _update_badge_preview(self) -> None:
+        if not hasattr(self, "lbl_badge_preview") or not self.lbl_badge_preview.winfo_exists():
+            return
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        cspec = DIRECTORY_BADGE_COLOR_MAP.get(self._selected_color, DIRECTORY_BADGE_COLORS[1])
+        bg_c = cspec["dark_bg"] if is_dark else cspec["light_bg"]
+        fg_c = cspec["dark_fg"] if is_dark else cspec["light_fg"]
+        txt = self.entry_name.get().strip() or "Пример записи"
+        self.lbl_badge_preview.configure(text=f" {txt} ", fg_color=bg_c, text_color=fg_c)
+
+    def _reset_form(self) -> None:
+        self._editing_item = None
+        meta = DIRECTORY_TYPE_META[self._cur_type]
+        self.lbl_form_hdr.configure(text=f"Добавить {meta['singular']}")
+        self.lbl_form_note.configure(
+            text="Новая запись сразу станет доступна во всех выпадающих списках планера."
+        )
+        self.entry_name.configure(state="normal", placeholder_text=meta["placeholder"])
+        self.entry_name.delete(0, "end")
+        self.btn_save.configure(
+            text="Добавить в справочник",
+            image=get_ui_icon("plus", "white", 15),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+        )
+        self.btn_cancel_edit.grid_remove()
+
+        if self._cur_type == "counterparty":
+            self.color_section.grid_remove()
+        else:
+            self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+            default_ck = "teal" if self._cur_type == "counterparty" else "blue"
+            self._select_color(default_ck)
+
+    def _begin_edit(self, item: dict[str, Any]) -> None:
+        self._editing_item = dict(item)
+        is_sys = bool(item.get("is_system"))
+        self.lbl_form_hdr.configure(
+            text="Настройка системного элемента" if is_sys else "Редактирование записи справочника"
+        )
+        if is_sys:
+            self.lbl_form_note.configure(
+                text="Системное значение защищено от переименования (к нему привязаны счётчики дашборда), но вы можете выбрать любой цвет бейджа."
+            )
+        else:
+            self.lbl_form_note.configure(
+                text=f"Используется в задачах: {item['tasks_count']}, в шаблонах: {item['templates_count']}."
+            )
+
+        self.entry_name.configure(state="normal")
+        self.entry_name.delete(0, "end")
+        self.entry_name.insert(0, item["name"])
+        if is_sys:
+            self.entry_name.configure(state="disabled")
+
+        if self._cur_type != "counterparty":
+            self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+            self._select_color(item.get("color_key") or "blue")
+        else:
+            self.color_section.grid_remove()
+
+        self.btn_save.configure(
+            text="Сохранить изменения",
+            image=get_ui_icon("save", "white", 15),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+        )
+        self.btn_cancel_edit.grid(row=0, column=1)
+        if not is_sys:
+            self.entry_name.focus_set()
+
+    def _reload_list(self) -> None:
+        for ch in self.scroll_items.winfo_children():
+            ch.destroy()
+
+        q = self.var_search.get().strip() if hasattr(self, "var_search") else ""
+        self._items = self.parent_app.db.get_directory_items(self._cur_type, search_query=q)
+        meta = DIRECTORY_TYPE_META[self._cur_type]
+        self.lbl_list_hdr.configure(text=f"{meta['title']} ({len(self._items)})")
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+
+        if not self._items:
+            ctk.CTkLabel(
+                self.scroll_items,
+                text="Записей не найдено.\nДобавьте новую запись в форме справа.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=34, padx=12)
+            return
+
+        total = len(self._items)
+        can_reorder = not bool(q)
+
+        for idx, it in enumerate(self._items):
+            did = int(it["id"])
+            is_ed = self._editing_item is not None and int(self._editing_item["id"]) == did
+            bg = ("#172438" if is_dark else "#e8f1fc") if is_ed else palette["item_bg"]
+            bd = ("#60a5fa" if is_dark else "#2563eb") if is_ed else palette["item_border"]
+
+            row = ctk.CTkFrame(
+                self.scroll_items,
+                corner_radius=8,
+                border_width=2 if is_ed else 1,
+                fg_color=bg,
+                border_color=bd,
+            )
+            row.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            row.grid_columnconfigure(1, weight=1)
+
+            ctk.CTkLabel(
+                row,
+                text=f"{idx + 1}.",
+                width=24,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=bg,
+                text_color=palette["muted_text"],
+            ).grid(row=0, column=0, padx=(8, 4), pady=7)
+
+            left_info = ctk.CTkFrame(row, fg_color=bg)
+            left_info.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=5)
+            left_info.grid_columnconfigure(0, weight=1)
+
+            cspec = DIRECTORY_BADGE_COLOR_MAP.get(it.get("color_key") or "blue", DIRECTORY_BADGE_COLORS[1])
+            p_bg = cspec["dark_bg"] if is_dark else cspec["light_bg"]
+            p_fg = cspec["dark_fg"] if is_dark else cspec["light_fg"]
+
+            top_l = ctk.CTkFrame(left_info, fg_color=bg)
+            top_l.grid(row=0, column=0, sticky="w")
+
+            if self._cur_type == "counterparty":
+                ctk.CTkLabel(
+                    top_l,
+                    text=it["name"],
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    fg_color=bg,
+                    text_color=palette["label_fg"],
+                    anchor="w",
+                    justify="left",
+                    wraplength=330,
+                ).pack(side="left")
+            else:
+                ctk.CTkLabel(
+                    top_l,
+                    text=f" {it['name']} ",
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    fg_color=p_bg,
+                    bg_color=bg,
+                    text_color=p_fg,
+                    corner_radius=6,
+                    height=22,
+                ).pack(side="left")
+
+            if it.get("is_system"):
+                ctk.CTkLabel(
+                    top_l,
+                    text=" Системный ",
+                    image=get_ui_icon("lock", "muted", 11),
+                    compound="left",
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=("#e2e8f0", "#1e293b"),
+                    bg_color=bg,
+                    text_color=("#475569", "#94a3b8"),
+                    corner_radius=5,
+                    height=20,
+                ).pack(side="left", padx=(6, 0))
+
+            usage_parts = [f"Задач: {it['tasks_count']}"]
+            if self._cur_type in ("category", "priority"):
+                usage_parts.append(f"Шаблонов: {it['templates_count']}")
+            ctk.CTkLabel(
+                left_info,
+                text="  •  ".join(usage_parts),
+                font=ctk.CTkFont(size=10),
+                fg_color=bg,
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+            act = ctk.CTkFrame(row, fg_color=bg)
+            act.grid(row=0, column=2, sticky="e", padx=(0, 6), pady=6)
+
+            sm_btn: dict[str, Any] = {
+                "width": 24,
+                "height": 24,
+                "corner_radius": 5,
+                "font": ctk.CTkFont(size=10, weight="bold"),
+                "fg_color": ("#f1f5f9", "#1e293b"),
+                "hover_color": ("#dbeafe", "#334155"),
+                "text_color": ("#334155", "#e2e8f0"),
+            }
+            ctk.CTkButton(
+                act,
+                text="▲",
+                state="normal" if (can_reorder and idx > 0) else "disabled",
+                command=lambda i=did: self._move_item(i, -1),
+                **sm_btn,
+            ).pack(side="left", padx=1)
+
+            ctk.CTkButton(
+                act,
+                text="▼",
+                state="normal" if (can_reorder and idx < total - 1) else "disabled",
+                command=lambda i=did: self._move_item(i, 1),
+                **sm_btn,
+            ).pack(side="left", padx=1)
+
+            ctk.CTkButton(
+                act,
+                text="",
+                image=get_ui_icon("edit", "blue", 13),
+                width=26,
+                height=24,
+                corner_radius=5,
+                fg_color=("#e8f1fc", "#172438"),
+                hover_color=("#d5e6fa", "#1e314d"),
+                command=lambda item_obj=dict(it): self._begin_edit(item_obj),
+            ).pack(side="left", padx=(3, 2))
+
+            is_sys = bool(it.get("is_system"))
+            ctk.CTkButton(
+                act,
+                text="",
+                image=get_ui_icon("trash", "muted" if is_sys else "red", 13),
+                width=26,
+                height=24,
+                corner_radius=5,
+                fg_color="transparent" if is_sys else ("#fcecef", "#361720"),
+                hover_color=("#f9d4dc", "#4a1e2b"),
+                state="disabled" if is_sys else "normal",
+                command=lambda item_obj=dict(it): self._delete_item(item_obj),
+            ).pack(side="left")
+
+        self.scroll_items.sync_layout(reset_scroll=False)
+
+    def _move_item(self, item_id: int, delta: int) -> None:
+        if self.parent_app.db.move_directory_item(item_id, delta):
+            self._reload_list()
+            self.parent_app._reload_directories_ui()
+
+    def _save_item(self) -> None:
+        raw_name = self.entry_name.get().strip()
+        try:
+            if self._editing_item is None:
+                self.parent_app.db.add_directory_item(
+                    self._cur_type,
+                    raw_name,
+                    color_key=self._selected_color,
+                )
+                self._reset_form()
+                self._reload_list()
+                self.parent_app._reload_directories_ui()
+                self.parent_app._set_status(f"Добавлена новая запись в справочник: «{raw_name}».")
+            else:
+                res = self.parent_app.db.update_directory_item(
+                    item_id=int(self._editing_item["id"]),
+                    new_name=raw_name,
+                    color_key=self._selected_color,
+                    propagate=bool(self.var_propagate.get()),
+                )
+                self._reset_form()
+                self._reload_list()
+                self.parent_app._reload_directories_ui()
+                extra = ""
+                if res["updated_tasks"] > 0 or res["updated_templates"] > 0:
+                    extra = f" (обновлено задач: {res['updated_tasks']}, шаблонов: {res['updated_templates']})"
+                self.parent_app._set_status(f"Запись справочника сохранена: «{res['new_name']}»{extra}.")
+        except Exception as exc:
+            messagebox.showwarning("Справочники", str(exc), parent=self)
+
+    def _delete_item(self, item: dict[str, Any]) -> None:
+        did = int(item["id"])
+        nm = str(item["name"])
+        usage = int(item.get("usage_total") or 0)
+
+        replacement: Optional[str] = None
+        if usage > 0:
+            others = [x["name"] for x in self._items if int(x["id"]) != did]
+            if self._cur_type in ("category", "status", "priority"):
+                if not others:
+                    messagebox.showwarning("Удаление невозможно", "В справочнике должна остаться хотя бы одна запись.", parent=self)
+                    return
+                repl_dlg = _DirectoryReplacementDialog(
+                    self,
+                    item_name=nm,
+                    tasks_cnt=int(item["tasks_count"]),
+                    templates_cnt=int(item["templates_count"]),
+                    candidates=others,
+                )
+                self.wait_window(repl_dlg)
+                if not repl_dlg.chosen_target:
+                    return
+                replacement = repl_dlg.chosen_target
+            else:
+                if not messagebox.askyesno(
+                    "Удаление контрагента / объекта",
+                    f"Удалить «{nm}» из справочника?\n"
+                    f"В существующих задачах ({item['tasks_count']} шт.) текст поля останется без изменений.",
+                    parent=self,
+                ):
+                    return
+        else:
+            if not messagebox.askyesno(
+                "Удаление записи справочника",
+                f"Удалить «{nm}» из справочника?",
+                parent=self,
+            ):
+                return
+
+        try:
+            res = self.parent_app.db.delete_directory_item(did, replacement_name=replacement)
+            if self._editing_item is not None and int(self._editing_item["id"]) == did:
+                self._reset_form()
+            self._reload_list()
+            self.parent_app._reload_directories_ui()
+            self.parent_app._set_status(f"Запись «{res['deleted_name']}» удалена из справочника.")
+        except Exception as exc:
+            messagebox.showerror("Ошибка удаления", str(exc), parent=self)
+
+    def _restore_defaults(self) -> None:
+        added = self.parent_app.db.restore_default_directories()
+        self._reload_list()
+        self.parent_app._reload_directories_ui()
+        if added > 0:
+            messagebox.showinfo(
+                "Базовые справочники восстановлены",
+                f"Добавлено недостающих базовых записей: {added}.\nПользовательские записи не затронуты.",
+                parent=self,
+            )
+        else:
+            messagebox.showinfo(
+                "Базовые справочники",
+                "Все базовые значения справочников уже присутствуют.",
+                parent=self,
+            )
+
+    def _export_json(self) -> None:
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="Экспорт справочников планера (.json)",
+            initialfile=f"LegalPlanner_Directories_{date.today().strftime('%Y%m%d')}.json",
+            defaultextension=".json",
+            filetypes=[("Справочники JSON (*.json)", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            res = self.parent_app.db.export_directories_to_json(path)
+            messagebox.showinfo(
+                "Экспорт завершён",
+                f"Сохранено записей справочников: {res['count']}\nФайл: {res['path']}",
+                parent=self,
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка экспорта", str(exc), parent=self)
+
+    def _import_json(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Импорт справочников из файла (.json)",
+            filetypes=[("Справочники JSON (*.json)", "*.json"), ("Все файлы (*.*)", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            res = self.parent_app.db.import_directories_from_json(path)
+            self._reload_list()
+            self.parent_app._reload_directories_ui()
+            messagebox.showinfo(
+                "Импорт завершён",
+                f"Добавлено новых записей в справочники: {res['imported_count']}.",
+                parent=self,
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка импорта", str(exc), parent=self)
+
+
+class _DirectoryReplacementDialog(ctk.CTkToplevel):
+    """Выбор значения справочника для переноса привязанных задач/шаблонов перед удалением записи."""
+
+    def __init__(
+        self,
+        parent: DirectoriesDialog,
+        item_name: str,
+        tasks_cnt: int,
+        templates_cnt: int,
+        candidates: list[str],
+    ) -> None:
+        super().__init__(parent)
+        self.chosen_target: Optional[str] = None
+        self.title("Перенос задач перед удалением")
+        self.geometry("460x220")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        box = ctk.CTkFrame(self, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box,
+            text=f"Запись «{item_name}» используется (задач: {tasks_cnt}, шаблонов: {templates_cnt}).\nВыберите, на какое значение перенести их:",
+            font=ctk.CTkFont(size=12),
+            anchor="w",
+            justify="left",
+            wraplength=415,
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+
+        self.var_target = tk.StringVar(value=candidates[0])
+        wrap, _opt = create_bordered_option_menu(
+            box,
+            values=candidates,
+            variable=self.var_target,
+            theme_mode=parent.parent_app.appearance_mode,
+            height=32,
+        )
+        wrap.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 12))
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text="Перенести и удалить",
+            image=get_ui_icon("trash", "white", 14),
+            compound="left",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#dc2626", "#b91c1c"),
+            hover_color=("#b91c1c", "#991b1b"),
+            text_color="#ffffff",
+            command=self._confirm,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=92,
+            height=34,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self.destroy,
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"460x220+{max(20, px + (pw - 460) // 2)}+{max(20, py + (ph - 220) // 2)}")
+        self.after(25, self.focus_force)
+
+    def _confirm(self) -> None:
+        self.chosen_target = self.var_target.get().strip()
+        self.destroy()
 
 
 # =============================================================================
@@ -10024,6 +11300,10 @@ class LegalPlannerApp(ctk.CTk):
             )
             self.db = DatabaseManager(db_path=fallback_path)
 
+        self._dir_color_maps: dict[str, dict[str, str]] = {
+            dt: self.db.get_directory_color_map(dt) for dt in ("category", "status", "priority", "counterparty")
+        }
+
         saved_theme = self.db.get_setting("appearance_mode", "Dark").strip().lower()
         self.appearance_mode = "Light" if saved_theme == "light" else "Dark"
 
@@ -10496,7 +11776,7 @@ class LegalPlannerApp(ctk.CTk):
             text="Шаблоны",
             image=get_ui_icon("templates", "olive", 16),
             compound="left",
-            width=104,
+            width=102,
             height=36,
             corner_radius=9,
             border_width=1,
@@ -10506,6 +11786,24 @@ class LegalPlannerApp(ctk.CTk):
             border_color=("#c2ce9b", "#454f33"),
             text_color=("#3f6212", "#bef264"),
             command=self._open_templates_dialog,
+        ).pack(side="left", padx=(0, 5))
+
+        # 1б. Справочники планера — индиго-пастель (v4.3)
+        ctk.CTkButton(
+            buttons_box,
+            text="Справочники",
+            image=get_ui_icon("book", "indigo", 16),
+            compound="left",
+            width=122,
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#eceffd", "#1d2238"),
+            hover_color=("#dce2fb", "#272e4c"),
+            border_color=("#b4bfe8", "#3c4673"),
+            text_color=("#3730a3", "#a5b4fc"),
+            command=self._open_directories_dialog,
         ).pack(side="left", padx=(0, 5))
 
         # 1б. Календарь дел — мятно-зелёная пастель
@@ -10763,7 +12061,7 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_cat = tk.StringVar(value="Все")
         wrap_fcat, self.opt_filter_cat = create_bordered_option_menu(
             filter_bar,
-            values=["Все", *CATEGORIES],
+            values=["Все", *self.db.get_directory_names("category")],
             variable=self.var_filter_cat,
             theme_mode=self.appearance_mode,
             width=158,
@@ -10777,7 +12075,7 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_status = tk.StringVar(value="Все")
         wrap_fstat, self.opt_filter_status = create_bordered_option_menu(
             filter_bar,
-            values=["Все", *STATUSES],
+            values=["Все", *self.db.get_directory_names("status")],
             variable=self.var_filter_status,
             theme_mode=self.appearance_mode,
             width=138,
@@ -10791,7 +12089,7 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_prio = tk.StringVar(value="Все")
         wrap_fprio, self.opt_filter_prio = create_bordered_option_menu(
             filter_bar,
-            values=["Все", *PRIORITIES],
+            values=["Все", *self.db.get_directory_names("priority")],
             variable=self.var_filter_prio,
             theme_mode=self.appearance_mode,
             width=158,
@@ -11637,10 +12935,52 @@ class LegalPlannerApp(ctk.CTk):
         self._detail_border_widgets.append(self.txt_title)
         self._configure_single_paragraph_textbox("title")
 
-        # Строка 2-3: Контрагент / № договора / № дела / Кадастровый № (2 строки с переносом)
+        # Строка 2-3: Контрагент / № договора / № дела / Кадастровый № + кнопки справочника
+        ent_head = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        ent_head.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        ent_head.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(ent_head)
+
         self._make_card_label(
-            self.card_meta_frame, "Контрагент / № договора / № дела / Кадастровый №"
-        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+            ent_head, "Контрагент / № договора / № дела / Кадастровый №"
+        ).grid(row=0, column=0, sticky="w")
+
+        btn_pick_cp = ctk.CTkButton(
+            ent_head,
+            text="Из справочника",
+            image=get_ui_icon("book", "teal", 12),
+            compound="left",
+            width=120,
+            height=21,
+            corner_radius=6,
+            border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            text_color=("#0e7490", "#67e8f9"),
+            bg_color=SCROLL_BG,
+            command=self._open_counterparty_picker,
+        )
+        btn_pick_cp.grid(row=0, column=1, sticky="e", padx=(4, 3))
+        self._card_bg_widgets.append(btn_pick_cp)
+
+        btn_add_cp = ctk.CTkButton(
+            ent_head,
+            text="",
+            image=get_ui_icon("plus", "teal", 12),
+            width=24,
+            height=21,
+            corner_radius=6,
+            border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            bg_color=SCROLL_BG,
+            command=self._quick_save_current_counterparty,
+        )
+        btn_add_cp.grid(row=0, column=2, sticky="e")
+        self._card_bg_widgets.append(btn_add_cp)
 
         self.txt_entity = ctk.CTkTextbox(
             self.card_meta_frame,
@@ -11659,7 +12999,7 @@ class LegalPlannerApp(ctk.CTk):
         self._detail_border_widgets.append(self.txt_entity)
         self._configure_single_paragraph_textbox("entity")
 
-        # Строка 4-5: Категория | Статус
+        # Строка 4-5: Категория (+ кнопка добавления) | Статус (+ кнопка добавления)
         self._make_card_label(self.card_meta_frame, "Категория").grid(
             row=3, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
         )
@@ -11667,39 +13007,85 @@ class LegalPlannerApp(ctk.CTk):
             row=3, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
-        self.var_category = tk.StringVar(value=CATEGORIES[0])
+        cat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        cat_box.grid(row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
+        cat_box.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(cat_box)
+
+        live_cats = self.db.get_directory_names("category")
+        self.var_category = tk.StringVar(value=live_cats[0] if live_cats else CATEGORIES[0])
         wrap_cat, self.opt_category = create_bordered_option_menu(
-            self.card_meta_frame,
-            values=list(CATEGORIES),
+            cat_box,
+            values=live_cats,
             variable=self.var_category,
             theme_mode=self.appearance_mode,
             height=30,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
-        wrap_cat.grid(row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
+        wrap_cat.grid(row=0, column=0, sticky="ew", padx=(0, 3))
         self._card_bg_widgets.append(wrap_cat)
         self._option_menu_wrappers.append(wrap_cat)
         self._tonal_option_menus.append(self.opt_category)
         self._detail_border_widgets.append(wrap_cat)
 
-        self.var_status = tk.StringVar(value=STATUSES[0])
+        btn_quick_cat = ctk.CTkButton(
+            cat_box,
+            text="",
+            image=get_ui_icon("plus", "blue", 13),
+            width=28,
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            bg_color=SCROLL_BG,
+            command=lambda: self._open_quick_add_directory("category"),
+        )
+        btn_quick_cat.grid(row=0, column=1)
+        self._card_bg_widgets.append(btn_quick_cat)
+
+        stat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        stat_box.grid(row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
+        stat_box.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(stat_box)
+
+        live_stats = self.db.get_directory_names("status")
+        self.var_status = tk.StringVar(value=live_stats[0] if live_stats else STATUSES[0])
         wrap_stat, self.opt_status = create_bordered_option_menu(
-            self.card_meta_frame,
-            values=list(STATUSES),
+            stat_box,
+            values=live_stats,
             variable=self.var_status,
             theme_mode=self.appearance_mode,
             height=30,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
-        wrap_stat.grid(row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
+        wrap_stat.grid(row=0, column=0, sticky="ew", padx=(0, 3))
         self._card_bg_widgets.append(wrap_stat)
         self._option_menu_wrappers.append(wrap_stat)
         self._tonal_option_menus.append(self.opt_status)
         self._detail_border_widgets.append(wrap_stat)
 
-        # Строка 6-7: Приоритет (слева) | Дедлайн (справа) — в одну компактную строку!
+        btn_quick_stat = ctk.CTkButton(
+            stat_box,
+            text="",
+            image=get_ui_icon("plus", "green", 13),
+            width=28,
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            border_color=("#9ecfb6", "#2d5246"),
+            fg_color=("#e7f5ed", "#162923"),
+            hover_color=("#d2edde", "#1e3a30"),
+            bg_color=SCROLL_BG,
+            command=lambda: self._open_quick_add_directory("status"),
+        )
+        btn_quick_stat.grid(row=0, column=1)
+        self._card_bg_widgets.append(btn_quick_stat)
+
+        # Строка 6-7: Приоритет (+ кнопка добавления) | Дедлайн
         self._make_card_label(self.card_meta_frame, "Приоритет").grid(
             row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
         )
@@ -11707,21 +13093,45 @@ class LegalPlannerApp(ctk.CTk):
             row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
-        self.var_priority = tk.StringVar(value=PRIORITIES[1])
+        prio_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        prio_box.grid(row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        prio_box.grid_columnconfigure(0, weight=1)
+        self._card_row_frames.append(prio_box)
+
+        live_prios = self.db.get_directory_names("priority")
+        default_prio = PRIORITIES[1] if PRIORITIES[1] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1])
+        self.var_priority = tk.StringVar(value=default_prio)
         wrap_prio, self.opt_priority = create_bordered_option_menu(
-            self.card_meta_frame,
-            values=list(PRIORITIES),
+            prio_box,
+            values=live_prios,
             variable=self.var_priority,
             theme_mode=self.appearance_mode,
             height=30,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
-        wrap_prio.grid(row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        wrap_prio.grid(row=0, column=0, sticky="ew", padx=(0, 3))
         self._card_bg_widgets.append(wrap_prio)
         self._option_menu_wrappers.append(wrap_prio)
         self._tonal_option_menus.append(self.opt_priority)
         self._detail_border_widgets.append(wrap_prio)
+
+        btn_quick_prio = ctk.CTkButton(
+            prio_box,
+            text="",
+            image=get_ui_icon("plus", "amber", 13),
+            width=28,
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            border_color=("#e2c89d", "#54422a"),
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            bg_color=SCROLL_BG,
+            command=lambda: self._open_quick_add_directory("priority"),
+        )
+        btn_quick_prio.grid(row=0, column=1)
+        self._card_bg_widgets.append(btn_quick_prio)
 
         deadline_row = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
         deadline_row.grid(row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
@@ -13746,8 +15156,14 @@ class LegalPlannerApp(ctk.CTk):
         }
 
     def _get_badge_colors(self, kind: str, value: str, task: dict[str, Any]) -> tuple[str, str]:
-        """Возвращает (bg_hex, fg_hex) для бейджей с высокой контрастностью на любых пастельных карточках."""
+        """Возвращает (bg_hex, fg_hex) для бейджей с учётом настроенных цветов справочников."""
         is_dark = self.appearance_mode == "Dark"
+        if kind in ("priority", "status", "category"):
+            cmap = self._dir_color_maps.get(kind, {})
+            ck = cmap.get(value)
+            if ck and ck in DIRECTORY_BADGE_COLOR_MAP:
+                cspec = DIRECTORY_BADGE_COLOR_MAP[ck]
+                return (cspec["dark_bg"], cspec["dark_fg"]) if is_dark else (cspec["light_bg"], cspec["light_fg"])
         if kind == "priority":
             if value == PRIORITY_PROCEDURAL:
                 return ("#43216b", "#e9d5ff") if is_dark else ("#e4d7fe", "#5b21b6")
@@ -14725,9 +16141,12 @@ class LegalPlannerApp(ctk.CTk):
 
         self._set_card_field_text("title", "")
         self._set_card_field_text("entity", "")
-        self.var_category.set(CATEGORIES[0])
-        self.var_priority.set(PRIORITIES[1])
-        self.var_status.set(STATUSES[0])
+        live_cats = self.db.get_directory_names("category")
+        live_prios = self.db.get_directory_names("priority")
+        live_stats = self.db.get_directory_names("status")
+        self.var_category.set(live_cats[0] if live_cats else CATEGORIES[0])
+        self.var_priority.set(PRIORITIES[1] if PRIORITIES[1] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1]))
+        self.var_status.set(live_stats[0] if live_stats else STATUSES[0])
         self._set_deadline_text("")
         self.txt_description.delete("1.0", "end")
 
@@ -14780,14 +16199,17 @@ class LegalPlannerApp(ctk.CTk):
         self._set_card_field_text("title", task["title"])
         self._set_card_field_text("entity", task.get("entity_ref", ""))
 
+        live_cats = self.db.get_directory_names("category")
+        live_prios = self.db.get_directory_names("priority")
+        live_stats = self.db.get_directory_names("status")
         self.var_category.set(
-            task["category"] if task["category"] in CATEGORIES else CATEGORIES[0]
+            task["category"] if task["category"] in live_cats else (live_cats[0] if live_cats else CATEGORIES[0])
         )
         self.var_priority.set(
-            task["priority"] if task["priority"] in PRIORITIES else PRIORITIES[1]
+            task["priority"] if task["priority"] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1])
         )
         self.var_status.set(
-            task["status"] if task["status"] in STATUSES else STATUSES[0]
+            task["status"] if task["status"] in live_stats else (live_stats[0] if live_stats else STATUSES[0])
         )
         self._set_deadline_text(task.get("deadline_ru", ""))
 
@@ -16836,6 +18258,80 @@ class LegalPlannerApp(ctk.CTk):
                 messagebox.showwarning("Некорректная дата", str(exc))
         DatePickerDialog(parent=self, initial_date_str=current_ru, on_select=_on_picked)
 
+    def _open_directories_dialog(self, initial_type: str = "category") -> None:
+        DirectoriesDialog(self, initial_type=initial_type)
+
+    def _open_quick_add_directory(self, dir_type: str) -> None:
+        def _on_added(new_val: str) -> None:
+            if dir_type == "category":
+                self.var_category.set(new_val)
+            elif dir_type == "status":
+                self.var_status.set(new_val)
+            elif dir_type == "priority":
+                self.var_priority.set(new_val)
+            self._refresh_card_collapsed_summary()
+
+        QuickAddDirectoryItemDialog(self, dir_type=dir_type, on_created=_on_added)
+
+    def _open_counterparty_picker(self) -> None:
+        def _on_picked(val: str) -> None:
+            self._set_card_field_text("entity", val)
+            self._refresh_card_collapsed_summary()
+
+        CounterpartyPickerDialog(self, on_select=_on_picked)
+
+    def _quick_save_current_counterparty(self) -> None:
+        cur_val = self._get_card_field_text("entity").strip()
+        if not cur_val:
+            QuickAddDirectoryItemDialog(
+                self,
+                dir_type="counterparty",
+                on_created=lambda v: (self._set_card_field_text("entity", v), self._refresh_card_collapsed_summary()),
+            )
+            return
+        try:
+            self.db.add_directory_item("counterparty", cur_val, color_key="teal")
+            self._reload_directories_ui()
+            self._set_status(f"Контрагент / объект «{cur_val}» сохранён в справочник.")
+        except ValueError:
+            QuickAddDirectoryItemDialog(
+                self,
+                dir_type="counterparty",
+                initial_name="",
+                on_created=lambda v: (self._set_card_field_text("entity", v), self._refresh_card_collapsed_summary()),
+            )
+
+    def _reload_directories_ui(self) -> None:
+        """Обновляет все выпадающие списки, цветовые карты бейджей, реестр и карточку при изменении справочников."""
+        self._dir_color_maps = {
+            dt: self.db.get_directory_color_map(dt) for dt in ("category", "status", "priority", "counterparty")
+        }
+        cats = self.db.get_directory_names("category")
+        stats = self.db.get_directory_names("status")
+        prios = self.db.get_directory_names("priority")
+
+        for opt_w, var_w, items in (
+            (self.opt_filter_cat, self.var_filter_cat, cats),
+            (self.opt_filter_status, self.var_filter_status, stats),
+            (self.opt_filter_prio, self.var_filter_prio, prios),
+        ):
+            vals = ["Все", *items]
+            opt_w.configure(values=vals)
+            if var_w.get() not in vals:
+                var_w.set("Все")
+
+        for opt_w, var_w, items in (
+            (self.opt_category, self.var_category, cats),
+            (self.opt_status, self.var_status, stats),
+            (self.opt_priority, self.var_priority, prios),
+        ):
+            opt_w.configure(values=items)
+            if var_w.get() not in items and items:
+                var_w.set(items[0])
+
+        self._refresh_card_collapsed_summary()
+        self._refresh_all(keep_selection_id=self.current_task_id, keep_scroll=True)
+
     def _open_database_settings(self) -> None:
         dlg = getattr(self, "_active_sync_dialog", None)
         if dlg is not None and dlg.winfo_exists() and dlg._sync_in_progress:
@@ -16868,6 +18364,7 @@ class LegalPlannerApp(ctk.CTk):
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
+        self._reload_directories_ui()
         self.task_view_mode = "Активные"
         self.seg_view_mode.set("Активные")
         self._apply_created_months_preset(1, refresh=False)
