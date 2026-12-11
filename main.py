@@ -6797,159 +6797,293 @@ def _install_win32_file_drop(
 # =============================================================================
 
 class TemplatesDialog(ctk.CTkToplevel):
-    """Окно создания задачи из готового шаблона и управления библиотекой шаблонов."""
+    """
+    Полноценная библиотека и редактор шаблонов юридических дел и чек-листов (v4.1):
+      - Поиск и фильтрация шаблонов по категориям;
+      - Создание с нуля, редактирование, копирование и удаление любых шаблонов;
+      - Сохранение текущей задачи как шаблона (с этапами, комментариями и сроками);
+      - Редактор форматированного описания/правовой позиции (RichTextToolbar);
+      - Интерактивный конструктор этапов: добавление, правка, ▲/▼ перестановка, удаление,
+        относительные сроки (+N раб. дн. РФ / кал. дн.) и комментарии к этапам;
+      - Срок дела по умолчанию (+N р.д. / кал. дн.) с авторасчётом по календарю РФ (ст. 112 ТК РФ);
+      - Создание новой задачи по шаблону ИЛИ добавление чек-листа шаблона в текущую открытую задачу;
+      - Экспорт и импорт библиотеки шаблонов в .json и восстановление базовых шаблонов.
+    """
+
+    MODE_USE: str = "▶ Создать дело"
+    MODE_EDIT: str = "✎ Редактор шаблона"
 
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
         self.parent_app = parent
         self._templates: list[dict[str, Any]] = []
         self._selected_id: Optional[int] = None
+        self._editing_new: bool = False
+        self._editor_stages: list[dict[str, Any]] = []
+        self._editing_stage_index: Optional[int] = None
+        self._mode: str = self.MODE_USE
 
-        self.title("Библиотека шаблонов дел и чек-листов")
-        self.geometry("860x580")
-        self.minsize(760, 500)
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        self._win_w = min(1080, max(920, sw - 90))
+        self._win_h = min(710, max(600, sh - 90))
+
+        self.title("Библиотека и редактор шаблонов дел и чек-листов")
+        self.geometry(f"{self._win_w}x{self._win_h}")
+        self.minsize(900, 580)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
 
         self._build_ui()
         self._reload_templates()
         self._center_near_parent(parent)
         self.after(25, self.focus_force)
 
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if isinstance(widget, tk.Text) and hasattr(self, "txt_edit_desc") and widget is self.txt_edit_desc._textbox:
+            if keycode == 66:
+                self.edit_desc_toolbar._apply("bold")
+                return "break"
+            if keycode == 73:
+                self.edit_desc_toolbar._apply("italic")
+                return "break"
+            if keycode == 85:
+                self.edit_desc_toolbar._apply("underline")
+                return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        w, h = 860, 580
+        w, h = self._win_w, self._win_h
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
+        self.geometry(f"{w}x{h}+{max(16, px + (pw - w) // 2)}+{max(16, py + (ph - h) // 2)}")
+
+    @staticmethod
+    def _format_offset_badge(days: int, mode: str) -> str:
+        n = max(0, int(days or 0))
+        if n <= 0:
+            return ""
+        unit = "кал. дн." if str(mode).lower() == "calendar" else "р.д."
+        return f"+{n} {unit}"
 
     def _build_ui(self) -> None:
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
         self.configure(fg_color=palette["app_bg"])
-        self.grid_columnconfigure(0, weight=2)
-        self.grid_columnconfigure(1, weight=3)
+
+        self.grid_columnconfigure(0, weight=5, uniform="tpl_split")
+        self.grid_columnconfigure(1, weight=9, uniform="tpl_split")
         self.grid_rowconfigure(1, weight=1)
 
+        # ROW 0: Верхняя панель инструментов библиотеки шаблонов
         top = ctk.CTkFrame(
-            self, corner_radius=10, border_width=1,
-            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
         )
         top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 8))
         top.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             top,
-            text="📑  Шаблоны юридических дел и чек-листов",
+            text="📑  Библиотека и редактор шаблонов юридических дел",
             font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
             anchor="w",
         ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
 
-        self.btn_save_cur = ctk.CTkButton(
-            top,
-            text="+ Сохранить текущую задачу как шаблон",
-            width=260,
+        top_acts = ctk.CTkFrame(top, fg_color="transparent")
+        top_acts.grid(row=0, column=1, sticky="e", padx=10, pady=8)
+
+        ctk.CTkButton(
+            top_acts,
+            text="+ Новый шаблон",
+            width=132,
             height=30,
             corner_radius=8,
             font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            command=self._start_new_template,
+        ).pack(side="left", padx=(0, 5))
+
+        cur_tid = self.parent_app.current_task_id
+        save_cur_txt = f"Из задачи #{cur_tid}" if cur_tid is not None else "Из текущей задачи"
+        self.btn_save_cur = ctk.CTkButton(
+            top_acts,
+            text=save_cur_txt,
+            width=142,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=("#e7f5ed", "#162923"),
             hover_color=("#d2edde", "#1e3a30"),
             border_width=1,
             border_color=("#9ecfb6", "#2d5246"),
             text_color=("#166534", "#86efac"),
-            state="normal" if self.parent_app.current_task_id is not None else "disabled",
+            state="normal" if cur_tid is not None else "disabled",
             command=self._save_current_as_template,
         )
-        self.btn_save_cur.grid(row=0, column=1, sticky="e", padx=12, pady=8)
+        self.btn_save_cur.pack(side="left", padx=(0, 5))
 
+        ctk.CTkButton(
+            top_acts,
+            text="Экспорт .json",
+            width=102,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._export_templates_json,
+        ).pack(side="left", padx=(0, 5))
+
+        ctk.CTkButton(
+            top_acts,
+            text="Импорт .json",
+            width=100,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e3d6f6", "#31274a"),
+            border_width=1,
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            command=self._import_templates_json,
+        ).pack(side="left")
+
+        # ROW 1 COL 0: Левая колонка — Список шаблонов, поиск и действия
         left = ctk.CTkFrame(
-            self, corner_radius=10, border_width=1,
-            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
         )
         left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
         left.grid_columnconfigure(0, weight=1)
-        left.grid_rowconfigure(1, weight=1)
+        left.grid_rowconfigure(3, weight=1)
 
-        ctk.CTkLabel(
-            left, text="Доступные шаблоны", font=ctk.CTkFont(size=13, weight="bold"), anchor="w"
-        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        left_head = ctk.CTkFrame(left, fg_color="transparent")
+        left_head.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        left_head.grid_columnconfigure(0, weight=1)
+
+        self.lbl_tpl_list_title = ctk.CTkLabel(
+            left_head,
+            text="Доступные шаблоны (0)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_tpl_list_title.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            left_head,
+            text="Базовые",
+            width=68,
+            height=24,
+            corner_radius=6,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#f1f5f9", "#1e293b"),
+            hover_color=("#e2e8f0", "#334155"),
+            border_width=1,
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._restore_defaults,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.var_tpl_search = tk.StringVar()
+        self.entry_tpl_search = ctk.CTkEntry(
+            left,
+            textvariable=self.var_tpl_search,
+            height=29,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="🔍 Поиск по названию или этапам...",
+        )
+        self.entry_tpl_search.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 5))
+        self.parent_app._bind_context_menu(self.entry_tpl_search)
+        self.var_tpl_search.trace_add("write", lambda *_a: self._reload_templates())
+
+        self.var_tpl_cat_filter = tk.StringVar(value="Все")
+        cat_f_wrap, _cat_f_opt = create_bordered_option_menu(
+            left,
+            values=["Все", *CATEGORIES],
+            variable=self.var_tpl_cat_filter,
+            theme_mode=self.parent_app.appearance_mode,
+            height=29,
+            command=lambda _v: self._reload_templates(),
+        )
+        cat_f_wrap.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 7))
 
         self.scroll_tpls = SmoothScrollableFrame(
-            left, corner_radius=8, fg_color=palette["scroll_bg"], bg_color=palette["surface_bg"]
+            left,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
         )
-        self.scroll_tpls.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_tpls.grid(row=3, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.scroll_tpls.grid_columnconfigure(0, weight=1)
 
-        right = ctk.CTkFrame(
-            self, corner_radius=10, border_width=1,
-            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        left_btns = ctk.CTkFrame(left, fg_color="transparent")
+        left_btns.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 10))
+        left_btns.grid_columnconfigure(0, weight=1, uniform="lt_b")
+        left_btns.grid_columnconfigure(1, weight=1, uniform="lt_b")
+
+        self.btn_dup_tpl = ctk.CTkButton(
+            left_btns,
+            text="⧉ Копировать",
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._duplicate_selected,
         )
-        right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
-        right.grid_columnconfigure(0, weight=1)
-        right.grid_rowconfigure(3, weight=1)
-
-        self.lbl_tpl_name = ctk.CTkLabel(
-            right, text="Выберите шаблон слева", font=ctk.CTkFont(size=14, weight="bold"), anchor="w"
-        )
-        self.lbl_tpl_name.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
-
-        self.lbl_tpl_meta = ctk.CTkLabel(
-            right, text="", font=ctk.CTkFont(size=11), text_color=palette["muted_text"], anchor="w"
-        )
-        self.lbl_tpl_meta.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
-
-        form = ctk.CTkFrame(right, fg_color="transparent")
-        form.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
-        form.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(form, text="Название дела:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
-        self.entry_new_title = ctk.CTkEntry(form, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER)
-        self.entry_new_title.grid(row=0, column=1, sticky="ew", pady=3)
-        self.parent_app._bind_context_menu(self.entry_new_title)
-
-        ctk.CTkLabel(form, text="Контрагент / Дело:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
-        self.entry_new_entity = ctk.CTkEntry(form, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Необязательно")
-        self.entry_new_entity.grid(row=1, column=1, sticky="ew", pady=3)
-        self.parent_app._bind_context_menu(self.entry_new_entity)
-
-        ctk.CTkLabel(form, text="Дедлайн:", font=ctk.CTkFont(size=11, weight="bold")).grid(row=2, column=0, sticky="w", padx=(0, 6), pady=3)
-        dl_box = ctk.CTkFrame(form, fg_color="transparent")
-        dl_box.grid(row=2, column=1, sticky="ew", pady=3)
-        self.entry_new_dl = ctk.CTkEntry(dl_box, width=120, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="ДД.ММ.ГГГГ")
-        self.entry_new_dl.pack(side="left", padx=(0, 4))
-        ctk.CTkButton(
-            dl_box, text="📅", width=30, height=28,
-            command=lambda: DatePickerDialog(self, self.entry_new_dl.get().strip(), self._set_tpl_dl)
-        ).pack(side="left")
-
-        self.txt_preview = ctk.CTkTextbox(
-            right, wrap="word", corner_radius=8, border_width=1,
-            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12)
-        )
-        self.txt_preview.grid(row=3, column=0, sticky="nsew", padx=12, pady=(4, 8))
-        self.txt_preview.configure(state="disabled")
-
-        btns = ctk.CTkFrame(right, fg_color="transparent")
-        btns.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
-        btns.grid_columnconfigure(0, weight=1)
-
-        self.btn_use_tpl = ctk.CTkButton(
-            btns,
-            text="✓ Создать задачу по шаблону",
-            height=34,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color=("#1e824c", "#1b5e3c"),
-            hover_color=("#166c3e", "#22744a"),
-            command=self._create_from_selected,
-        )
-        self.btn_use_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.btn_dup_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 4))
 
         self.btn_del_tpl = ctk.CTkButton(
-            btns,
-            text="Удалить",
-            width=88,
-            height=34,
+            left_btns,
+            text="✕ Удалить",
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=("#fcecef", "#361720"),
             hover_color=("#f9d4dc", "#4a1e2b"),
             border_width=1,
@@ -6957,7 +7091,408 @@ class TemplatesDialog(ctk.CTkToplevel):
             text_color=("#b91c1c", "#fda4af"),
             command=self._delete_selected,
         )
-        self.btn_del_tpl.grid(row=0, column=1)
+        self.btn_del_tpl.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        # ROW 1 COL 1: Правая колонка — 2 режима (Создать дело / Редактор шаблона)
+        right = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(1, weight=1)
+
+        mode_bar = ctk.CTkFrame(right, fg_color="transparent")
+        mode_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        mode_bar.grid_columnconfigure(0, weight=1)
+
+        self.var_mode = tk.StringVar(value=self.MODE_USE)
+        self.mode_switch = DistinctButtonGroup(
+            mode_bar,
+            values=[self.MODE_USE, self.MODE_EDIT],
+            variable=self.var_mode,
+            command=self._on_mode_changed,
+            height=32,
+            corner_radius=9,
+            gap=8,
+            button_widths={self.MODE_USE: 162, self.MODE_EDIT: 196},
+            style_keys={self.MODE_USE: "green", self.MODE_EDIT: "blue"},
+            theme_mode=self.parent_app.appearance_mode,
+            surface_bg=palette["surface_bg"],
+        )
+        self.mode_switch.grid(row=0, column=0, sticky="w")
+
+        self.lbl_mode_hint = ctk.CTkLabel(
+            mode_bar,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="e",
+        )
+        self.lbl_mode_hint.grid(row=0, column=1, sticky="e")
+
+        self.frame_use = ctk.CTkFrame(right, fg_color="transparent")
+        self.frame_edit = ctk.CTkFrame(right, fg_color="transparent")
+
+        self._build_use_panel(self.frame_use, palette)
+        self._build_edit_panel(self.frame_edit, palette)
+
+        self.frame_use.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        self.frame_edit.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        self.frame_edit.grid_remove()
+
+    def _build_use_panel(self, box: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        box.grid_columnconfigure(0, weight=1)
+        box.grid_rowconfigure(3, weight=1)
+
+        self.lbl_use_name = ctk.CTkLabel(
+            box,
+            text="Выберите шаблон слева",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_use_name.grid(row=0, column=0, sticky="ew", pady=(2, 2))
+
+        self.lbl_use_meta = ctk.CTkLabel(
+            box,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self.lbl_use_meta.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+        form = ctk.CTkFrame(
+            box,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        form.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        form.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(form, text="Название дела:", font=ctk.CTkFont(size=11, weight="bold")).grid(
+            row=0, column=0, sticky="w", padx=(10, 8), pady=(8, 4)
+        )
+        self.entry_new_title = ctk.CTkEntry(form, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_new_title.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(8, 4))
+        self.parent_app._bind_context_menu(self.entry_new_title)
+
+        ctk.CTkLabel(form, text="Контрагент / Дело:", font=ctk.CTkFont(size=11, weight="bold")).grid(
+            row=1, column=0, sticky="w", padx=(10, 8), pady=4
+        )
+        self.entry_new_entity = ctk.CTkEntry(
+            form, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Необязательно"
+        )
+        self.entry_new_entity.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=4)
+        self.parent_app._bind_context_menu(self.entry_new_entity)
+
+        ctk.CTkLabel(form, text="Дедлайн дела:", font=ctk.CTkFont(size=11, weight="bold")).grid(
+            row=2, column=0, sticky="w", padx=(10, 8), pady=(4, 8)
+        )
+        dl_row = ctk.CTkFrame(form, fg_color="transparent")
+        dl_row.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(4, 8))
+
+        self.entry_new_dl = ctk.CTkEntry(
+            dl_row, width=124, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="ДД.ММ.ГГГГ"
+        )
+        self.entry_new_dl.pack(side="left", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_new_dl)
+
+        ctk.CTkButton(
+            dl_row,
+            text="📅",
+            width=32,
+            height=30,
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=lambda: DatePickerDialog(self, self.entry_new_dl.get().strip(), self._set_tpl_dl),
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkButton(
+            dl_row,
+            text="✕",
+            width=26,
+            height=30,
+            fg_color="transparent",
+            hover_color=("#fee2e2", "#334155"),
+            text_color=("#64748b", "#94a3b8"),
+            command=lambda: self._set_tpl_dl(""),
+        ).pack(side="left", padx=(0, 10))
+
+        self.var_auto_calc_dl = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            dl_row,
+            text="Авторасчёт сроков этапов (РФ)",
+            variable=self.var_auto_calc_dl,
+            font=ctk.CTkFont(size=11),
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+        ).pack(side="left")
+
+        self.txt_preview = ctk.CTkTextbox(
+            box,
+            wrap="word",
+            corner_radius=9,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            font=ctk.CTkFont(size=12),
+        )
+        self.txt_preview.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        self.txt_preview.configure(state="disabled")
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=4, column=0, sticky="ew")
+        btns.grid_columnconfigure(0, weight=1)
+
+        self.btn_use_tpl = ctk.CTkButton(
+            btns,
+            text="✓ Создать новую задачу по шаблону",
+            height=36,
+            corner_radius=9,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            command=self._create_from_selected,
+        )
+        self.btn_use_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        cur_tid = self.parent_app.current_task_id
+        apply_txt = f"+ Этапы в дело #{cur_tid}" if cur_tid is not None else "+ Этапы в текущее дело"
+        self.btn_apply_to_cur = ctk.CTkButton(
+            btns,
+            text=apply_txt,
+            width=182,
+            height=36,
+            corner_radius=9,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#cee9ed", "#1d3740"),
+            border_width=1,
+            border_color=("#88c1ca", "#305c6b"),
+            text_color=("#0e5c70", "#a5f3fc"),
+            state="normal" if cur_tid is not None else "disabled",
+            command=self._apply_to_current_task,
+        )
+        self.btn_apply_to_cur.grid(row=0, column=1)
+
+    def _build_edit_panel(self, box: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        box.grid_columnconfigure(0, weight=1)
+        box.grid_rowconfigure(0, weight=1)
+
+        self.scroll_editor = SmoothScrollableFrame(
+            box,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_editor.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        self.scroll_editor.grid_columnconfigure(0, weight=1)
+
+        ed = self.scroll_editor
+
+        ctk.CTkLabel(
+            ed, text="Название шаблона *:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"], anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 2))
+
+        self.entry_edit_name = ctk.CTkEntry(
+            ed, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: Согласование перепланировки / Допсоглашение об аренде..."
+        )
+        self.entry_edit_name.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 7))
+        self.parent_app._bind_context_menu(self.entry_edit_name)
+
+        meta_row = ctk.CTkFrame(ed, fg_color="transparent")
+        meta_row.grid(row=2, column=0, sticky="ew", padx=6, pady=(0, 7))
+        meta_row.grid_columnconfigure(0, weight=5)
+        meta_row.grid_columnconfigure(1, weight=5)
+        meta_row.grid_columnconfigure(2, weight=4)
+
+        ctk.CTkLabel(meta_row, text="Категория:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        ctk.CTkLabel(meta_row, text="Приоритет:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(
+            row=0, column=1, sticky="w", padx=(0, 6)
+        )
+        ctk.CTkLabel(meta_row, text="Срок дела по умолчанию:", font=ctk.CTkFont(size=11, weight="bold"), anchor="w").grid(
+            row=0, column=2, sticky="w"
+        )
+
+        self.var_edit_cat = tk.StringVar(value=CATEGORIES[0])
+        w_cat, _o_cat = create_bordered_option_menu(
+            meta_row, list(CATEGORIES), self.var_edit_cat,
+            theme_mode=self.parent_app.appearance_mode, height=30
+        )
+        w_cat.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(2, 0))
+
+        self.var_edit_prio = tk.StringVar(value=PRIORITIES[1])
+        w_prio, _o_prio = create_bordered_option_menu(
+            meta_row, list(PRIORITIES), self.var_edit_prio,
+            theme_mode=self.parent_app.appearance_mode, height=30
+        )
+        w_prio.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
+
+        term_box = ctk.CTkFrame(meta_row, fg_color="transparent")
+        term_box.grid(row=1, column=2, sticky="ew", pady=(2, 0))
+        self.entry_edit_days = ctk.CTkEntry(
+            term_box, width=52, height=30, justify="center", fg_color=INPUT_BG, border_color=INPUT_BORDER
+        )
+        self.entry_edit_days.insert(0, "0")
+        self.entry_edit_days.pack(side="left", padx=(0, 4))
+        self.var_edit_days_mode = tk.StringVar(value="раб. дн.")
+        w_dm, _o_dm = create_bordered_option_menu(
+            term_box, ["раб. дн.", "кал. дн."], self.var_edit_days_mode,
+            theme_mode=self.parent_app.appearance_mode, width=92, height=30
+        )
+        w_dm.pack(side="left")
+
+        ctk.CTkLabel(
+            ed, text="Структура описания / правовой позиции (поддерживает форматирование и маркеры):",
+            font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], anchor="w"
+        ).grid(row=3, column=0, sticky="ew", padx=6, pady=(2, 2))
+
+        self.txt_edit_desc = ctk.CTkTextbox(
+            ed, height=118, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12)
+        )
+        self.edit_desc_toolbar = RichTextToolbar(
+            ed,
+            target_textbox=self.txt_edit_desc,
+            get_theme=lambda: self.parent_app.appearance_mode,
+            compact=True,
+        )
+        self.edit_desc_toolbar.grid(row=4, column=0, sticky="ew", padx=6, pady=(0, 4))
+        self.txt_edit_desc.grid(row=5, column=0, sticky="ew", padx=6, pady=(0, 9))
+        self.parent_app._bind_context_menu(self.txt_edit_desc)
+
+        st_head = ctk.CTkFrame(ed, fg_color="transparent")
+        st_head.grid(row=6, column=0, sticky="ew", padx=6, pady=(0, 4))
+        st_head.grid_columnconfigure(0, weight=1)
+
+        self.lbl_edit_stages_hdr = ctk.CTkLabel(
+            st_head, text="Чек-лист этапов шаблона (0):",
+            font=ctk.CTkFont(size=12, weight="bold"), text_color=palette["label_fg"], anchor="w"
+        )
+        self.lbl_edit_stages_hdr.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkLabel(
+            st_head, text="Смещение срока (0 = без срока)",
+            font=ctk.CTkFont(size=10), text_color=palette["muted_text"], anchor="e"
+        ).grid(row=0, column=1, sticky="e")
+
+        add_card = ctk.CTkFrame(
+            ed, corner_radius=8, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"]
+        )
+        add_card.grid(row=7, column=0, sticky="ew", padx=6, pady=(0, 6))
+        add_card.grid_columnconfigure(0, weight=1)
+
+        self.entry_stage_title = ctk.CTkEntry(
+            add_card, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Текст нового этапа (Enter — добавить в чек-лист)..."
+        )
+        self.entry_stage_title.grid(row=0, column=0, columnspan=4, sticky="ew", padx=8, pady=(8, 5))
+        self.parent_app._bind_context_menu(self.entry_stage_title)
+        self.entry_stage_title.bind("<Return>", lambda _e: self._add_or_update_stage())
+
+        self.entry_stage_comment = ctk.CTkEntry(
+            add_card, height=27, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Примечание / подсказка к этапу (необязательно)"
+        )
+        self.entry_stage_comment.grid(row=1, column=0, sticky="ew", padx=(8, 5), pady=(0, 8))
+        self.parent_app._bind_context_menu(self.entry_stage_comment)
+
+        self.entry_stage_days = ctk.CTkEntry(
+            add_card, width=48, height=27, justify="center", fg_color=INPUT_BG, border_color=INPUT_BORDER
+        )
+        self.entry_stage_days.insert(0, "0")
+        self.entry_stage_days.grid(row=1, column=1, padx=(0, 4), pady=(0, 8))
+
+        self.var_stage_mode = tk.StringVar(value="р.д.")
+        w_sm, _o_sm = create_bordered_option_menu(
+            add_card, ["р.д.", "кал."], self.var_stage_mode,
+            theme_mode=self.parent_app.appearance_mode, width=68, height=27
+        )
+        w_sm.grid(row=1, column=2, padx=(0, 5), pady=(0, 8))
+
+        self.btn_stage_add = ctk.CTkButton(
+            add_card,
+            text="+ Добавить этап",
+            width=126,
+            height=27,
+            corner_radius=7,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff",
+            command=self._add_or_update_stage,
+        )
+        self.btn_stage_add.grid(row=1, column=3, padx=(0, 8), pady=(0, 8))
+
+        self.stages_list_frame = ctk.CTkFrame(ed, fg_color="transparent")
+        self.stages_list_frame.grid(row=8, column=0, sticky="ew", padx=6, pady=(0, 6))
+        self.stages_list_frame.grid_columnconfigure(0, weight=1)
+
+        ed_btns = ctk.CTkFrame(box, fg_color="transparent")
+        ed_btns.grid(row=1, column=0, sticky="ew")
+        ed_btns.grid_columnconfigure(0, weight=1)
+
+        self.btn_save_tpl = ctk.CTkButton(
+            ed_btns,
+            text="💾 Сохранить шаблон",
+            height=36,
+            corner_radius=9,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff",
+            command=self._save_template_from_editor,
+        )
+        self.btn_save_tpl.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            ed_btns,
+            text="Отмена",
+            width=96,
+            height=36,
+            corner_radius=9,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._cancel_editor,
+        ).grid(row=0, column=1)
+
+    def _set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.mode_switch.set(mode)
+        if mode == self.MODE_EDIT:
+            self.frame_use.grid_remove()
+            self.frame_edit.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+            self._populate_editor()
+        else:
+            self._editing_new = False
+            self.frame_edit.grid_remove()
+            self.frame_use.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+            self._render_use_preview()
+
+    def _on_mode_changed(self, chosen: str) -> None:
+        if chosen == self.MODE_EDIT and self._selected_id is None and not self._editing_new:
+            self._editing_new = True
+        self._set_mode(chosen)
 
     def _set_tpl_dl(self, val: str) -> None:
         self.entry_new_dl.delete(0, "end")
@@ -6967,88 +7502,452 @@ class TemplatesDialog(ctk.CTkToplevel):
     def _reload_templates(self) -> None:
         for ch in self.scroll_tpls.winfo_children():
             ch.destroy()
-        self._templates = self.parent_app.db.get_templates()
+
+        q = self.var_tpl_search.get().strip() if hasattr(self, "var_tpl_search") else ""
+        cat_f = self.var_tpl_cat_filter.get() if hasattr(self, "var_tpl_cat_filter") else "Все"
+        self._templates = self.parent_app.db.get_templates(search_query=q, category=cat_f)
+        self.lbl_tpl_list_title.configure(text=f"Доступные шаблоны ({len(self._templates)})")
+
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
         is_dark = self.parent_app.appearance_mode == "Dark"
 
         if not self._templates:
-            self._selected_id = None
+            if not self._editing_new:
+                self._selected_id = None
             ctk.CTkLabel(
-                self.scroll_tpls, text="Шаблонов пока нет.\nСохраните текущую задачу как шаблон.",
-                text_color=palette["muted_text"], justify="center"
-            ).grid(row=0, column=0, pady=24)
-            self._render_preview()
+                self.scroll_tpls,
+                text="Шаблонов по фильтру не найдено.\nНажмите «+ Новый шаблон» вверху.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=28, padx=10)
+            self.btn_dup_tpl.configure(state="disabled")
+            self.btn_del_tpl.configure(state="disabled")
+            if self._mode == self.MODE_USE:
+                self._render_use_preview()
             return
 
-        if self._selected_id not in [t["id"] for t in self._templates]:
+        if not self._editing_new and self._selected_id not in [t["id"] for t in self._templates]:
             self._selected_id = self._templates[0]["id"]
+
+        has_sel = self._selected_id is not None and not self._editing_new
+        self.btn_dup_tpl.configure(state="normal" if has_sel else "disabled")
+        self.btn_del_tpl.configure(state="normal" if has_sel else "disabled")
 
         for idx, tpl in enumerate(self._templates):
             tid = int(tpl["id"])
-            is_sel = tid == self._selected_id
+            is_sel = (not self._editing_new) and (tid == self._selected_id)
             bg = ("#172438" if is_dark else "#e8f1fc") if is_sel else palette["item_bg"]
             bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else palette["item_border"]
 
             box = ctk.CTkFrame(
-                self.scroll_tpls, corner_radius=8, border_width=2 if is_sel else 1,
-                fg_color=bg, border_color=bd, cursor="hand2"
+                self.scroll_tpls,
+                corner_radius=9,
+                border_width=2 if is_sel else 1,
+                fg_color=bg,
+                border_color=bd,
+                cursor="hand2",
             )
             box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 6))
             box.grid_columnconfigure(0, weight=1)
 
             l1 = ctk.CTkLabel(
-                box, text=tpl["name"], font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=bg, text_color=palette["label_fg"], anchor="w", justify="left", wraplength=270
+                box,
+                text=tpl["name"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=bg,
+                text_color=palette["label_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=290,
+                cursor="hand2",
             )
-            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 1))
+            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 2))
+
+            term_badge = self._format_offset_badge(
+                int(tpl.get("default_days") or 0),
+                str(tpl.get("default_days_mode") or "business"),
+            )
+            meta_parts = [tpl["category"], f"Этапов: {len(tpl['subtasks_detailed'])}"]
+            if term_badge:
+                meta_parts.append(f"Срок: {term_badge}")
 
             l2 = ctk.CTkLabel(
-                box, text=f"{tpl['category']}  •  Этапов: {len(tpl['subtasks'])}",
-                font=ctk.CTkFont(size=10), fg_color=bg, text_color=palette["muted_text"], anchor="w"
+                box,
+                text="  •  ".join(meta_parts),
+                font=ctk.CTkFont(size=10),
+                fg_color=bg,
+                text_color=palette["muted_text"],
+                anchor="w",
+                justify="left",
+                wraplength=290,
+                cursor="hand2",
             )
             l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 7))
 
             for w in (box, l1, l2):
                 w.bind("<Button-1>", lambda _e, i=tid: self._select_tpl(i))
+                w.bind("<Double-Button-1>", lambda _e, i=tid: self._edit_tpl(i))
 
         self.scroll_tpls.sync_layout(reset_scroll=False)
-        self._render_preview()
+        if self._mode == self.MODE_EDIT:
+            self._populate_editor()
+        else:
+            self._render_use_preview()
 
     def _select_tpl(self, tpl_id: int) -> None:
+        self._editing_new = False
         self._selected_id = tpl_id
         self._reload_templates()
 
-    def _render_preview(self) -> None:
+    def _edit_tpl(self, tpl_id: int) -> None:
+        self._editing_new = False
+        self._selected_id = tpl_id
+        self._set_mode(self.MODE_EDIT)
+        self._reload_templates()
+
+    def _render_use_preview(self) -> None:
         tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
         self.txt_preview.configure(state="normal")
         self.txt_preview.delete("1.0", "end")
         if tpl is None:
-            self.lbl_tpl_name.configure(text="Шаблон не выбран")
-            self.lbl_tpl_meta.configure(text="")
+            self.lbl_use_name.configure(text="Шаблон не выбран")
+            self.lbl_use_meta.configure(text="Создайте новый шаблон кнопкой «+ Новый шаблон» вверху.")
+            self.lbl_mode_hint.configure(text="")
             self.btn_use_tpl.configure(state="disabled")
-            self.btn_del_tpl.configure(state="disabled")
+            self.btn_apply_to_cur.configure(state="disabled")
             self.txt_preview.configure(state="disabled")
             return
 
         self.btn_use_tpl.configure(state="normal")
-        self.btn_del_tpl.configure(state="normal")
-        self.lbl_tpl_name.configure(text=tpl["name"])
-        self.lbl_tpl_meta.configure(text=f"Категория: {tpl['category']}   •   Приоритет: {tpl['priority']}")
+        self.btn_apply_to_cur.configure(
+            state="normal" if self.parent_app.current_task_id is not None else "disabled"
+        )
+        self.lbl_use_name.configure(text=tpl["name"])
+        term_str = self._format_offset_badge(
+            int(tpl.get("default_days") or 0),
+            str(tpl.get("default_days_mode") or "business"),
+        )
+        meta_txt = f"Категория: {tpl['category']}   •   Приоритет: {tpl['priority']}"
+        if term_str:
+            meta_txt += f"   •   Срок по умолчанию: {term_str}"
+        self.lbl_use_meta.configure(text=meta_txt)
+        self.lbl_mode_hint.configure(text="Двойной клик по шаблону открывает редактор")
+
         self.entry_new_title.delete(0, "end")
         self.entry_new_title.insert(0, tpl["name"])
 
-        lines = []
-        if tpl.get("subtasks"):
-            lines.append("ЧЕК-ЛИСТ ЭТАПОВ:")
-            for i, s in enumerate(tpl["subtasks"], start=1):
-                lines.append(f"  {i}. {strip_rich_markup(s)}")
+        self.entry_new_dl.delete(0, "end")
+        if int(tpl.get("default_days") or 0) > 0:
+            iso_auto = self.parent_app.db._calc_relative_deadline_iso(
+                int(tpl["default_days"]),
+                str(tpl.get("default_days_mode") or "business"),
+            )
+            if iso_auto:
+                self.entry_new_dl.insert(0, datetime.strptime(iso_auto, "%Y-%m-%d").strftime(DATE_FORMAT_RU))
+
+        lines: list[str] = []
+        subs = tpl.get("subtasks_detailed") or []
+        if subs:
+            lines.append(f"ЧЕК-ЛИСТ ЭТАПОВ ({len(subs)}):")
+            for i, s in enumerate(subs, start=1):
+                off_lbl = self._format_offset_badge(int(s.get("offset_days") or 0), str(s.get("days_mode") or "business"))
+                off_tag = f"  [срок: {off_lbl}]" if off_lbl else ""
+                lines.append(f"  {i}. {strip_rich_markup(s['title'])}{off_tag}")
+                if (s.get("comment") or "").strip():
+                    lines.append(f"      ↳ примечание: {strip_rich_markup(s['comment'])}")
             lines.append("")
         desc = strip_rich_markup(tpl.get("description") or "").strip()
         if desc:
             lines.append("СТРУКТУРА ПРАВОВОЙ ПОЗИЦИИ:")
             lines.append(desc)
-        self.txt_preview.insert("1.0", "\n".join(lines) if lines else "Пустой шаблон.")
+        self.txt_preview.insert("1.0", "\n".join(lines) if lines else "Пустой шаблон (можно наполнить в «✎ Редактор шаблона»).")
         self.txt_preview.configure(state="disabled")
+
+    def _start_new_template(self) -> None:
+        self._editing_new = True
+        self._editing_stage_index = None
+        self._editor_stages = []
+        self._set_mode(self.MODE_EDIT)
+        self.entry_edit_name.focus_set()
+
+    def _populate_editor(self) -> None:
+        self._editing_stage_index = None
+        self._reset_stage_inputs()
+
+        if self._editing_new:
+            self.lbl_mode_hint.configure(text="Создание нового шаблона с нуля")
+            self.btn_save_tpl.configure(text="💾 Создать шаблон")
+            self.entry_edit_name.delete(0, "end")
+            self.var_edit_cat.set(CATEGORIES[0])
+            self.var_edit_prio.set(PRIORITIES[1])
+            self.entry_edit_days.delete(0, "end")
+            self.entry_edit_days.insert(0, "0")
+            self.var_edit_days_mode.set("раб. дн.")
+            load_rich_text_into_widget(
+                self.txt_edit_desc._textbox, "", self.parent_app.appearance_mode, fallback_px=12
+            )
+            self._render_editor_stages()
+            return
+
+        tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
+        if tpl is None:
+            self._editing_new = True
+            self._editor_stages = []
+            self._populate_editor()
+            return
+
+        self.lbl_mode_hint.configure(text=f"Редактирование шаблона #{tpl['id']}")
+        self.btn_save_tpl.configure(text="💾 Сохранить изменения шаблона")
+        self.entry_edit_name.delete(0, "end")
+        self.entry_edit_name.insert(0, tpl["name"])
+        self.var_edit_cat.set(tpl["category"] if tpl["category"] in CATEGORIES else CATEGORIES[0])
+        self.var_edit_prio.set(tpl["priority"] if tpl["priority"] in PRIORITIES else PRIORITIES[1])
+        self.entry_edit_days.delete(0, "end")
+        self.entry_edit_days.insert(0, str(int(tpl.get("default_days") or 0)))
+        self.var_edit_days_mode.set(
+            "кал. дн." if str(tpl.get("default_days_mode") or "business") == "calendar" else "раб. дн."
+        )
+        load_rich_text_into_widget(
+            self.txt_edit_desc._textbox,
+            tpl.get("description") or "",
+            self.parent_app.appearance_mode,
+            fallback_px=12,
+        )
+        self._editor_stages = [dict(s) for s in (tpl.get("subtasks_detailed") or [])]
+        self._render_editor_stages()
+
+    def _reset_stage_inputs(self) -> None:
+        self._editing_stage_index = None
+        self.entry_stage_title.delete(0, "end")
+        self.entry_stage_comment.delete(0, "end")
+        self.entry_stage_days.delete(0, "end")
+        self.entry_stage_days.insert(0, "0")
+        self.var_stage_mode.set("р.д.")
+        self.btn_stage_add.configure(
+            text="+ Добавить этап",
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+        )
+
+    def _add_or_update_stage(self) -> None:
+        title = self.entry_stage_title.get().strip()
+        if not title:
+            self.entry_stage_title.focus_set()
+            return
+        comment = self.entry_stage_comment.get().strip()
+        raw_days = self.entry_stage_days.get().strip()
+        try:
+            days = max(0, int(raw_days)) if raw_days else 0
+        except ValueError:
+            messagebox.showwarning("Срок этапа", "Смещение срока должно быть целым числом (0 или больше).", parent=self)
+            return
+        mode = "calendar" if self.var_stage_mode.get().startswith("кал") else "business"
+        item = {"title": title, "offset_days": days, "days_mode": mode, "comment": comment}
+
+        if self._editing_stage_index is not None and 0 <= self._editing_stage_index < len(self._editor_stages):
+            self._editor_stages[self._editing_stage_index] = item
+        else:
+            self._editor_stages.append(item)
+
+        self._reset_stage_inputs()
+        self._render_editor_stages()
+        self.entry_stage_title.focus_set()
+
+    def _begin_edit_stage(self, idx: int) -> None:
+        if not (0 <= idx < len(self._editor_stages)):
+            return
+        st = self._editor_stages[idx]
+        self._editing_stage_index = idx
+        self.entry_stage_title.delete(0, "end")
+        self.entry_stage_title.insert(0, strip_rich_markup(st["title"]))
+        self.entry_stage_comment.delete(0, "end")
+        self.entry_stage_comment.insert(0, strip_rich_markup(st.get("comment") or ""))
+        self.entry_stage_days.delete(0, "end")
+        self.entry_stage_days.insert(0, str(int(st.get("offset_days") or 0)))
+        self.var_stage_mode.set("кал." if st.get("days_mode") == "calendar" else "р.д.")
+        self.btn_stage_add.configure(
+            text=f"✓ Сохранить №{idx + 1}",
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+        )
+        self.entry_stage_title.focus_set()
+
+    def _move_stage(self, idx: int, delta: int) -> None:
+        target = idx + delta
+        if not (0 <= idx < len(self._editor_stages) and 0 <= target < len(self._editor_stages)):
+            return
+        self._editor_stages[idx], self._editor_stages[target] = self._editor_stages[target], self._editor_stages[idx]
+        if self._editing_stage_index == idx:
+            self._editing_stage_index = target
+        elif self._editing_stage_index == target:
+            self._editing_stage_index = idx
+        self._render_editor_stages()
+
+    def _remove_stage(self, idx: int) -> None:
+        if not (0 <= idx < len(self._editor_stages)):
+            return
+        self._editor_stages.pop(idx)
+        if self._editing_stage_index == idx:
+            self._reset_stage_inputs()
+        elif self._editing_stage_index is not None and self._editing_stage_index > idx:
+            self._editing_stage_index -= 1
+        self._render_editor_stages()
+
+    def _render_editor_stages(self) -> None:
+        for ch in self.stages_list_frame.winfo_children():
+            ch.destroy()
+
+        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        self.lbl_edit_stages_hdr.configure(text=f"Чек-лист этапов шаблона ({len(self._editor_stages)}):")
+
+        if not self._editor_stages:
+            ctk.CTkLabel(
+                self.stages_list_frame,
+                text="Этапы пока не добавлены — введите текст этапа в строке выше и нажмите «+ Добавить этап».",
+                font=ctk.CTkFont(size=11),
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew", pady=8, padx=4)
+            self.scroll_editor.sync_layout(reset_scroll=False)
+            return
+
+        total = len(self._editor_stages)
+        for idx, st in enumerate(self._editor_stages):
+            is_ed = idx == self._editing_stage_index
+            bg = ("#172438" if is_dark else "#e8f1fc") if is_ed else palette["item_bg"]
+            bd = ("#60a5fa" if is_dark else "#2563eb") if is_ed else palette["item_border"]
+
+            row = ctk.CTkFrame(
+                self.stages_list_frame, corner_radius=7, border_width=2 if is_ed else 1,
+                fg_color=bg, border_color=bd
+            )
+            row.grid(row=idx, column=0, sticky="ew", pady=(0, 4))
+            row.grid_columnconfigure(1, weight=1)
+
+            ctk.CTkLabel(
+                row, text=f"{idx + 1}.", width=24, font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=bg, text_color=("#1e40af", "#93c5fd"), anchor="center"
+            ).grid(row=0, column=0, padx=(6, 4), pady=5, sticky="nw")
+
+            txt_box = ctk.CTkFrame(row, fg_color=bg)
+            txt_box.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=4)
+            txt_box.grid_columnconfigure(0, weight=1)
+
+            ctk.CTkLabel(
+                txt_box,
+                text=strip_rich_markup(st["title"]),
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=bg,
+                text_color=palette["label_fg"],
+                anchor="w",
+                justify="left",
+                wraplength=360,
+            ).grid(row=0, column=0, sticky="ew")
+
+            sub_meta = []
+            off_lbl = self._format_offset_badge(int(st.get("offset_days") or 0), str(st.get("days_mode") or "business"))
+            if off_lbl:
+                sub_meta.append(f"⏱ Срок: {off_lbl}")
+            if (st.get("comment") or "").strip():
+                sub_meta.append(f"💬 {strip_rich_markup(st['comment'])}")
+            if sub_meta:
+                ctk.CTkLabel(
+                    txt_box,
+                    text="   •   ".join(sub_meta),
+                    font=ctk.CTkFont(size=10),
+                    fg_color=bg,
+                    text_color=("#9a5b0c", "#fbbf24"),
+                    anchor="w",
+                    justify="left",
+                    wraplength=360,
+                ).grid(row=1, column=0, sticky="ew")
+
+            act = ctk.CTkFrame(row, fg_color=bg)
+            act.grid(row=0, column=2, sticky="ne", padx=(0, 5), pady=4)
+
+            sm_btn: dict[str, Any] = {
+                "width": 24, "height": 23, "corner_radius": 5,
+                "font": ctk.CTkFont(size=10, weight="bold"),
+                "fg_color": ("#f1f5f9", "#1e293b"), "hover_color": ("#dbeafe", "#334155"),
+                "text_color": ("#334155", "#e2e8f0"),
+            }
+            ctk.CTkButton(
+                act, text="▲", state="normal" if idx > 0 else "disabled",
+                command=lambda i=idx: self._move_stage(i, -1), **sm_btn
+            ).pack(side="left", padx=1)
+            ctk.CTkButton(
+                act, text="▼", state="normal" if idx < total - 1 else "disabled",
+                command=lambda i=idx: self._move_stage(i, 1), **sm_btn
+            ).pack(side="left", padx=1)
+            ctk.CTkButton(
+                act, text="✎", command=lambda i=idx: self._begin_edit_stage(i), **sm_btn
+            ).pack(side="left", padx=1)
+            ctk.CTkButton(
+                act, text="✕", width=24, height=23, corner_radius=5,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=("#fcecef", "#361720"), hover_color=("#f9d4dc", "#4a1e2b"),
+                text_color=("#b91c1c", "#fda4af"),
+                command=lambda i=idx: self._remove_stage(i),
+            ).pack(side="left", padx=(2, 0))
+
+        self.scroll_editor.sync_layout(reset_scroll=False)
+
+    def _save_template_from_editor(self) -> None:
+        name = self.entry_edit_name.get().strip()
+        if not name:
+            messagebox.showwarning("Проверка", "Введите название шаблона.", parent=self)
+            self.entry_edit_name.focus_set()
+            return
+        raw_days = self.entry_edit_days.get().strip()
+        try:
+            default_days = max(0, int(raw_days)) if raw_days else 0
+        except ValueError:
+            messagebox.showwarning("Срок дела", "Срок по умолчанию должен быть целым числом (0 или больше).", parent=self)
+            return
+
+        pending_stage = self.entry_stage_title.get().strip()
+        if pending_stage:
+            self._add_or_update_stage()
+
+        days_mode = "calendar" if self.var_edit_days_mode.get().startswith("кал") else "business"
+        desc_markup = serialize_rich_text_from_widget(self.txt_edit_desc._textbox)
+
+        try:
+            if self._editing_new or self._selected_id is None:
+                new_id = self.parent_app.db.create_template(
+                    name=name,
+                    category=self.var_edit_cat.get(),
+                    priority=self.var_edit_prio.get(),
+                    description=desc_markup,
+                    subtasks=self._editor_stages,
+                    default_days=default_days,
+                    default_days_mode=days_mode,
+                )
+                self._selected_id = new_id
+                self._editing_new = False
+                self.parent_app._set_status(f"Создан новый шаблон «{name}» (этапов: {len(self._editor_stages)}).")
+            else:
+                self.parent_app.db.update_template(
+                    template_id=self._selected_id,
+                    name=name,
+                    category=self.var_edit_cat.get(),
+                    priority=self.var_edit_prio.get(),
+                    description=desc_markup,
+                    subtasks=self._editor_stages,
+                    default_days=default_days,
+                    default_days_mode=days_mode,
+                )
+                self.parent_app._set_status(f"Шаблон «{name}» сохранён.")
+            self._set_mode(self.MODE_USE)
+            self._reload_templates()
+        except Exception as exc:
+            messagebox.showerror("Сохранение шаблона", str(exc), parent=self)
+
+    def _cancel_editor(self) -> None:
+        self._editing_new = False
+        self._set_mode(self.MODE_USE)
+        self._reload_templates()
 
     def _create_from_selected(self) -> None:
         if self._selected_id is None:
@@ -7059,6 +7958,7 @@ class TemplatesDialog(ctk.CTkToplevel):
                 custom_title=self.entry_new_title.get().strip(),
                 entity_ref=self.entry_new_entity.get().strip(),
                 deadline=self.entry_new_dl.get().strip(),
+                auto_calc_deadlines=bool(self.var_auto_calc_dl.get()),
             )
             self.destroy()
             self.parent_app._refresh_all(keep_selection_id=new_id, keep_scroll=False)
@@ -7066,6 +7966,46 @@ class TemplatesDialog(ctk.CTkToplevel):
             self.parent_app._set_status(f"Создана задача #{new_id} по шаблону.")
         except Exception as exc:
             messagebox.showwarning("Создание по шаблону", str(exc), parent=self)
+
+    def _apply_to_current_task(self) -> None:
+        tid = self.parent_app.current_task_id
+        if self._selected_id is None or tid is None:
+            return
+        tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
+        if tpl is None:
+            return
+        if not messagebox.askyesno(
+            "Добавить этапы шаблона",
+            f"Добавить этапы шаблона «{tpl['name']}» ({len(tpl['subtasks_detailed'])} шт.) в текущую задачу #{tid}?",
+            parent=self,
+        ):
+            return
+        try:
+            added = self.parent_app.db.apply_template_to_task(
+                template_id=self._selected_id,
+                task_id=tid,
+                append_description=False,
+                auto_calc_deadlines=bool(self.var_auto_calc_dl.get()),
+            )
+            self.destroy()
+            self.parent_app._refresh_all(keep_selection_id=tid, keep_scroll=True)
+            self.parent_app._navigate_to_task(tid, target_tab=self.parent_app.TAB_SUBTASKS)
+            self.parent_app._set_status(f"В задачу #{tid} добавлены этапы шаблона «{tpl['name']}» ({added} шт.).")
+        except Exception as exc:
+            messagebox.showerror("Применение шаблона", str(exc), parent=self)
+
+    def _duplicate_selected(self) -> None:
+        if self._selected_id is None:
+            return
+        try:
+            new_id = self.parent_app.db.duplicate_template(self._selected_id)
+            self._editing_new = False
+            self._selected_id = new_id
+            self._set_mode(self.MODE_EDIT)
+            self._reload_templates()
+            self.parent_app._set_status("Создана копия шаблона — можно сразу отредактировать её.")
+        except Exception as exc:
+            messagebox.showerror("Копирование шаблона", str(exc), parent=self)
 
     def _save_current_as_template(self) -> None:
         tid = self.parent_app.current_task_id
@@ -7083,9 +8023,11 @@ class TemplatesDialog(ctk.CTkToplevel):
             return
         try:
             new_tpl_id = self.parent_app.db.save_task_as_template(tid, name)
+            self._editing_new = False
             self._selected_id = new_tpl_id
+            self._set_mode(self.MODE_EDIT)
             self._reload_templates()
-            self.parent_app._set_status(f"Шаблон «{name}» сохранён в библиотеку.")
+            self.parent_app._set_status(f"Шаблон «{name}» сохранён из задачи #{tid} и открыт для доработки.")
         except Exception as exc:
             messagebox.showerror("Ошибка шаблона", str(exc), parent=self)
 
@@ -7095,11 +8037,75 @@ class TemplatesDialog(ctk.CTkToplevel):
         tpl = next((t for t in self._templates if t["id"] == self._selected_id), None)
         if tpl is None:
             return
-        if not messagebox.askyesno("Удаление шаблона", f"Удалить шаблон «{tpl['name']}»?", parent=self):
+        if not messagebox.askyesno("Удаление шаблона", f"Удалить шаблон «{tpl['name']}» безвозвратно?", parent=self):
             return
         self.parent_app.db.delete_template(self._selected_id)
         self._selected_id = None
+        self._editing_new = False
+        self._set_mode(self.MODE_USE)
         self._reload_templates()
+        self.parent_app._set_status(f"Шаблон «{tpl['name']}» удалён.")
+
+    def _export_templates_json(self) -> None:
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="Экспорт библиотеки шаблонов (.json)",
+            initialfile=f"LegalPlanner_Templates_{date.today().strftime('%Y%m%d')}.json",
+            defaultextension=".json",
+            filetypes=[("Шаблоны JSON (*.json)", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            res = self.parent_app.db.export_templates_to_json(path)
+            messagebox.showinfo(
+                "Экспорт завершён",
+                f"Сохранено шаблонов: {res['count']}\nФайл: {res['path']}",
+                parent=self,
+            )
+            self.parent_app._set_status(f"Экспортировано шаблонов в JSON: {res['count']}.")
+        except Exception as exc:
+            messagebox.showerror("Ошибка экспорта", str(exc), parent=self)
+
+    def _import_templates_json(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Импорт шаблонов из файла (.json)",
+            filetypes=[("Шаблоны JSON (*.json)", "*.json"), ("Все файлы (*.*)", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            res = self.parent_app.db.import_templates_from_json(path)
+            if res["imported_ids"]:
+                self._selected_id = res["imported_ids"][0]
+            self._editing_new = False
+            self._set_mode(self.MODE_USE)
+            self._reload_templates()
+            messagebox.showinfo(
+                "Импорт завершён",
+                f"Импортировано шаблонов: {res['imported_count']}.",
+                parent=self,
+            )
+            self.parent_app._set_status(f"Импортировано шаблонов из JSON: {res['imported_count']}.")
+        except Exception as exc:
+            messagebox.showerror("Ошибка импорта", str(exc), parent=self)
+
+    def _restore_defaults(self) -> None:
+        added = self.parent_app.db.restore_default_templates()
+        self._reload_templates()
+        if added > 0:
+            messagebox.showinfo(
+                "Базовые шаблоны восстановлены",
+                f"Добавлено недостающих встроенных шаблонов: {added}.\nПользовательские шаблоны не затронуты.",
+                parent=self,
+            )
+        else:
+            messagebox.showinfo(
+                "Базовые шаблоны",
+                "Все 4 встроенных юридических шаблона уже присутствуют в библиотеке.",
+                parent=self,
+            )
 
 
 # =============================================================================

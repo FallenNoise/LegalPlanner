@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.0"
+APP_VERSION: str = "4.1"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -2164,13 +2164,16 @@ class DatabaseManager:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS task_templates (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name          TEXT NOT NULL,
-                    category      TEXT NOT NULL DEFAULT 'Договорная работа',
-                    priority      TEXT NOT NULL DEFAULT 'Средний',
-                    description   TEXT NOT NULL DEFAULT '',
-                    subtasks_json TEXT NOT NULL DEFAULT '[]',
-                    created_at    TEXT NOT NULL
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name              TEXT NOT NULL,
+                    category          TEXT NOT NULL DEFAULT 'Договорная работа',
+                    priority          TEXT NOT NULL DEFAULT 'Средний',
+                    description       TEXT NOT NULL DEFAULT '',
+                    subtasks_json     TEXT NOT NULL DEFAULT '[]',
+                    default_days      INTEGER NOT NULL DEFAULT 0,
+                    default_days_mode TEXT NOT NULL DEFAULT 'business',
+                    created_at        TEXT NOT NULL,
+                    updated_at        TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS task_links (
@@ -2188,6 +2191,23 @@ class DatabaseManager:
                 CREATE INDEX IF NOT EXISTS idx_task_links_2 ON task_links(task_id_2);
                 """
             )
+            tpl_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(task_templates)").fetchall()
+            }
+            if "default_days" not in tpl_cols:
+                conn.execute(
+                    "ALTER TABLE task_templates ADD COLUMN default_days INTEGER NOT NULL DEFAULT 0"
+                )
+            if "default_days_mode" not in tpl_cols:
+                conn.execute(
+                    "ALTER TABLE task_templates ADD COLUMN default_days_mode TEXT NOT NULL DEFAULT 'business'"
+                )
+            if "updated_at" not in tpl_cols:
+                conn.execute(
+                    "ALTER TABLE task_templates ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"
+                )
+
             seeded = conn.execute(
                 "SELECT value FROM settings WHERE key = 'default_templates_seeded'"
             ).fetchone()
@@ -3901,26 +3921,143 @@ class DatabaseManager:
             )
         return new_id
 
-    def get_templates(self) -> list[dict[str, Any]]:
-        """Возвращает список шаблонов задач с распарсенным перечнем этапов."""
+    @staticmethod
+    def _normalize_template_subtasks(raw_items: Any) -> list[dict[str, Any]]:
+        """
+        Приводит список этапов шаблона к единому структурированному формату:
+          [{"title": str, "offset_days": int, "days_mode": "business"|"calendar", "comment": str}, ...]
+        Полностью обратно совместим со строковым форматом v3.8–v4.0 (["Этап 1", "Этап 2"]).
+        """
+        if not isinstance(raw_items, list):
+            return []
+        result: list[dict[str, Any]] = []
+        for item in raw_items:
+            if isinstance(item, dict):
+                title = str(item.get("title") or "").strip()
+                if not strip_rich_markup(title).strip():
+                    continue
+                try:
+                    offset = max(0, int(item.get("offset_days") or 0))
+                except (TypeError, ValueError):
+                    offset = 0
+                mode = str(item.get("days_mode") or "business").strip().lower()
+                if mode not in ("business", "calendar"):
+                    mode = "business"
+                comment = str(item.get("comment") or "").strip()
+                result.append(
+                    {
+                        "title": title,
+                        "offset_days": offset,
+                        "days_mode": mode,
+                        "comment": comment,
+                    }
+                )
+            else:
+                title = str(item or "").strip()
+                if not strip_rich_markup(title).strip():
+                    continue
+                result.append(
+                    {
+                        "title": title,
+                        "offset_days": 0,
+                        "days_mode": "business",
+                        "comment": "",
+                    }
+                )
+        return result
+
+    @staticmethod
+    def _calc_relative_deadline_iso(
+        offset_days: int,
+        days_mode: str = "business",
+        base_date: Optional[date] = None,
+    ) -> str:
+        """Вычисляет ISO-дату смещения (+N рабочих дней РФ или +N календарных дней)."""
+        n = max(0, int(offset_days or 0))
+        if n <= 0:
+            return ""
+        start = base_date if base_date is not None else date.today()
+        if str(days_mode or "business").strip().lower() == "calendar":
+            target = start + timedelta(days=n)
+        else:
+            target = add_business_days_ru(start, n)
+        return target.strftime(DATE_FORMAT_ISO)
+
+    def _hydrate_template_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            parsed = json.loads(d.get("subtasks_json") or "[]")
+        except (ValueError, TypeError):
+            parsed = []
+        detailed = self._normalize_template_subtasks(parsed)
+        d["subtasks_detailed"] = detailed
+        d["subtasks"] = [x["title"] for x in detailed]
+        try:
+            d["default_days"] = max(0, int(d.get("default_days") or 0))
+        except (TypeError, ValueError):
+            d["default_days"] = 0
+        mode = str(d.get("default_days_mode") or "business").strip().lower()
+        d["default_days_mode"] = mode if mode in ("business", "calendar") else "business"
+        d["updated_at"] = str(d.get("updated_at") or d.get("created_at") or "")
+        return d
+
+    def get_templates(
+        self,
+        search_query: str = "",
+        category: str = "",
+    ) -> list[dict[str, Any]]:
+        """Возвращает список шаблонов задач (с фильтрацией по тексту и категории) и структурированными этапами."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, name, category, priority, description, subtasks_json, created_at
+                SELECT id, name, category, priority, description, subtasks_json,
+                       COALESCE(default_days, 0) AS default_days,
+                       COALESCE(default_days_mode, 'business') AS default_days_mode,
+                       created_at,
+                       COALESCE(updated_at, '') AS updated_at
                 FROM task_templates
                 ORDER BY id ASC
                 """
             ).fetchall()
+
+        q = (search_query or "").strip().casefold()
+        cat_filter = (category or "").strip()
         out: list[dict[str, Any]] = []
         for row in rows:
-            d = dict(row)
-            try:
-                parsed = json.loads(d.get("subtasks_json") or "[]")
-                d["subtasks"] = [str(x).strip() for x in parsed if str(x).strip()] if isinstance(parsed, list) else []
-            except (ValueError, TypeError):
-                d["subtasks"] = []
+            d = self._hydrate_template_row(row)
+            if cat_filter and cat_filter != "Все" and d["category"] != cat_filter:
+                continue
+            if q:
+                hay = " ".join(
+                    [
+                        d["name"],
+                        d["category"],
+                        d["priority"],
+                        strip_rich_markup(d.get("description") or ""),
+                        " ".join(strip_rich_markup(s["title"]) for s in d["subtasks_detailed"]),
+                    ]
+                ).casefold()
+                if q not in hay:
+                    continue
             out.append(d)
         return out
+
+    def get_template_by_id(self, template_id: int) -> Optional[dict[str, Any]]:
+        """Возвращает один шаблон задачи по ID."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, name, category, priority, description, subtasks_json,
+                       COALESCE(default_days, 0) AS default_days,
+                       COALESCE(default_days_mode, 'business') AS default_days_mode,
+                       created_at,
+                       COALESCE(updated_at, '') AS updated_at
+                FROM task_templates
+                WHERE id = ?
+                """,
+                (template_id,),
+            ).fetchone()
+        return self._hydrate_template_row(row) if row is not None else None
 
     def create_template(
         self,
@@ -3928,29 +4065,106 @@ class DatabaseManager:
         category: str = CATEGORIES[0],
         priority: str = PRIORITIES[1],
         description: str = "",
-        subtasks: Optional[list[str]] = None,
+        subtasks: Optional[list[Any]] = None,
+        default_days: int = 0,
+        default_days_mode: str = "business",
     ) -> int:
         """Создаёт новый шаблон задачи в библиотеке и возвращает его ID."""
         clean_name = (name or "").strip()
         if not clean_name:
             raise ValueError("Название шаблона не может быть пустым.")
-        clean_subs = [str(s).strip() for s in (subtasks or []) if str(s).strip()]
+        detailed_subs = self._normalize_template_subtasks(subtasks or [])
+        clean_days = max(0, int(default_days or 0))
+        clean_mode = "calendar" if str(default_days_mode).strip().lower() == "calendar" else "business"
+        ts = now_ru_str()
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO task_templates (name, category, priority, description, subtasks_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO task_templates (
+                    name, category, priority, description, subtasks_json,
+                    default_days, default_days_mode, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_name,
                     category or CATEGORIES[0],
                     priority or PRIORITIES[1],
                     (description or "").strip(),
-                    json.dumps(clean_subs, ensure_ascii=False),
-                    now_ru_str(),
+                    json.dumps(detailed_subs, ensure_ascii=False),
+                    clean_days,
+                    clean_mode,
+                    ts,
+                    ts,
                 ),
             )
             return int(cur.lastrowid)
+
+    def update_template(
+        self,
+        template_id: int,
+        name: str,
+        category: str = CATEGORIES[0],
+        priority: str = PRIORITIES[1],
+        description: str = "",
+        subtasks: Optional[list[Any]] = None,
+        default_days: int = 0,
+        default_days_mode: str = "business",
+    ) -> bool:
+        """Обновляет существующий шаблон (реквизиты, срок по умолчанию, описание и чек-лист этапов)."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Название шаблона не может быть пустым.")
+        detailed_subs = self._normalize_template_subtasks(subtasks or [])
+        clean_days = max(0, int(default_days or 0))
+        clean_mode = "calendar" if str(default_days_mode).strip().lower() == "calendar" else "business"
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE task_templates
+                SET name = ?,
+                    category = ?,
+                    priority = ?,
+                    description = ?,
+                    subtasks_json = ?,
+                    default_days = ?,
+                    default_days_mode = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_name,
+                    category or CATEGORIES[0],
+                    priority or PRIORITIES[1],
+                    (description or "").strip(),
+                    json.dumps(detailed_subs, ensure_ascii=False),
+                    clean_days,
+                    clean_mode,
+                    now_ru_str(),
+                    int(template_id),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def duplicate_template(
+        self,
+        template_id: int,
+        new_name: Optional[str] = None,
+    ) -> int:
+        """Создаёт точную копию шаблона (включая все этапы, сроки и форматирование) и возвращает новый ID."""
+        src = self.get_template_by_id(template_id)
+        if src is None:
+            raise ValueError(f"Шаблон #{template_id} не найден.")
+        copy_name = (new_name or "").strip() or f"{src['name']} (копия)"
+        return self.create_template(
+            name=copy_name,
+            category=src["category"],
+            priority=src["priority"],
+            description=src.get("description") or "",
+            subtasks=src.get("subtasks_detailed") or [],
+            default_days=int(src.get("default_days") or 0),
+            default_days_mode=str(src.get("default_days_mode") or "business"),
+        )
 
     def delete_template(self, template_id: int) -> bool:
         """Удаляет шаблон задачи из библиотеки."""
@@ -3959,18 +4173,63 @@ class DatabaseManager:
             return cur.rowcount > 0
 
     def save_task_as_template(self, task_id: int, template_name: str) -> int:
-        """Сохраняет существующую задачу вместе со всеми её этапами как новый шаблон."""
+        """
+        Сохраняет существующую задачу вместе со всеми её этапами и комментариями этапов как новый шаблон.
+        Если у задачи и этапов заданы дедлайны — рассчитывает примерные относительные сроки в рабочих днях РФ.
+        """
         task = self.get_task_by_id(task_id)
         if task is None:
             raise ValueError(f"Задача #{task_id} не найдена.")
+
+        base_d = date.today()
+        created_iso = extract_date_iso(task.get("created_at") or "")
+        if created_iso:
+            try:
+                base_d = datetime.strptime(created_iso, DATE_FORMAT_ISO).date()
+            except ValueError:
+                base_d = date.today()
+
+        default_days = 0
+        t_dl_iso = (task.get("deadline") or "").strip()
+        if t_dl_iso:
+            try:
+                t_dl = datetime.strptime(t_dl_iso, DATE_FORMAT_ISO).date()
+                if t_dl > base_d:
+                    default_days = max(0, count_business_days_ru(base_d, t_dl))
+            except ValueError:
+                pass
+
         subs = self.get_subtasks(task_id)
-        sub_titles = [s["title"] for s in subs if strip_rich_markup(s["title"]).strip()]
+        detailed: list[dict[str, Any]] = []
+        for s in subs:
+            if not strip_rich_markup(s["title"]).strip():
+                continue
+            off = 0
+            s_dl_iso = (s.get("deadline") or "").strip()
+            if s_dl_iso:
+                try:
+                    s_dl = datetime.strptime(s_dl_iso, DATE_FORMAT_ISO).date()
+                    if s_dl > base_d:
+                        off = max(0, count_business_days_ru(base_d, s_dl))
+                except ValueError:
+                    pass
+            detailed.append(
+                {
+                    "title": s["title"],
+                    "offset_days": off,
+                    "days_mode": "business",
+                    "comment": (s.get("comment") or "").strip(),
+                }
+            )
+
         return self.create_template(
             name=template_name,
             category=task["category"],
             priority=task["priority"],
             description=task.get("description") or "",
-            subtasks=sub_titles,
+            subtasks=detailed,
+            default_days=default_days,
+            default_days_mode="business",
         )
 
     def create_task_from_template(
@@ -3979,24 +4238,29 @@ class DatabaseManager:
         custom_title: str = "",
         entity_ref: str = "",
         deadline: str = "",
+        auto_calc_deadlines: bool = True,
+        base_date: Optional[date] = None,
     ) -> int:
-        """Создаёт новую задачу и её готовый чек-лист этапов по выбранному шаблону."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM task_templates WHERE id = ?",
-                (template_id,),
-            ).fetchone()
-        if row is None:
+        """
+        Создаёт новую задачу и её готовый чек-лист этапов по выбранному шаблону.
+        Если дедлайн задачи не указан вручную, а у шаблона задан срок по умолчанию — рассчитывает его автоматически.
+        При auto_calc_deadlines=True также рассчитывает промежуточные сроки этапов по календарю РФ.
+        """
+        tpl = self.get_template_by_id(template_id)
+        if tpl is None:
             raise ValueError("Выбранный шаблон не найден.")
 
-        tpl = dict(row)
-        try:
-            subs = json.loads(tpl.get("subtasks_json") or "[]")
-            if not isinstance(subs, list):
-                subs = []
-        except (ValueError, TypeError):
-            subs = []
+        ref_date = base_date if base_date is not None else date.today()
+        eff_deadline = (deadline or "").strip()
+        if not eff_deadline and auto_calc_deadlines and int(tpl.get("default_days") or 0) > 0:
+            iso_dl = self._calc_relative_deadline_iso(
+                int(tpl["default_days"]),
+                str(tpl.get("default_days_mode") or "business"),
+                base_date=ref_date,
+            )
+            eff_deadline = format_iso_to_ru(iso_dl)
 
+        detailed_subs = tpl.get("subtasks_detailed") or []
         title_final = (custom_title or "").strip() or str(tpl["name"])
         new_id = self.create_task(
             title=title_final,
@@ -4005,27 +4269,193 @@ class DatabaseManager:
             priority=tpl.get("priority") or PRIORITIES[1],
             status=STATUSES[0],
             entity_ref=entity_ref.strip(),
-            deadline=deadline.strip(),
+            deadline=eff_deadline,
             add_initial_log=False,
         )
         ts = now_ru_str()
         with self._connect() as conn:
-            for pos, st_text in enumerate(subs):
-                clean_st = str(st_text).strip()
-                if clean_st:
-                    conn.execute(
-                        "INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline) VALUES (?, ?, 0, ?, '', '')",
-                        (new_id, clean_st, pos),
+            for pos, st in enumerate(detailed_subs):
+                clean_st = str(st.get("title") or "").strip()
+                if not clean_st:
+                    continue
+                sub_dl_iso = ""
+                if auto_calc_deadlines and int(st.get("offset_days") or 0) > 0:
+                    sub_dl_iso = self._calc_relative_deadline_iso(
+                        int(st["offset_days"]),
+                        str(st.get("days_mode") or "business"),
+                        base_date=ref_date,
                     )
+                conn.execute(
+                    "INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline) VALUES (?, ?, 0, ?, ?, ?)",
+                    (new_id, clean_st, pos, str(st.get("comment") or "").strip(), sub_dl_iso),
+                )
             conn.execute(
                 "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
-                (new_id, f"Задача создана по шаблону «{tpl['name']}» (этапов: {len(subs)}).", ts),
+                (new_id, f"Задача создана по шаблону «{tpl['name']}» (этапов: {len(detailed_subs)}).", ts),
             )
             conn.execute(
                 "UPDATE tasks SET updated_at = ? WHERE id = ?",
                 (now_ru_sec_str(), new_id),
             )
         return new_id
+
+    def apply_template_to_task(
+        self,
+        template_id: int,
+        task_id: int,
+        append_description: bool = False,
+        auto_calc_deadlines: bool = True,
+        base_date: Optional[date] = None,
+    ) -> int:
+        """
+        Добавляет этапы выбранного шаблона в уже существующую задачу (в конец списка этапов).
+        Возвращает количество добавленных этапов.
+        """
+        tpl = self.get_template_by_id(template_id)
+        if tpl is None:
+            raise ValueError("Выбранный шаблон не найден.")
+        task = self.get_task_by_id(task_id)
+        if task is None:
+            raise ValueError(f"Задача #{task_id} не найдена.")
+
+        ref_date = base_date if base_date is not None else date.today()
+        detailed_subs = tpl.get("subtasks_detailed") or []
+        added = 0
+        ts = now_ru_str()
+        with self._connect() as conn:
+            ordered = self._normalize_subtask_positions(conn, task_id)
+            next_pos = len(ordered)
+            for st in detailed_subs:
+                clean_st = str(st.get("title") or "").strip()
+                if not clean_st:
+                    continue
+                sub_dl_iso = ""
+                if auto_calc_deadlines and int(st.get("offset_days") or 0) > 0:
+                    sub_dl_iso = self._calc_relative_deadline_iso(
+                        int(st["offset_days"]),
+                        str(st.get("days_mode") or "business"),
+                        base_date=ref_date,
+                    )
+                conn.execute(
+                    "INSERT INTO subtasks (task_id, title, is_done, position, comment, deadline) VALUES (?, ?, 0, ?, ?, ?)",
+                    (task_id, clean_st, next_pos, str(st.get("comment") or "").strip(), sub_dl_iso),
+                )
+                next_pos += 1
+                added += 1
+
+            if append_description and (tpl.get("description") or "").strip():
+                old_desc = (task.get("description") or "").strip()
+                tpl_desc = str(tpl["description"]).strip()
+                merged_desc = f"{old_desc}\n\n{tpl_desc}" if old_desc else tpl_desc
+                conn.execute(
+                    "UPDATE tasks SET description = ? WHERE id = ?",
+                    (merged_desc, task_id),
+                )
+
+            conn.execute(
+                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                (task_id, f"Применён шаблон «{tpl['name']}»: добавлено этапов — {added}.", ts),
+            )
+            conn.execute(
+                "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                (now_ru_sec_str(), task_id),
+            )
+        return added
+
+    def export_templates_to_json(
+        self,
+        output_path: str,
+        template_ids: Optional[list[int]] = None,
+    ) -> dict[str, Any]:
+        """Экспортирует библиотеку шаблонов (или выбранные шаблоны) в переносной .json файл."""
+        all_tpls = self.get_templates()
+        if template_ids is not None:
+            id_set = {int(x) for x in template_ids}
+            all_tpls = [t for t in all_tpls if int(t["id"]) in id_set]
+
+        payload = {
+            "format": "legal_planner_templates_v1",
+            "app_version": APP_VERSION,
+            "exported_at": now_ru_str(),
+            "templates": [
+                {
+                    "name": t["name"],
+                    "category": t["category"],
+                    "priority": t["priority"],
+                    "description": t.get("description") or "",
+                    "default_days": int(t.get("default_days") or 0),
+                    "default_days_mode": t.get("default_days_mode") or "business",
+                    "subtasks": t.get("subtasks_detailed") or [],
+                }
+                for t in all_tpls
+            ],
+        }
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with open(abs_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return {"path": abs_out, "count": len(all_tpls)}
+
+    def import_templates_from_json(self, json_path: str) -> dict[str, Any]:
+        """Импортирует шаблоны из .json файла (при совпадении имени автоматически добавляет суффикс)."""
+        if not json_path or not os.path.isfile(json_path):
+            raise FileNotFoundError(f"Файл не найден: {json_path}")
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        items = data.get("templates") if isinstance(data, dict) else (data if isinstance(data, list) else None)
+        if not isinstance(items, list) or not items:
+            raise ValueError("Файл не содержит корректного списка шаблонов LegalPlanner.")
+
+        existing_names = {t["name"].strip().casefold() for t in self.get_templates()}
+        imported_ids: list[int] = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            base_name = str(raw.get("name") or "").strip()
+            if not base_name:
+                continue
+            final_name = base_name
+            suffix = 2
+            while final_name.casefold() in existing_names:
+                final_name = f"{base_name} ({suffix})"
+                suffix += 1
+            existing_names.add(final_name.casefold())
+
+            cat = str(raw.get("category") or CATEGORIES[0]).strip()
+            if cat not in CATEGORIES:
+                cat = CATEGORIES[0]
+            prio = str(raw.get("priority") or PRIORITIES[1]).strip()
+            if prio not in PRIORITIES:
+                prio = PRIORITIES[1]
+            tid = self.create_template(
+                name=final_name,
+                category=cat,
+                priority=prio,
+                description=str(raw.get("description") or ""),
+                subtasks=raw.get("subtasks") or [],
+                default_days=int(raw.get("default_days") or 0),
+                default_days_mode=str(raw.get("default_days_mode") or "business"),
+            )
+            imported_ids.append(tid)
+
+        return {"imported_count": len(imported_ids), "imported_ids": imported_ids}
+
+    def restore_default_templates(self) -> int:
+        """Добавляет отсутствующие встроенные юридические шаблоны без удаления пользовательских."""
+        existing = {t["name"].strip().casefold() for t in self.get_templates()}
+        added = 0
+        for tpl in DEFAULT_LEGAL_TEMPLATES:
+            if tpl["name"].strip().casefold() not in existing:
+                self.create_template(
+                    name=tpl["name"],
+                    category=tpl["category"],
+                    priority=tpl["priority"],
+                    description=tpl["description"],
+                    subtasks=tpl["subtasks"],
+                )
+                added += 1
+        return added
 
     def get_task_links_map(self) -> dict[int, list[int]]:
         """
