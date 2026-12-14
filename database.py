@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.6"
+APP_VERSION: str = "4.7"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -2488,10 +2488,15 @@ class DatabaseManager:
 
         with self._connect() as conn:
             occupied = conn.execute(
-                "SELECT id FROM tasks WHERE id = ?",
+                "SELECT id, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
                 (target_id,),
             ).fetchone()
             if occupied is not None:
+                if str(occupied["deleted_at"] or "").strip():
+                    raise ValueError(
+                        f"Задача с номером (ID) #{target_id} находится в «Корзине». "
+                        "Восстановите её, очистите корзину или укажите другой номер."
+                    )
                 raise ValueError(f"Задача с номером (ID) #{target_id} уже существует.")
 
             conn.execute(
@@ -2685,8 +2690,16 @@ class DatabaseManager:
             if src_row is None:
                 raise ValueError(f"Задача #{old_id} не найдена в базе данных.")
 
-            dst_row = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (new_id,)).fetchone()
+            dst_row = conn.execute(
+                "SELECT id, title, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
+                (new_id,),
+            ).fetchone()
             if dst_row is not None and not swap_if_exists:
+                if str(dst_row["deleted_at"] or "").strip():
+                    raise ValueError(
+                        f"Задача с номером (ID) #{new_id} находится в «Корзине». "
+                        "Восстановите её, очистите корзину или укажите другой номер."
+                    )
                 raise ValueError(f"Задача с номером (ID) #{new_id} уже существует.")
 
             if dst_row is None:
@@ -4515,13 +4528,17 @@ class DatabaseManager:
                     self.add_directory_item("priority", prio)
                 except ValueError:
                     pass
+            try:
+                safe_def_days = max(0, int(raw.get("default_days") or 0))
+            except (TypeError, ValueError):
+                safe_def_days = 0
             tid = self.create_template(
                 name=final_name,
                 category=cat,
                 priority=prio,
                 description=str(raw.get("description") or ""),
                 subtasks=raw.get("subtasks") or [],
-                default_days=int(raw.get("default_days") or 0),
+                default_days=safe_def_days,
                 default_days_mode=str(raw.get("default_days_mode") or "business"),
             )
             imported_ids.append(tid)
@@ -5103,7 +5120,12 @@ class DatabaseManager:
                     ck = ""
                 if not nm or nm.casefold() in existing_cf:
                     continue
-                self.add_directory_item(dt, nm, color_key=ck)
+                if dt in ("category", "status", "priority") and nm.casefold() == "все":
+                    continue
+                try:
+                    self.add_directory_item(dt, nm, color_key=ck)
+                except ValueError:
+                    continue
                 existing_cf.add(nm.casefold())
                 imported += 1
         return {"imported_count": imported}
@@ -5641,10 +5663,19 @@ class DatabaseManager:
             s = Side(border_style=style, color=color)
             return Border(left=s, right=s, top=s, bottom=s)
 
+        _xlsx_illegal_re = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
+
+        def _clean_xlsx_str(text: Any) -> str:
+            """Удаляет управляющие символы XML (из Word/PDF), чтобы openpyxl не выбрасывал IllegalCharacterError."""
+            s = str(text if text is not None else "")
+            s = s.replace("\x0b", "\n").replace("\x0c", "\n")
+            return _xlsx_illegal_re.sub("", s)
+
         def _set_text_cell(ws_obj: Any, r_idx: int, c_idx: int, val: Any) -> Any:
-            """Записывает ячейку Excel, гарантируя текстовый тип для строк (защита от #ИМЯ? при =/+/-/@)."""
-            cell_obj = ws_obj.cell(row=r_idx, column=c_idx, value=val)
-            if isinstance(val, str):
+            """Записывает ячейку Excel, очищая управляющие символы и гарантируя текстовый тип (защита от #ИМЯ?)."""
+            safe_val = _clean_xlsx_str(val) if isinstance(val, str) else val
+            cell_obj = ws_obj.cell(row=r_idx, column=c_idx, value=safe_val)
+            if isinstance(safe_val, str):
                 cell_obj.data_type = "s"
             return cell_obj
 
@@ -5765,9 +5796,11 @@ class DatabaseManager:
 
         ws_reg.merge_cells(f"A2:{last_reg_col_ltr}2")
         c_r2 = ws_reg["A2"]
+        safe_report_title = _clean_xlsx_str(report_title)
+        safe_filter_summary = _clean_xlsx_str(filter_summary)
         c_r2.value = (
             f"Юридический планер v{APP_VERSION}  •  Сформировано: {generated_at}  •  "
-            f"Выборка: {filter_summary}  •  Задач в отчёте: {len(records)}"
+            f"Выборка: {safe_filter_summary}  •  Задач в отчёте: {len(records)}"
         )
         c_r2.font = font_subbanner
         c_r2.fill = fill_sub_blue
@@ -5995,7 +6028,7 @@ class DatabaseManager:
         ws_dash.row_dimensions[1].height = 8
         ws_dash.merge_cells("B2:N2")
         c_d1 = ws_dash["B2"]
-        c_d1.value = f"⚖  {report_title.upper()}"
+        c_d1.value = f"⚖  {safe_report_title.upper()}"
         c_d1.font = Font(name=FONT_NAME, size=15, bold=True, color="FFFFFF")
         c_d1.fill = fill_navy
         c_d1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -6005,7 +6038,7 @@ class DatabaseManager:
         c_d2 = ws_dash["B3"]
         c_d2.value = (
             f"Юридический планер v{APP_VERSION}   •   Сформировано: {generated_at}   •   "
-            f"Выборка: {filter_summary}   •   В отчёте задач: {len(records)} (всего в базе: {stats['total']})"
+            f"Выборка: {safe_filter_summary}   •   В отчёте задач: {len(records)} (всего в базе: {stats['total']})"
         )
         c_d2.font = font_subbanner
         c_d2.fill = fill_sub_blue
@@ -6356,7 +6389,7 @@ class DatabaseManager:
         c_dt2 = ws_det["A2"]
         c_dt2.value = (
             f"Подробная расшифровка этапов, комментариев и последних записей журнала   •   "
-            f"Сформировано: {generated_at}   •   Выборка: {filter_summary}"
+            f"Сформировано: {generated_at}   •   Выборка: {safe_filter_summary}"
         )
         c_dt2.font = Font(name=FONT_NAME, size=9.5, bold=True, color="4C228A")
         c_dt2.fill = fill_sub_lav

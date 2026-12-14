@@ -2217,6 +2217,18 @@ def open_path_in_os(path: str) -> None:
 # Единая система всплывающих подсказок для всех кнопок планера (v4.4)
 # =============================================================================
 
+def _safe_focus_dialog(dialog: tk.Misc, focus_widget: Optional[tk.Misc] = None) -> None:
+    """Безопасно переводит фокус на диалог и (опционально) его виджет, если окно не было закрыто."""
+    try:
+        if not dialog.winfo_exists():
+            return
+        dialog.focus_force()
+        if focus_widget is not None and focus_widget.winfo_exists():
+            focus_widget.focus_set()
+    except tk.TclError:
+        pass
+
+
 def _bind_dialog_ru_hotkeys(dialog: tk.Misc) -> None:
     """Включает Ctrl+C/V/X/A в русской и английской раскладках для полей ввода модального окна."""
     def _on_ctrl(event: tk.Event) -> Optional[str]:
@@ -2693,7 +2705,7 @@ class DatePickerDialog(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
         _bind_dialog_ru_hotkeys(self)
-        self.after(20, self.focus_force)
+        self.after(20, lambda: _safe_focus_dialog(self))
 
     @staticmethod
     def _parse_initial_date(date_str: str) -> date:
@@ -3195,8 +3207,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
         self.after(3000, lambda: self.lbl_hint.configure(text="") if self.winfo_exists() else None)
 
     def _focus_textbox(self) -> None:
-        self.focus_force()
-        self.txt_body.focus_set()
+        _safe_focus_dialog(self, self.txt_body)
 
     def _copy_text(self) -> None:
         text = self.txt_body.get("1.0", "end-1c").strip()
@@ -3595,7 +3606,7 @@ class BackupManagerDialog(ctk.CTkToplevel):
         self._load_auto_settings()
         self._refresh_backups_list()
         self._center_near_parent(self._owner_window)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _close_dialog(self) -> None:
         owner = self._owner_window
@@ -4351,7 +4362,7 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self._build_ui()
         self._refresh_path_display()
         self._center_near_parent(parent)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         if event.state & 0x20000:
@@ -4903,7 +4914,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self._refresh_comparison()
         self._load_yandex_initial_config()
         self._center_near_parent(parent)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _cleanup_and_destroy(self) -> None:
         if self._poll_after_id is not None:
@@ -6710,7 +6721,7 @@ class GlobalSearchDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"760x560+{max(20, px + (pw - 760) // 2)}+{max(20, py + (ph - 560) // 2)}")
-        self.after(25, lambda: self.entry_q.focus_set())
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _build_ui(self) -> None:
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
@@ -6939,7 +6950,7 @@ class TrashDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"760x540+{max(20, px + (pw - 760) // 2)}+{max(20, py + (ph - 540) // 2)}")
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _build_ui(self) -> None:
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
@@ -7145,7 +7156,7 @@ class PinUnlockDialog(ctk.CTkToplevel):
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"420x255+{(sw - 420) // 2}+{(sh - 255) // 2}")
         self.grab_set()
-        self.after(30, lambda: (self.focus_force(), self.entry_pin.focus_set()))
+        self.after(30, lambda: _safe_focus_dialog(self, self.entry_pin))
 
     def _try_unlock(self) -> None:
         val = self.entry_pin.get().strip()
@@ -7204,7 +7215,7 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
         x = max(20, px + (pw - w) // 2)
         y = max(20, py + (ph - h) // 2)
         self.geometry(f"{w}x{h}+{x}+{y}")
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         if event.state & 0x20000:
@@ -7630,9 +7641,13 @@ def _install_win32_file_drop(
         user32 = ctypes.windll.user32
         shell32 = ctypes.windll.shell32
 
-        parent_hwnd = user32.GetParent(hwnd)
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.GetParent.restype = ctypes.c_void_p
+        parent_hwnd = user32.GetParent(ctypes.c_void_p(hwnd))
         target_hwnd = int(parent_hwnd) if parent_hwnd else hwnd
 
+        shell32.DragAcceptFiles.argtypes = [ctypes.c_void_p, wintypes.BOOL]
+        shell32.DragAcceptFiles.restype = None
         shell32.DragAcceptFiles(ctypes.c_void_p(target_hwnd), True)
         shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
         shell32.DragQueryFileW.restype = wintypes.UINT
@@ -7732,7 +7747,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self._build_ui()
         self._reload_templates()
         self._center_near_parent(parent)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
         if event.state & 0x20000:
@@ -9221,7 +9236,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
-        self.after(25, lambda: (self.focus_force(), self.entry_name.focus_set()))
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_name))
 
     def _pick_color(self, key: str) -> None:
         self._selected_color = key
@@ -9330,7 +9345,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"580x440+{max(20, px + (pw - 580) // 2)}+{max(20, py + (ph - 440) // 2)}")
-        self.after(25, lambda: self.entry_q.focus_set())
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _open_full_dir(self) -> None:
         self.destroy()
@@ -9455,7 +9470,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         self.geometry(
             f"{self._win_w}x{self._win_h}+{max(16, px + (pw - self._win_w) // 2)}+{max(16, py + (ph - self._win_h) // 2)}"
         )
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _close(self) -> None:
         owner = self._owner
@@ -10331,7 +10346,7 @@ class _DirectoryReplacementDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"475x230+{max(20, px + (pw - 475) // 2)}+{max(20, py + (ph - 230) // 2)}")
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _close(self) -> None:
         owner = self._owner_parent
@@ -10421,7 +10436,7 @@ class DuplicateTaskDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"480x270+{max(20, px + (pw - 480) // 2)}+{max(20, py + (ph - 270) // 2)}")
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _do_clone(self) -> None:
         try:
@@ -10470,7 +10485,7 @@ class LinkTaskDialog(ctk.CTkToplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"620x480+{max(20, px + (pw - 620) // 2)}+{max(20, py + (ph - 480) // 2)}")
-        self.after(25, lambda: self.entry_q.focus_set())
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _build_ui(self) -> None:
         palette = THEME_PALETTES[self.parent_app.appearance_mode]
@@ -10597,7 +10612,7 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         self._build_ui()
         self._render_month()
         self._center_near_parent(parent)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
@@ -11557,7 +11572,7 @@ class MorningBriefingDialog(ctk.CTkToplevel):
 
         self._build_ui()
         self._center_near_parent(parent)
-        self.after(25, self.focus_force)
+        self.after(25, lambda: _safe_focus_dialog(self))
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
@@ -17344,11 +17359,23 @@ class LegalPlannerApp(ctk.CTk):
                     existing_target = self.db.get_task_by_id(requested_id)
                     swap_allowed = False
                     if existing_target is not None:
+                        in_trash = bool(str(existing_target.get("deleted_at") or "").strip())
+                        if in_trash:
+                            swap_prompt = (
+                                f"Задача с порядковым номером (ID) #{requested_id} находится в «Корзине»:\n"
+                                f"«{existing_target['title']}».\n\n"
+                                f"Поменять номера местами (удалённая задача в корзине получит #{old_id}, "
+                                f"а текущая станет #{requested_id})?"
+                            )
+                        else:
+                            swap_prompt = (
+                                f"Задача с порядковым номером (ID) #{requested_id} уже существует:\n"
+                                f"«{existing_target['title']}».\n\n"
+                                f"Поменять номера задач #{old_id} и #{requested_id} местами?"
+                            )
                         swap_allowed = messagebox.askyesno(
                             "Номер задачи уже занят",
-                            f"Задача с порядковым номером (ID) #{requested_id} уже существует:\n"
-                            f"«{existing_target['title']}».\n\n"
-                            f"Поменять номера задач #{old_id} и #{requested_id} местами?",
+                            swap_prompt,
                         )
                         if not swap_allowed:
                             self.entry_task_id.focus_set()
