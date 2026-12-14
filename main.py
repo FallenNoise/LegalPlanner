@@ -7941,7 +7941,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.var_tpl_search.trace_add("write", lambda *_a: self._reload_templates())
 
         self.var_tpl_cat_filter = tk.StringVar(value="Все")
-        cat_f_wrap, _cat_f_opt = create_bordered_option_menu(
+        cat_f_wrap, self.opt_tpl_cat_filter = create_bordered_option_menu(
             left,
             values=["Все", *self.parent_app.db.get_directory_names("category")],
             variable=self.var_tpl_cat_filter,
@@ -8251,7 +8251,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         init_cats = self.parent_app.db.get_directory_names("category")
         init_prios = self.parent_app.db.get_directory_names("priority")
         self.var_edit_cat = tk.StringVar(value=init_cats[0] if init_cats else CATEGORIES[0])
-        w_cat, _o_cat = create_bordered_option_menu(
+        w_cat, self.opt_edit_cat = create_bordered_option_menu(
             meta_row, init_cats, self.var_edit_cat,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
@@ -8259,7 +8259,7 @@ class TemplatesDialog(ctk.CTkToplevel):
 
         def_prio = PRIORITIES[1] if PRIORITIES[1] in init_prios else (init_prios[0] if init_prios else PRIORITIES[1])
         self.var_edit_prio = tk.StringVar(value=def_prio)
-        w_prio, _o_prio = create_bordered_option_menu(
+        w_prio, self.opt_edit_prio = create_bordered_option_menu(
             meta_row, init_prios, self.var_edit_prio,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
@@ -8656,18 +8656,19 @@ class TemplatesDialog(ctk.CTkToplevel):
             hover_color=("#1d4ed8", "#1e40af"),
         )
 
-    def _add_or_update_stage(self) -> None:
+    def _add_or_update_stage(self) -> bool:
         title = self.entry_stage_title.get().strip()
         if not title:
             self.entry_stage_title.focus_set()
-            return
+            return False
         comment = self.entry_stage_comment.get().strip()
         raw_days = self.entry_stage_days.get().strip()
         try:
             days = max(0, int(raw_days)) if raw_days else 0
         except ValueError:
             messagebox.showwarning("Срок этапа", "Смещение срока должно быть целым числом (0 или больше).", parent=self)
-            return
+            self.entry_stage_days.focus_set()
+            return False
         mode = "calendar" if self.var_stage_mode.get().startswith("кал") else "business"
         item = {"title": title, "offset_days": days, "days_mode": mode, "comment": comment}
 
@@ -8679,6 +8680,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self._reset_stage_inputs()
         self._render_editor_stages()
         self.entry_stage_title.focus_set()
+        return True
 
     def _begin_edit_stage(self, idx: int) -> None:
         if not (0 <= idx < len(self._editor_stages)):
@@ -8834,8 +8836,8 @@ class TemplatesDialog(ctk.CTkToplevel):
             return
 
         pending_stage = self.entry_stage_title.get().strip()
-        if pending_stage:
-            self._add_or_update_stage()
+        if pending_stage and not self._add_or_update_stage():
+            return
 
         days_mode = "calendar" if self.var_edit_days_mode.get().startswith("кал") else "business"
         desc_markup = serialize_rich_text_from_widget(self.txt_edit_desc._textbox)
@@ -9004,6 +9006,8 @@ class TemplatesDialog(ctk.CTkToplevel):
             return
         try:
             res = self.parent_app.db.import_templates_from_json(path)
+            self._refresh_directory_dropdowns()
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
             if res["imported_ids"]:
                 self._selected_id = res["imported_ids"][0]
             self._editing_new = False
@@ -9017,6 +9021,23 @@ class TemplatesDialog(ctk.CTkToplevel):
             self.parent_app._set_status(f"Импортировано шаблонов из JSON: {res['imported_count']}.")
         except Exception as exc:
             messagebox.showerror("Ошибка импорта", str(exc), parent=self)
+
+    def _refresh_directory_dropdowns(self) -> None:
+        live_cats = self.parent_app.db.get_directory_names("category")
+        live_prios = self.parent_app.db.get_directory_names("priority")
+        if hasattr(self, "opt_tpl_cat_filter") and self.opt_tpl_cat_filter.winfo_exists():
+            f_vals = ["Все", *live_cats]
+            self.opt_tpl_cat_filter.configure(values=f_vals)
+            if self.var_tpl_cat_filter.get() not in f_vals:
+                self.var_tpl_cat_filter.set("Все")
+        if hasattr(self, "opt_edit_cat") and self.opt_edit_cat.winfo_exists():
+            self.opt_edit_cat.configure(values=live_cats)
+            if self.var_edit_cat.get() not in live_cats and live_cats:
+                self.var_edit_cat.set(live_cats[0])
+        if hasattr(self, "opt_edit_prio") and self.opt_edit_prio.winfo_exists():
+            self.opt_edit_prio.configure(values=live_prios)
+            if self.var_edit_prio.get() not in live_prios and live_prios:
+                self.var_edit_prio.set(live_prios[0])
 
     def _restore_defaults(self) -> None:
         added = self.parent_app.db.restore_default_templates()
@@ -9216,7 +9237,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         try:
             self.parent_app.db.add_directory_item(self.dir_type, raw, color_key=self._selected_color)
             clean_name = " ".join(raw.split()).strip()
-            self.parent_app._reload_directories_ui()
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
             if self.on_created is not None:
                 self.on_created(clean_name)
             self.parent_app._set_status(f"В справочник «{DIRECTORY_TYPE_META[self.dir_type]['tab']}» добавлено: «{clean_name}».")
@@ -10079,7 +10100,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
     def _move_item(self, item_id: int, delta: int) -> None:
         if self.parent_app.db.move_directory_item(item_id, delta):
             self._reload_list()
-            self.parent_app._reload_directories_ui()
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
 
     def _save_item(self) -> None:
         raw_name = self.entry_name.get().strip()
@@ -10092,7 +10113,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 )
                 self._reset_form()
                 self._reload_list()
-                self.parent_app._reload_directories_ui()
+                self.parent_app._reload_directories_ui(sync_opened_task=False)
                 self.parent_app._set_status(f"Добавлена новая запись в справочник: «{raw_name}».")
             else:
                 res = self.parent_app.db.update_directory_item(
@@ -10118,7 +10139,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
 
         replacement: Optional[str] = None
         if usage > 0:
-            others = [x["name"] for x in self._items if int(x["id"]) != did]
+            others = [n for n in self.parent_app.db.get_directory_names(self._cur_type) if n != nm]
             if self._cur_type in ("category", "status", "priority"):
                 if not others:
                     messagebox.showwarning("Удаление невозможно", "В справочнике должна остаться хотя бы одна запись.", parent=self)
@@ -10170,7 +10191,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
     def _restore_defaults(self) -> None:
         added = self.parent_app.db.restore_default_directories()
         self._reload_list()
-        self.parent_app._reload_directories_ui()
+        self.parent_app._reload_directories_ui(sync_opened_task=False)
         if added > 0:
             messagebox.showinfo(
                 "Базовые справочники восстановлены",
@@ -10215,7 +10236,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         try:
             res = self.parent_app.db.import_directories_from_json(path)
             self._reload_list()
-            self.parent_app._reload_directories_ui()
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
             messagebox.showinfo(
                 "Импорт завершён",
                 f"Добавлено новых записей в справочники: {res['imported_count']}.",
@@ -19116,11 +19137,12 @@ class LegalPlannerApp(ctk.CTk):
         if task is None:
             return
         if task_id not in self._displayed_tasks_by_id:
-            self.var_search.set("")
+            self._clear_search_silently()
             self.var_filter_cat.set("Все")
             self.var_filter_status.set("Все")
             self.var_filter_prio.set("Все")
             self.focus_mode = False
+            self._pre_focus_state = None
             self._apply_focus_button_style()
             self._apply_created_months_preset(None, refresh=False)
             if task.get("is_completed"):
@@ -19131,6 +19153,13 @@ class LegalPlannerApp(ctk.CTk):
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
                 self.active_dashboard_filter = "all"
+            palette = THEME_PALETTES[self.appearance_mode]
+            for key, card in self.dashboard_cards.items():
+                card.set_active(
+                    key == self.active_dashboard_filter,
+                    palette,
+                    theme_mode=self.appearance_mode,
+                )
             self._refresh_all(keep_selection_id=task_id, keep_scroll=False)
         else:
             self._select_tree_row_by_id(task_id)
@@ -19206,8 +19235,8 @@ class LegalPlannerApp(ctk.CTk):
                 on_created=lambda v: (self._set_card_field_text("entity", v), self._refresh_card_collapsed_summary()),
             )
 
-    def _reload_directories_ui(self) -> None:
-        """Обновляет все выпадающие списки, цветовые карты бейджей, реестр и открытую карточку при изменении справочников."""
+    def _reload_directories_ui(self, sync_opened_task: bool = True) -> None:
+        """Обновляет все выпадающие списки, цветовые карты бейджей, реестр и (при sync_opened_task) открытую карточку."""
         self._dir_color_maps = {
             dt: self.db.get_directory_color_map(dt) for dt in ("category", "status", "priority", "counterparty")
         }
@@ -19233,7 +19262,7 @@ class LegalPlannerApp(ctk.CTk):
             opt_w.configure(values=items)
 
         synced_from_db = False
-        if self.current_task_id is not None and not self.is_creating_new:
+        if sync_opened_task and self.current_task_id is not None and not self.is_creating_new:
             live_task = self.db.get_task_by_id(self.current_task_id)
             if live_task is not None:
                 self.var_category.set(

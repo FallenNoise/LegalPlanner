@@ -10,9 +10,12 @@ attachments/
 backups/
 planner_config.json
 legal_tasks_*.csv
+legal_report_*.csv
 legal_report_*.html
 *.xlsx
 *.zip
+LegalPlanner_Templates_*.json
+LegalPlanner_Directories_*.json
 legal_templates_*.json
 legal_directories_*.json
 

@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.5"
+APP_VERSION: str = "4.6"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -5641,6 +5641,13 @@ class DatabaseManager:
             s = Side(border_style=style, color=color)
             return Border(left=s, right=s, top=s, bottom=s)
 
+        def _set_text_cell(ws_obj: Any, r_idx: int, c_idx: int, val: Any) -> Any:
+            """Записывает ячейку Excel, гарантируя текстовый тип для строк (защита от #ИМЯ? при =/+/-/@)."""
+            cell_obj = ws_obj.cell(row=r_idx, column=c_idx, value=val)
+            if isinstance(val, str):
+                cell_obj.data_type = "s"
+            return cell_obj
+
         def _estimate_row_height(texts_and_widths: list[tuple[str, float]], min_h: float = 24.0, max_h: float = 135.0, line_h: float = 14.5) -> float:
             max_lines = 1
             for txt, col_w in texts_and_widths:
@@ -5842,7 +5849,7 @@ class DatabaseManager:
                 row_border = _border(row_bd, "thin")
 
                 for col_idx, val in enumerate(row_values, start=1):
-                    cell = ws_reg.cell(row=cur_row, column=col_idx, value=val)
+                    cell = _set_text_cell(ws_reg, cur_row, col_idx, val)
                     cell.fill = row_fill
                     cell.border = row_border
                     anc = reg_cols[col_idx - 1][2]
@@ -6135,7 +6142,7 @@ class DatabaseManager:
                 c.border = r_bd
                 c.font = Font(name=FONT_NAME, size=9.5, color="0F172A")
 
-            c_name = ws_dash.cell(row=rr, column=2, value=cat_name)
+            c_name = _set_text_cell(ws_dash, rr, 2, cat_name)
             c_name.font = Font(name=FONT_NAME, size=9.5, bold=True, color="0F172A")
             c_name.alignment = align_left
 
@@ -6216,7 +6223,7 @@ class DatabaseManager:
                 c.border = r_bd
                 c.font = Font(name=FONT_NAME, size=9.5, bold=True, color=s_fg)
 
-            c_sn = ws_dash.cell(row=rr, column=9, value=st_name)
+            c_sn = _set_text_cell(ws_dash, rr, 9, st_name)
             c_sn.alignment = align_left
 
             c_sc = ws_dash.cell(
@@ -6404,7 +6411,7 @@ class DatabaseManager:
                     st_comm or "—",
                 ]
                 for col_idx, val in enumerate(vals, start=1):
-                    c = ws_det.cell(row=det_row, column=col_idx, value=val)
+                    c = _set_text_cell(ws_det, det_row, col_idx, val)
                     c.fill = r_fill
                     c.border = r_bd
                     anc = det_cols[col_idx - 1][2]
@@ -6510,7 +6517,7 @@ class DatabaseManager:
                 c1.number_format = "0"
                 c1.font = Font(name=FONT_NAME, size=9.5, bold=True, color="1E40AF")
 
-                c2 = ws_det.cell(row=det_row, column=2, value=item["title"])
+                c2 = _set_text_cell(ws_det, det_row, 2, item["title"])
                 c2.alignment = align_left_top
                 c2.font = Font(name=FONT_NAME, size=9.5, bold=True, color=t_fg)
 
@@ -6523,7 +6530,7 @@ class DatabaseManager:
                 c4.number_format = "@"
                 c4.font = Font(name=FONT_NAME, size=9, bold=True, color="1D4ED8")
 
-                c5 = ws_det.cell(row=det_row, column=5, value=note_clean)
+                c5 = _set_text_cell(ws_det, det_row, 5, note_clean)
                 c5.alignment = align_left_top
 
                 ws_det.row_dimensions[det_row].height = _estimate_row_height(

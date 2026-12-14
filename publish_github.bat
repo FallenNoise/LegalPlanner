@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=4.5"
+if not defined APP_VERSION set "APP_VERSION=4.6"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -53,7 +53,7 @@ if errorlevel 1 goto :err_fetch
 
 :git_ready
 rem Страховка: убираем из индекса пользовательские и временные файлы, если попадали ранее
-git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec "*.xlsx" "*.zip" "legal_templates_*.json" "legal_directories_*.json" >nul 2>&1
+git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec "*.xlsx" "*.zip" "LegalPlanner_Templates_*.json" "LegalPlanner_Directories_*.json" "legal_templates_*.json" "legal_directories_*.json" >nul 2>&1
 
 echo.
 echo [3/6] Подготовка изменений и проверка безопасности коммита...
@@ -63,7 +63,7 @@ echo.
 echo --- Файлы в коммите (git status --short) ---
 git status --short
 echo --------------------------------------------
-echo ПРОВЕРЬТЕ: в списке НЕ должно быть *.db, attachments/, backups/, planner_config.json, *.exe, *.xlsx, *.zip!
+echo ПРОВЕРЬТЕ: в списке НЕ должно быть *.db, attachments/, backups/, planner_config.json, *.exe, *.xlsx, *.zip, *.json!
 echo.
 
 git rev-parse -q --verify "refs/tags/%TAG_NAME%" >nul 2>&1
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="4.6" goto :write_v46_msg
 if "%APP_VERSION%"=="4.5" goto :write_v45_msg
 if "%APP_VERSION%"=="4.4" goto :write_v44_msg
 if "%APP_VERSION%"=="4.3" goto :write_v43_msg
@@ -100,6 +101,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v46_msg
+echo Release v4.6: Bugfixes for directories/templates UX, Excel safe text export, navigation sync and Git masks> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v4.6:>> "%COMMIT_MSG_FILE%"
+echo - fix(directories): load full directory list from DB when choosing replacement on delete even with active search filter; preserve unsaved card edits on quick-add/reorder via sync_opened_task flag>> "%COMMIT_MSG_FILE%"
+echo - fix(templates): refresh TemplatesDialog and main app directory dropdowns immediately after JSON template import; abort template save if pending stage validation fails>> "%COMMIT_MSG_FILE%"
+echo - fix(navigation): use silent search clear and sync KPI dashboard card highlights in _navigate_to_task>> "%COMMIT_MSG_FILE%"
+echo - fix(excel): enforce literal string data_type for all user-entered text cells in export_to_xlsx to prevent accidental Excel formula errors (#NAME?)>> "%COMMIT_MSG_FILE%"
+echo - chore(release,git): bump APP_VERSION to 4.6, align .gitignore and publish_github.bat masks with LegalPlanner_Templates_*.json / LegalPlanner_Directories_*.json / legal_report_*.csv, update CHANGELOG, README and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v45_msg
