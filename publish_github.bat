@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=4.4"
+if not defined APP_VERSION set "APP_VERSION=4.5"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -53,7 +53,7 @@ if errorlevel 1 goto :err_fetch
 
 :git_ready
 rem Страховка: убираем из индекса пользовательские и временные файлы, если попадали ранее
-git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec >nul 2>&1
+git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec "*.xlsx" "*.zip" "legal_templates_*.json" "legal_directories_*.json" >nul 2>&1
 
 echo.
 echo [3/6] Подготовка изменений и проверка безопасности коммита...
@@ -63,7 +63,7 @@ echo.
 echo --- Файлы в коммите (git status --short) ---
 git status --short
 echo --------------------------------------------
-echo ПРОВЕРЬТЕ: в списке НЕ должно быть *.db, attachments/, backups/, planner_config.json, *.exe!
+echo ПРОВЕРЬТЕ: в списке НЕ должно быть *.db, attachments/, backups/, planner_config.json, *.exe, *.xlsx, *.zip!
 echo.
 
 git rev-parse -q --verify "refs/tags/%TAG_NAME%" >nul 2>&1
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="4.5" goto :write_v45_msg
 if "%APP_VERSION%"=="4.4" goto :write_v44_msg
 if "%APP_VERSION%"=="4.3" goto :write_v43_msg
 if "%APP_VERSION%"=="4.2" goto :write_v42_msg
@@ -99,6 +100,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v45_msg
+echo Release v4.5: Stability, custom directories in Excel/templates, multi-monitor tooltips and dialog polish> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v4.5:>> "%COMMIT_MSG_FILE%"
+echo - fix(directories): re-sync opened task card fields (category, status, priority, entity_ref) from DB on directory rename/transfer and split active vs trash task counters in DirectoriesDialog>> "%COMMIT_MSG_FILE%"
+echo - fix(excel,templates): build Excel Dashboard tables, badge colors and charts dynamically from live directories; preserve and auto-register custom categories/priorities on JSON template import; dynamic priority sort weights>> "%COMMIT_MSG_FILE%"
+echo - fix(tooltips): prevent stuck topmost tooltips on modal Esc/Alt+Tab/FocusOut via pointer hit-testing and global hooks; add multi-monitor geometry formatting; 100%% tooltip coverage on icon buttons and task card chips>> "%COMMIT_MSG_FILE%"
+echo - fix(dialogs,search): fix DatabaseSettingsDialog window height (640x660), restore parent modal grab on nested DatePickerDialog/_DirectoryReplacementDialog close, eliminate double registry refresh on search clear/reset, add clear button and RU Ctrl+C/V/X/A hotkeys across all dialogs>> "%COMMIT_MSG_FILE%"
+echo - chore(release,git): bump APP_VERSION to 4.5, ignore *.xlsx/*.zip/json exports in .gitignore, update build_exe.bat, publish_github.bat, CHANGELOG.md, README.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v44_msg

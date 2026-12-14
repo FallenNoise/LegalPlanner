@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.4"
+APP_VERSION: str = "4.5"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -4493,12 +4493,28 @@ class DatabaseManager:
                 suffix += 1
             existing_names.add(final_name.casefold())
 
-            cat = str(raw.get("category") or CATEGORIES[0]).strip()
-            if cat not in CATEGORIES:
-                cat = CATEGORIES[0]
-            prio = str(raw.get("priority") or PRIORITIES[1]).strip()
-            if prio not in PRIORITIES:
-                prio = PRIORITIES[1]
+            live_cats = self.get_directory_names("category")
+            live_prios = self.get_directory_names("priority")
+            default_cat = live_cats[0] if live_cats else CATEGORIES[0]
+            default_prio = PRIORITIES[1] if PRIORITIES[1] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1])
+
+            cat = " ".join(str(raw.get("category") or "").split()).strip()
+            if not cat:
+                cat = default_cat
+            elif cat.casefold() not in {c.casefold() for c in live_cats} and cat.casefold() != "все":
+                try:
+                    self.add_directory_item("category", cat)
+                except ValueError:
+                    pass
+
+            prio = " ".join(str(raw.get("priority") or "").split()).strip()
+            if not prio:
+                prio = default_prio
+            elif prio.casefold() not in {p.casefold() for p in live_prios} and prio.casefold() != "все":
+                try:
+                    self.add_directory_item("priority", prio)
+                except ValueError:
+                    pass
             tid = self.create_template(
                 name=final_name,
                 category=cat,
@@ -4685,25 +4701,35 @@ class DatabaseManager:
             ).fetchall()
 
             tasks_counts: dict[str, int] = {}
+            trash_counts: dict[str, int] = {}
             tpl_counts: dict[str, int] = {}
-            if dt == "category":
-                for r in conn.execute("SELECT category AS k, COUNT(*) AS c FROM tasks GROUP BY category").fetchall():
-                    tasks_counts[str(r["k"])] = int(r["c"])
-                for r in conn.execute("SELECT category AS k, COUNT(*) AS c FROM task_templates GROUP BY category").fetchall():
-                    tpl_counts[str(r["k"])] = int(r["c"])
-            elif dt == "status":
-                for r in conn.execute("SELECT status AS k, COUNT(*) AS c FROM tasks GROUP BY status").fetchall():
-                    tasks_counts[str(r["k"])] = int(r["c"])
-            elif dt == "priority":
-                for r in conn.execute("SELECT priority AS k, COUNT(*) AS c FROM tasks GROUP BY priority").fetchall():
-                    tasks_counts[str(r["k"])] = int(r["c"])
-                for r in conn.execute("SELECT priority AS k, COUNT(*) AS c FROM task_templates GROUP BY priority").fetchall():
-                    tpl_counts[str(r["k"])] = int(r["c"])
-            elif dt == "counterparty":
+            col_map = {
+                "category": "category",
+                "status": "status",
+                "priority": "priority",
+                "counterparty": "entity_ref",
+            }
+            col_name = col_map[dt]
+            extra_where = f"WHERE COALESCE({col_name}, '') != ''" if dt == "counterparty" else ""
+            for r in conn.execute(
+                f"""
+                SELECT {col_name} AS k,
+                       SUM(CASE WHEN COALESCE(deleted_at, '') = '' THEN 1 ELSE 0 END) AS active_c,
+                       SUM(CASE WHEN COALESCE(deleted_at, '') != '' THEN 1 ELSE 0 END) AS trash_c
+                FROM tasks
+                {extra_where}
+                GROUP BY {col_name}
+                """
+            ).fetchall():
+                key_s = str(r["k"])
+                tasks_counts[key_s] = int(r["active_c"] or 0)
+                trash_counts[key_s] = int(r["trash_c"] or 0)
+
+            if dt in ("category", "priority"):
                 for r in conn.execute(
-                    "SELECT entity_ref AS k, COUNT(*) AS c FROM tasks WHERE COALESCE(entity_ref, '') != '' GROUP BY entity_ref"
+                    f"SELECT {col_name} AS k, COUNT(*) AS c FROM task_templates GROUP BY {col_name}"
                 ).fetchall():
-                    tasks_counts[str(r["k"])] = int(r["c"])
+                    tpl_counts[str(r["k"])] = int(r["c"])
 
         q = (search_query or "").strip().casefold()
         protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
@@ -4716,8 +4742,9 @@ class DatabaseManager:
             d["is_system"] = bool(d.get("is_system")) or (nm in protected)
             d["color_key"] = str(d.get("color_key") or DEFAULT_DIRECTORY_COLORS.get(dt, {}).get(nm, "blue"))
             d["tasks_count"] = tasks_counts.get(nm, 0)
+            d["trash_tasks_count"] = trash_counts.get(nm, 0)
             d["templates_count"] = tpl_counts.get(nm, 0)
-            d["usage_total"] = d["tasks_count"] + d["templates_count"]
+            d["usage_total"] = d["tasks_count"] + d["trash_tasks_count"] + d["templates_count"]
             out.append(d)
         return out
 
@@ -5655,6 +5682,30 @@ class DatabaseManager:
             "Отложена": ("E2E8F0", "475569"),
             "Новая": ("E0E7FF", "3730A3"),
         }
+        for _nm, _ck in self.get_directory_color_map("priority").items():
+            if _nm not in prio_badge_styles and _ck in DIRECTORY_BADGE_COLOR_MAP:
+                _cs = DIRECTORY_BADGE_COLOR_MAP[_ck]
+                prio_badge_styles[_nm] = (_cs["light_bg"].lstrip("#").upper(), _cs["light_fg"].lstrip("#").upper())
+        for _nm, _ck in self.get_directory_color_map("status").items():
+            if _nm not in status_badge_styles and _ck in DIRECTORY_BADGE_COLOR_MAP:
+                _cs = DIRECTORY_BADGE_COLOR_MAP[_ck]
+                status_badge_styles[_nm] = (_cs["light_bg"].lstrip("#").upper(), _cs["light_fg"].lstrip("#").upper())
+
+        live_categories: list[str] = list(self.get_directory_names("category"))
+        for _rec in records:
+            _rcat = str(_rec.get("category") or "").strip()
+            if _rcat and _rcat not in live_categories:
+                live_categories.append(_rcat)
+        if not live_categories:
+            live_categories = list(CATEGORIES)
+
+        live_statuses: list[str] = list(self.get_directory_names("status"))
+        for _rec in records:
+            _rst = str(_rec.get("status") or "").strip()
+            if _rst and _rst not in live_statuses:
+                live_statuses.append(_rst)
+        if not live_statuses:
+            live_statuses = list(STATUSES)
 
         fill_navy = _fill("142238")
         fill_head = _fill("1E3A5F")
@@ -6069,7 +6120,8 @@ class DatabaseManager:
         ws_dash.row_dimensions[10].height = 24
 
         cat_start_row = 11
-        for idx, cat_name in enumerate(CATEGORIES):
+        cat_tot_r = cat_start_row + len(live_categories)
+        for idx, cat_name in enumerate(live_categories):
             rr = cat_start_row + idx
             ws_dash.row_dimensions[rr].height = 22
             ws_dash.merge_cells(f"B{rr}:D{rr}")
@@ -6104,7 +6156,6 @@ class DatabaseManager:
             c_act.alignment = align_center
             c_act.number_format = "0"
 
-            cat_tot_r = cat_start_row + len(CATEGORIES)
             c_pct = ws_dash.cell(
                 row=rr,
                 column=7,
@@ -6113,7 +6164,7 @@ class DatabaseManager:
             c_pct.alignment = align_center
             c_pct.number_format = "0%"
 
-        cat_end_row = cat_start_row + len(CATEGORIES) - 1
+        cat_end_row = cat_start_row + len(live_categories) - 1
         cat_tot_row = cat_end_row + 1
         ws_dash.row_dimensions[cat_tot_row].height = 24
         ws_dash.merge_cells(f"B{cat_tot_row}:D{cat_tot_row}")
@@ -6149,8 +6200,11 @@ class DatabaseManager:
         ws_dash.cell(row=10, column=14).alignment = align_center
 
         st_start_row = 11
-        for idx, st_name in enumerate(STATUSES):
+        st_tot_r = st_start_row + len(live_statuses)
+        for idx, st_name in enumerate(live_statuses):
             rr = st_start_row + idx
+            if ws_dash.row_dimensions[rr].height is None:
+                ws_dash.row_dimensions[rr].height = 22
             ws_dash.merge_cells(f"I{rr}:L{rr}")
             s_bg, s_fg = status_badge_styles.get(st_name, ("EEF4FC", "0F172A"))
             r_fill = _fill(s_bg)
@@ -6173,7 +6227,6 @@ class DatabaseManager:
             c_sc.alignment = align_center
             c_sc.number_format = "0"
 
-            st_tot_r = st_start_row + len(STATUSES)
             c_sp = ws_dash.cell(
                 row=rr,
                 column=14,
@@ -6182,8 +6235,9 @@ class DatabaseManager:
             c_sp.alignment = align_center
             c_sp.number_format = "0%"
 
-        st_end_row = st_start_row + len(STATUSES) - 1
+        st_end_row = st_start_row + len(live_statuses) - 1
         st_tot_row = st_end_row + 1
+        ws_dash.row_dimensions[st_tot_row].height = 24
         ws_dash.merge_cells(f"I{st_tot_row}:L{st_tot_row}")
         for cc in range(9, 15):
             c = ws_dash.cell(row=st_tot_row, column=cc)
@@ -6219,8 +6273,9 @@ class DatabaseManager:
             s0.graphicalProperties.line.solidFill = "1E40AF"
             s0.dLbls = DataLabelList()
             s0.dLbls.showVal = True
-            bar_colors = ["2563EB", "D97706", "1E824C", "6D48C7", "EA580C", "0E7490"]
-            for p_idx, hex_c in enumerate(bar_colors[: len(CATEGORIES)]):
+            bar_colors = ["2563EB", "D97706", "1E824C", "6D48C7", "EA580C", "0E7490", "4F46E5", "BE185D"]
+            for p_idx in range(len(live_categories)):
+                hex_c = bar_colors[p_idx % len(bar_colors)]
                 pt = DataPoint(idx=p_idx)
                 pt.graphicalProperties.solidFill = hex_c
                 pt.graphicalProperties.line.solidFill = hex_c
@@ -6243,8 +6298,9 @@ class DatabaseManager:
             ds0.dLbls.showVal = True
             ds0.dLbls.showPercent = True
             ds0.dLbls.showCatName = False
-            status_chart_colors = ["6366F1", "2563EB", "0891B2", "D97706", "16A34A", "94A3B8"]
-            for p_idx, hex_c in enumerate(status_chart_colors[: len(STATUSES)]):
+            status_chart_colors = ["6366F1", "2563EB", "0891B2", "D97706", "16A34A", "94A3B8", "BE185D", "7C3AED"]
+            for p_idx in range(len(live_statuses)):
+                hex_c = status_chart_colors[p_idx % len(status_chart_colors)]
                 pt = DataPoint(idx=p_idx)
                 pt.graphicalProperties.solidFill = hex_c
                 ds0.data_points.append(pt)

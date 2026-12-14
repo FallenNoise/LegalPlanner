@@ -2217,12 +2217,156 @@ def open_path_in_os(path: str) -> None:
 # Единая система всплывающих подсказок для всех кнопок планера (v4.4)
 # =============================================================================
 
+def _bind_dialog_ru_hotkeys(dialog: tk.Misc) -> None:
+    """Включает Ctrl+C/V/X/A в русской и английской раскладках для полей ввода модального окна."""
+    def _on_ctrl(event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = dialog.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            if isinstance(widget, tk.Entry):
+                widget.selection_range(0, "end")
+                widget.icursor("end")
+            elif isinstance(widget, tk.Text):
+                widget.tag_add("sel", "1.0", "end-1c")
+                widget.mark_set("insert", "end-1c")
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    dialog.bind("<Control-KeyPress>", _on_ctrl, add="+")
+
+
+def _format_tooltip_geometry(
+    win: tk.Toplevel,
+    pointer_x: int,
+    pointer_y: int,
+    tip_w: int,
+    tip_h: int,
+    dx: int = 14,
+    dy: int = 20,
+) -> str:
+    """
+    Вычисляет корректную строку геометрии (+X+Y / -X+Y) для всплывающей подсказки
+    с поддержкой мультимониторных конфигураций Windows (в том числе мониторов слева/справа).
+    """
+    try:
+        vx = int(win.winfo_vrootx())
+        vy = int(win.winfo_vrooty())
+        vw = max(int(win.winfo_vrootwidth()), int(win.winfo_screenwidth()))
+        vh = max(int(win.winfo_vrootheight()), int(win.winfo_screenheight()))
+    except Exception:
+        vx, vy, vw, vh = 0, 0, 1920, 1080
+
+    x = int(pointer_x) + dx
+    y = int(pointer_y) + dy
+
+    if vx <= pointer_x <= vx + vw:
+        if x + tip_w > vx + vw - 12:
+            x = int(pointer_x) - tip_w - 10
+        if x < vx + 6:
+            x = vx + 6
+    if vy <= pointer_y <= vy + vh:
+        if y + tip_h > vy + vh - 16:
+            y = int(pointer_y) - tip_h - 10
+        if y < vy + 6:
+            y = vy + 6
+
+    return f"{int(x):+d}{int(y):+d}"
+
+
 class ButtonTooltipManager:
     """
     Управляет всплывающими подсказками при наведении курсора на любые кнопки
-    и интерактивные элементы планера (с защитой от мерцания на дочерних Canvas/Label
-    CustomTkinter, поддержкой динамических подсказок и автоматическим fallback для всех кнопок).
+    и интерактивные элементы планера:
+      - защита от мерцания на дочерних Canvas/Label CustomTkinter;
+      - скрытие при нажатии клавиш (Esc/Alt+Tab), кликах, прокрутке, сворачивании и закрытии окон;
+      - проверка реального положения курсора перед показом (исключает «зависшие» подсказки);
+      - поддержка динамических подсказок, мультимониторных систем и содержательных fallback-описаний.
     """
+
+    _TEXT_FALLBACK_TIPS: dict[str, str] = {
+        "▲": "Переместить позицию выше",
+        "▼": "Переместить позицию ниже",
+        "✎": "Редактировать запись",
+        "✕": "Очистить поле / удалить",
+        "●": "Выбрать цвет бейджа",
+        "«": "Предыдущий год",
+        "»": "Следующий год",
+        "‹": "Предыдущий месяц",
+        "›": "Следующий месяц",
+        "Сегодня": "Выбрать сегодняшнюю дату",
+        "Закрыть": "Закрыть окно (Esc)",
+        "Закрыть (Esc)": "Закрыть окно (Esc)",
+        "Отмена": "Отменить действие и закрыть окно",
+        "Рассчитать": "Рассчитать дату от сегодняшнего дня по указанному количеству дней",
+        "Очистить срок": "Удалить установленный срок",
+        "Копировать текст": "Скопировать текст в буфер обмена Windows",
+        "Очистить": "Очистить текстовое поле",
+        "Удалить комм.": "Удалить комментарий к выполнению этапа",
+        "Создать бэкап (.zip)": "Создать полный архив базы данных и всех вложений в папку backups/",
+        "Открыть папку": "Открыть папку в Проводнике Windows",
+        "Выделить старые (оставить 5)": "Отметить все старые архивы, кроме 5 самых свежих",
+        "Страховочные": "Отметить только автоматические страховочные архивы",
+        "Все": "Выделить все элементы в списке",
+        "Снять": "Снять выделение со всех элементов",
+        "Сохранить настройки автоочистки": "Сохранить правило автоматического удаления старых бэкапов",
+        "Очистить старые по правилу сейчас": "Немедленно удалить устаревшие архивы согласно выбранному правилу",
+        "Подключить существующую БД...": "Открыть существующий файл базы данных SQLite (.db)",
+        "Перенести текущую базу в...": "Сохранить копию текущей БД (и вложений) в новое место и подключить её",
+        "Создать новую пустую БД...": "Создать новый пустой файл базы данных и переключиться на него",
+        "Сбросить на путь по умолчанию": "Вернуться к портативной базе legal_planner.db рядом с программой",
+        "Восстановить базу и вложения из бэкапа (.zip)...": "Заменить текущую базу и вложения данными из ранее сохранённого .zip архива",
+        "Обновить список": "Пересканировать подключённые съёмные диски и облачные папки",
+        "Выбрать папку...": "Выбрать целевую папку на диске, флешке или в облаке вручную",
+        "Сверить": "Сравнить дату обновления и число задач в текущей и целевой базах",
+        "Отправить программу и данные": "Перенести актуальную базу, вложения и программу в выбранную папку",
+        "Забрать данные ОТТУДА сюда": "Загрузить свежую базу и вложения из выбранной папки на этот ПК",
+        "Как получить токен?": "Показать инструкцию по получению OAuth-токена на Полигоне Яндекс.Диска",
+        "Показать": "Показать скрытые символы в поле ввода",
+        "Скрыть": "Скрыть символы точками",
+        "Проверить / Сверить": "Проверить подключение к Яндекс.Диску и сравнить актуальность копий",
+        "Отправить в Яндекс.Диск": "Инкрементально отправить базу и изменённые вложения на Яндекс.Диск",
+        "Забрать из Яндекс.Диска": "Скачать актуальную базу и вложения с Яндекс.Диска на этот ПК",
+        "Очистить корзину": "Безвозвратно удалить все задачи и файлы из корзины",
+        "Восстановить": "Восстановить задачу из корзины со всеми этапами и документами",
+        "Навсегда": "Безвозвратно удалить задачу и её файлы с диска",
+        "Войти": "Проверить PIN-код / пароль и открыть Юридический планер",
+        "Выход": "Закрыть приложение без входа",
+        "Новый шаблон": "Создать новый шаблон юридического дела с нуля",
+        "Экспорт .json": "Сохранить список в переносной файл .json для обмена или резервной копии",
+        "Импорт .json": "Загрузить записи из ранее сохранённого файла .json",
+        "Базовые": "Восстановить недостающие встроенные шаблоны без удаления ваших",
+        "Базовые значения": "Восстановить недостающие стандартные элементы без удаления ваших",
+        "Копировать": "Создать копию выбранного шаблона для быстрого редактирования",
+        "Удалить": "Удалить выбранный элемент",
+        "Создать новую задачу по шаблону": "Создать новую задачу с этапами и авторасчётом сроков по шаблону",
+        "Добавить этап": "Добавить введённый этап в чек-лист шаблона",
+        "Сохранить шаблон": "Сохранить изменения в библиотеке шаблонов",
+        "Создать шаблон": "Сохранить новый шаблон в библиотеке",
+        "Сохранить изменения шаблона": "Записать изменения выбранного шаблона в базу данных",
+        "Добавить и выбрать": "Сохранить новую запись в справочнике и сразу выбрать её в задаче",
+        "Справочник": "Открыть полный редактор справочников планера",
+        "Добавить в справочник": "Сохранить новую запись в активный справочник",
+        "Сохранить изменения": "Обновить выбранную запись справочника во всех задачах и шаблонах",
+        "Закрыть окно справочников": "Закрыть редактор справочников (Esc)",
+        "Перенести и удалить": "Перенести привязанные задачи на выбранное значение и удалить запись",
+        "Создать копию": "Создать дубликат текущей задачи с выбранными параметрами",
+    }
 
     def __init__(self) -> None:
         self._registry: dict[str, Any] = {}
@@ -2237,11 +2381,14 @@ class ButtonTooltipManager:
         self._root = root_app
         self._get_theme = get_theme
         root_app.bind_all("<Enter>", self._on_global_enter, add="+")
+        root_app.bind_all("<Motion>", self._on_global_motion, add="+")
         root_app.bind_all("<Leave>", self._on_global_leave, add="+")
         root_app.bind_all("<ButtonPress>", lambda _e: self.hide(), add="+")
+        root_app.bind_all("<KeyPress>", lambda _e: self.hide(), add="+")
         root_app.bind_all("<MouseWheel>", lambda _e: self.hide(), add="+")
-        root_app.bind("<Unmap>", lambda _e: self.hide(), add="+")
-        root_app.bind("<FocusOut>", lambda _e: self.hide(), add="+")
+        root_app.bind_all("<Destroy>", self._on_global_destroy, add="+")
+        root_app.bind_all("<Unmap>", self._on_global_unmap, add="+")
+        root_app.bind_all("<FocusOut>", self._on_global_focus_out, add="+")
 
     def register(self, widget: tk.Misc, tip: Any) -> None:
         if widget is None:
@@ -2270,17 +2417,42 @@ class ButtonTooltipManager:
             widget.bind("<Motion>", lambda e: self._on_owner_motion(e), add="+")
             widget.bind("<Leave>", lambda e, p=owner_path: self._on_owner_leave(e, p), add="+")
             widget.bind("<ButtonPress>", lambda _e: self.hide(), add="+")
-            if str(widget) == owner_path:
-                widget.bind("<Destroy>", lambda _e, p=owner_path: self._on_owner_destroy(p), add="+")
         try:
             for child in widget.winfo_children():
                 self._bind_subtree(child, owner_path)
         except Exception:
             pass
 
-    def _on_owner_destroy(self, owner_path: str) -> None:
-        self._registry.pop(owner_path, None)
-        if self._active_owner_path == owner_path:
+    def _on_global_destroy(self, event: tk.Event) -> None:
+        try:
+            w_path = str(event.widget)
+        except Exception:
+            return
+        if w_path in self._registry:
+            self._registry.pop(w_path, None)
+        if self._active_owner_path is not None and (
+            self._active_owner_path == w_path
+            or self._active_owner_path.startswith(w_path + ".")
+        ):
+            self.hide()
+
+    def _on_global_unmap(self, event: tk.Event) -> None:
+        if self._active_owner_path is None:
+            return
+        try:
+            w_path = str(event.widget)
+        except Exception:
+            return
+        if self._active_owner_path == w_path or self._active_owner_path.startswith(w_path + "."):
+            self.hide()
+
+    def _on_global_focus_out(self, event: tk.Event) -> None:
+        if self._tip_win is None and self._after_id is None:
+            return
+        try:
+            if event.widget is event.widget.winfo_toplevel():
+                self.hide()
+        except Exception:
             self.hide()
 
     def _resolve_owner_from_widget(self, w: Any) -> Optional[str]:
@@ -2319,30 +2491,30 @@ class ButtonTooltipManager:
             txt = ""
         if not txt:
             return None
-        static_fallbacks = {
-            "▲": "Переместить позицию выше",
-            "▼": "Переместить позицию ниже",
-            "✎": "Редактировать запись",
-            "✕": "Очистить / удалить",
-            "●": "Выбрать цвет бейджа",
-            "«": "Предыдущий год",
-            "»": "Следующий год",
-            "‹": "Предыдущий месяц",
-            "›": "Следующий месяц",
-            "Закрыть": "Закрыть окно (Esc)",
-            "Закрыть (Esc)": "Закрыть окно (Esc)",
-            "Отмена": "Отменить действие и закрыть окно",
-        }
-        if txt in static_fallbacks:
-            return static_fallbacks[txt]
+        if txt in self._TEXT_FALLBACK_TIPS:
+            return self._TEXT_FALLBACK_TIPS[txt]
         if txt.isdigit():
             return f"Выбрать дату: {txt}-е число месяца"
+        if txt.startswith("+") and ("дн." in txt or "р.д." in txt):
+            return f"Быстрый выбор срока: {txt} от сегодняшнего дня"
         return f"Действие: {txt}"
 
     def _on_global_enter(self, event: tk.Event) -> None:
+        if self._tip_win is not None:
+            try:
+                tip_path = str(self._tip_win)
+                ev_path = str(event.widget)
+                if ev_path == tip_path or ev_path.startswith(tip_path + "."):
+                    return
+            except Exception:
+                pass
         owner_path = self._resolve_owner_from_widget(event.widget)
         if owner_path is not None:
             self._on_owner_enter(event, owner_path)
+
+    def _on_global_motion(self, event: tk.Event) -> None:
+        if self._active_owner_path is not None:
+            self._last_xy = (getattr(event, "x_root", self._last_xy[0]), getattr(event, "y_root", self._last_xy[1]))
 
     def _on_global_leave(self, event: tk.Event) -> None:
         if self._active_owner_path is not None:
@@ -2396,15 +2568,22 @@ class ButtonTooltipManager:
 
     def _show(self, owner_path: str) -> None:
         self._after_id = None
-        if self._active_owner_path != owner_path:
+        if self._active_owner_path != owner_path or self._root is None:
             return
-        if self._root is not None:
-            try:
-                target_w = self._root.nametowidget(owner_path)
-                if not target_w.winfo_exists() or not target_w.winfo_ismapped():
-                    return
-            except Exception:
+        try:
+            target_w = self._root.nametowidget(owner_path)
+            if not target_w.winfo_exists() or not target_w.winfo_ismapped():
                 return
+            px, py = self._root.winfo_pointerxy()
+            self._last_xy = (px, py)
+            under = self._root.winfo_containing(px, py)
+            if under is None:
+                return
+            under_path = str(under)
+            if under_path != owner_path and not under_path.startswith(owner_path + "."):
+                return
+        except Exception:
+            return
 
         tip_entry = self._registry.get(owner_path)
         if callable(tip_entry):
@@ -2426,9 +2605,10 @@ class ButtonTooltipManager:
         else:
             bg, fg, muted, border = "#1b2230", "#f8fafc", "#cbd5e1", "#3b4c68"
 
-        parent_win = self._root if self._root is not None else None
-        if parent_win is None:
-            return
+        try:
+            parent_win = target_w.winfo_toplevel()
+        except Exception:
+            parent_win = self._root
 
         win = tk.Toplevel(parent_win)
         win.wm_overrideredirect(True)
@@ -2467,13 +2647,8 @@ class ButtonTooltipManager:
         win.update_idletasks()
         tw = win.winfo_reqwidth()
         th = win.winfo_reqheight()
-        sw = win.winfo_screenwidth()
-        sh = win.winfo_screenheight()
-        x = min(self._last_xy[0] + 14, max(10, sw - tw - 12))
-        y = self._last_xy[1] + 20
-        if y + th > sh - 16:
-            y = max(10, self._last_xy[1] - th - 10)
-        win.wm_geometry(f"+{x}+{y}")
+        geom = _format_tooltip_geometry(win, self._last_xy[0], self._last_xy[1], tw, th, dx=14, dy=20)
+        win.wm_geometry(geom)
         self._tip_win = win
 
 
@@ -2499,6 +2674,7 @@ class DatePickerDialog(ctk.CTkToplevel):
         on_select: Callable[[str], None],
     ) -> None:
         super().__init__(parent)
+        self._owner_parent = parent
         self.on_select = on_select
         self.title("Выбор срока")
         self.resizable(False, False)
@@ -2514,7 +2690,9 @@ class DatePickerDialog(ctk.CTkToplevel):
         self._render_calendar()
         self._center_near_parent(parent)
 
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
         self.after(20, self.focus_force)
 
     @staticmethod
@@ -2664,7 +2842,7 @@ class DatePickerDialog(ctk.CTkToplevel):
             height=28,
             fg_color=("#94a3b8", "#475569"),
             hover_color=("#64748b", "#64748b"),
-            command=self.destroy,
+            command=self._close,
         ).pack(side="left", expand=True, fill="x", padx=(4, 0))
 
     def _shift_month(self, delta: int) -> None:
@@ -2743,9 +2921,19 @@ class DatePickerDialog(ctk.CTkToplevel):
                 )
                 btn.grid(row=row_idx, column=col_idx, padx=2, pady=2)
 
+    def _close(self) -> None:
+        owner = self._owner_parent
+        self.destroy()
+        if isinstance(owner, tk.Toplevel) and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
     def _pick_date(self, chosen: date) -> None:
         self.on_select(chosen.strftime(DATE_FORMAT_RU))
-        self.destroy()
+        self._close()
 
     def _apply_custom_days_calc(self) -> None:
         raw = self._entry_calc_days.get().strip()
@@ -2761,7 +2949,7 @@ class DatePickerDialog(ctk.CTkToplevel):
 
     def _clear_date(self) -> None:
         self.on_select("")
-        self.destroy()
+        self._close()
 
 
 # =============================================================================
@@ -3119,7 +3307,7 @@ class SubtaskDetailDialog(RichTextModalDialog):
         self.entry_sub_deadline.pack(side="left", padx=(0, 4))
         self.parent_app._bind_context_menu(self.entry_sub_deadline)
 
-        ctk.CTkButton(
+        btn_sub_cal = ctk.CTkButton(
             dl_bar,
             text="",
             image=get_ui_icon("calendar", "blue", 15),
@@ -3130,7 +3318,9 @@ class SubtaskDetailDialog(RichTextModalDialog):
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
             command=self._pick_sub_deadline,
-        ).pack(side="left", padx=(0, 4))
+        )
+        btn_sub_cal.pack(side="left", padx=(0, 4))
+        attach_tooltip(btn_sub_cal, "Выбрать промежуточный срок этапа в календаре")
 
         for lbl, n_biz in (("+3 р.д.", 3), ("+5 р.д.", 5), ("+10 р.д.", 10)):
             ctk.CTkButton(
@@ -3917,7 +4107,7 @@ class BackupManagerDialog(ctk.CTkToplevel):
                 anchor="w",
             ).grid(row=1, column=0, sticky="w")
 
-            ctk.CTkButton(
+            btn_del_one = ctk.CTkButton(
                 row_frame,
                 text="",
                 image=get_ui_icon("trash", "red", 14),
@@ -3927,7 +4117,9 @@ class BackupManagerDialog(ctk.CTkToplevel):
                 bg_color=palette["item_bg"],
                 hover_color=("#fee2e2", "#7f1d1d"),
                 command=lambda it=dict(item): self._delete_single_backup(it),
-            ).grid(row=0, column=2, padx=(0, 8), pady=7)
+            )
+            btn_del_one.grid(row=0, column=2, padx=(0, 8), pady=7)
+            attach_tooltip(btn_del_one, f"Удалить архив «{item['filename']}»")
 
         self._update_delete_button_state()
         self._update_rule_preview()
@@ -4146,8 +4338,8 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
         self.parent_app = parent
 
         self.title("Управление базой данных")
-        self.geometry("640x655")
-        self.minsize(560, 630)
+        self.geometry("640x660")
+        self.minsize(560, 640)
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -4182,7 +4374,7 @@ class DatabaseSettingsDialog(ctk.CTkToplevel):
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
         width = 640
-        height = 610
+        height = 660
         px = parent.winfo_rootx()
         py = parent.winfo_rooty()
         pw = parent.winfo_width()
@@ -6487,13 +6679,8 @@ class TreeviewRowTooltip:
         win.update_idletasks()
         tw = win.winfo_reqwidth()
         th = win.winfo_reqheight()
-        sw = win.winfo_screenwidth()
-        sh = win.winfo_screenheight()
-        x = min(self._last_xy[0] + 16, max(12, sw - tw - 16))
-        y = self._last_xy[1] + 20
-        if y + th > sh - 20:
-            y = max(12, self._last_xy[1] - th - 12)
-        win.wm_geometry(f"+{x}+{y}")
+        geom = _format_tooltip_geometry(win, self._last_xy[0], self._last_xy[1], tw, th, dx=16, dy=20)
+        win.wm_geometry(geom)
         self._tip_win = win
 
 
@@ -6515,7 +6702,8 @@ class GlobalSearchDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Control-KeyPress>", self._on_ctrl_keypress)
+        self.bind("<Escape>", self._on_escape)
 
         self._build_ui()
         self.update_idletasks()
@@ -6537,9 +6725,13 @@ class GlobalSearchDialog(ctk.CTkToplevel):
         top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
         top.grid_columnconfigure(0, weight=1)
 
+        q_row = ctk.CTkFrame(top, fg_color="transparent")
+        q_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        q_row.grid_columnconfigure(0, weight=1)
+
         self.var_q = tk.StringVar()
         self.entry_q = ctk.CTkEntry(
-            top,
+            q_row,
             textvariable=self.var_q,
             height=36,
             font=ctk.CTkFont(size=13),
@@ -6547,8 +6739,27 @@ class GlobalSearchDialog(ctk.CTkToplevel):
             border_color=("#2563eb", "#60a5fa"),
             placeholder_text="🔎 Введите слово, номер дела, текст из журнала хода работы или имя файла...",
         )
-        self.entry_q.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        self.entry_q.grid(row=0, column=0, sticky="ew")
         self.parent_app._bind_context_menu(self.entry_q)
+
+        self.btn_clear_q = ctk.CTkButton(
+            q_row,
+            text="✕",
+            width=34,
+            height=36,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#ffffff", "#172132"),
+            border_color=("#b2c3d9", "#2f3f59"),
+            hover_color=("#fee2e2", "#3b1720"),
+            text_color=("#64748b", "#94a3b8"),
+            text_color_disabled=("#cbd5e1", "#334155"),
+            state="disabled",
+            command=self._clear_query,
+        )
+        self.btn_clear_q.grid(row=0, column=1, padx=(5, 0))
+        attach_tooltip(self.btn_clear_q, "Очистить строку глобального поиска (Esc)")
         self.var_q.trace_add("write", self._schedule_search)
 
         self.lbl_count = ctk.CTkLabel(
@@ -6573,7 +6784,57 @@ class GlobalSearchDialog(ctk.CTkToplevel):
             text_color=("#0f172a", "#f8fafc"), command=self.destroy
         ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
 
+    def _on_ctrl_keypress(self, event: tk.Event) -> Optional[str]:
+        if event.state & 0x20000:
+            return None
+        widget = self.focus_get()
+        if not isinstance(widget, (tk.Entry, tk.Text)):
+            return None
+        keycode = event.keycode
+        keysym_lower = (event.keysym or "").lower()
+        if keycode == 65:
+            self.parent_app._select_all_in_widget(widget)
+            return "break"
+        if keysym_lower in ("c", "v", "x"):
+            return None
+        if keycode == 67:
+            widget.event_generate("<<Copy>>")
+            return "break"
+        if keycode == 86:
+            widget.event_generate("<<Paste>>")
+            return "break"
+        if keycode == 88:
+            widget.event_generate("<<Cut>>")
+            return "break"
+        return None
+
+    def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
+        if self.var_q.get():
+            self._clear_query()
+        else:
+            self.destroy()
+
+    def _clear_query(self) -> None:
+        if self.var_q.get():
+            self.var_q.set("")
+        if hasattr(self, "entry_q") and self.entry_q.winfo_exists():
+            self.entry_q.focus_set()
+
     def _schedule_search(self, *_args: Any) -> None:
+        has_q = bool(self.var_q.get())
+        if hasattr(self, "btn_clear_q") and self.btn_clear_q.winfo_exists():
+            if has_q:
+                self.btn_clear_q.configure(
+                    state="normal",
+                    text_color=("#b91c1c", "#fda4af"),
+                    border_color=("#e6a8b5", "#7f293b"),
+                )
+            else:
+                self.btn_clear_q.configure(
+                    state="disabled",
+                    text_color=("#64748b", "#94a3b8"),
+                    border_color=("#b2c3d9", "#2f3f59"),
+                )
         if self._after_id is not None:
             try:
                 self.after_cancel(self._after_id)
@@ -6834,6 +7095,7 @@ class PinUnlockDialog(ctk.CTkToplevel):
         apply_window_icon(self)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda _e: self._cancel())
+        _bind_dialog_ru_hotkeys(self)
 
         box = ctk.CTkFrame(self, corner_radius=12)
         box.pack(fill="both", expand=True, padx=14, pady=14)
@@ -7852,7 +8114,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.entry_new_dl.pack(side="left", padx=(0, 4))
         self.parent_app._bind_context_menu(self.entry_new_dl)
 
-        ctk.CTkButton(
+        btn_tpl_cal = ctk.CTkButton(
             dl_row,
             text="",
             image=get_ui_icon("calendar", "blue", 15),
@@ -7863,7 +8125,9 @@ class TemplatesDialog(ctk.CTkToplevel):
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
             command=lambda: DatePickerDialog(self, self.entry_new_dl.get().strip(), self._set_tpl_dl),
-        ).pack(side="left", padx=(0, 4))
+        )
+        btn_tpl_cal.pack(side="left", padx=(0, 4))
+        attach_tooltip(btn_tpl_cal, "Выбрать дедлайн создаваемой задачи в календаре")
 
         ctk.CTkButton(
             dl_row,
@@ -7984,16 +8248,19 @@ class TemplatesDialog(ctk.CTkToplevel):
             row=0, column=2, sticky="w"
         )
 
-        self.var_edit_cat = tk.StringVar(value=CATEGORIES[0])
+        init_cats = self.parent_app.db.get_directory_names("category")
+        init_prios = self.parent_app.db.get_directory_names("priority")
+        self.var_edit_cat = tk.StringVar(value=init_cats[0] if init_cats else CATEGORIES[0])
         w_cat, _o_cat = create_bordered_option_menu(
-            meta_row, self.parent_app.db.get_directory_names("category"), self.var_edit_cat,
+            meta_row, init_cats, self.var_edit_cat,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
         w_cat.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(2, 0))
 
-        self.var_edit_prio = tk.StringVar(value=PRIORITIES[1])
+        def_prio = PRIORITIES[1] if PRIORITIES[1] in init_prios else (init_prios[0] if init_prios else PRIORITIES[1])
+        self.var_edit_prio = tk.StringVar(value=def_prio)
         w_prio, _o_prio = create_bordered_option_menu(
-            meta_row, self.parent_app.db.get_directory_names("priority"), self.var_edit_prio,
+            meta_row, init_prios, self.var_edit_prio,
             theme_mode=self.parent_app.appearance_mode, height=30
         )
         w_prio.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(2, 0))
@@ -8334,8 +8601,10 @@ class TemplatesDialog(ctk.CTkToplevel):
             self.lbl_mode_hint.configure(text="Создание нового шаблона с нуля")
             self.btn_save_tpl.configure(text="Создать шаблон")
             self.entry_edit_name.delete(0, "end")
-            self.var_edit_cat.set(CATEGORIES[0])
-            self.var_edit_prio.set(PRIORITIES[1])
+            live_cats = self.parent_app.db.get_directory_names("category")
+            live_prios = self.parent_app.db.get_directory_names("priority")
+            self.var_edit_cat.set(live_cats[0] if live_cats else CATEGORIES[0])
+            self.var_edit_prio.set(PRIORITIES[1] if PRIORITIES[1] in live_prios else (live_prios[0] if live_prios else PRIORITIES[1]))
             self.entry_edit_days.delete(0, "end")
             self.entry_edit_days.insert(0, "0")
             self.var_edit_days_mode.set("раб. дн.")
@@ -8827,6 +9096,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        _bind_dialog_ru_hotkeys(self)
 
         palette = THEME_PALETTES[parent.appearance_mode]
         self.configure(fg_color=palette["app_bg"])
@@ -8974,6 +9244,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        _bind_dialog_ru_hotkeys(self)
 
         palette = THEME_PALETTES[parent.appearance_mode]
         self.configure(fg_color=palette["app_bg"])
@@ -9722,7 +9993,13 @@ class DirectoriesDialog(ctk.CTkToplevel):
                     height=20,
                 ).pack(side="left", padx=(6, 0))
 
-            usage_parts = [f"Задач: {it['tasks_count']}"]
+            trash_cnt = int(it.get("trash_tasks_count") or 0)
+            tasks_lbl = (
+                f"Задач: {it['tasks_count']} (+{trash_cnt} в корзине)"
+                if trash_cnt > 0
+                else f"Задач: {it['tasks_count']}"
+            )
+            usage_parts = [tasks_lbl]
             if self._cur_type in ("category", "priority"):
                 usage_parts.append(f"Шаблонов: {it['templates_count']}")
             ctk.CTkLabel(
@@ -9762,7 +10039,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 **sm_btn,
             ).pack(side="left", padx=1)
 
-            ctk.CTkButton(
+            btn_dir_ed = ctk.CTkButton(
                 act,
                 text="",
                 image=get_ui_icon("edit", "blue", 13),
@@ -9772,10 +10049,12 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 fg_color=("#e8f1fc", "#172438"),
                 hover_color=("#d5e6fa", "#1e314d"),
                 command=lambda item_obj=dict(it): self._begin_edit(item_obj),
-            ).pack(side="left", padx=(3, 2))
+            )
+            btn_dir_ed.pack(side="left", padx=(3, 2))
+            attach_tooltip(btn_dir_ed, f"Редактировать «{it['name']}»\nИзменить название или цвет пастельного бейджа")
 
             is_sys = bool(it.get("is_system"))
-            ctk.CTkButton(
+            btn_dir_del = ctk.CTkButton(
                 act,
                 text="",
                 image=get_ui_icon("trash", "muted" if is_sys else "red", 13),
@@ -9786,7 +10065,14 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 hover_color=("#f9d4dc", "#4a1e2b"),
                 state="disabled" if is_sys else "normal",
                 command=lambda item_obj=dict(it): self._delete_item(item_obj),
-            ).pack(side="left")
+            )
+            btn_dir_del.pack(side="left")
+            attach_tooltip(
+                btn_dir_del,
+                f"Системное значение «{it['name']}» защищено от удаления"
+                if is_sys
+                else f"Удалить «{it['name']}» из справочника",
+            )
 
         self.scroll_items.sync_layout(reset_scroll=False)
 
@@ -9843,16 +10129,23 @@ class DirectoriesDialog(ctk.CTkToplevel):
                     tasks_cnt=int(item["tasks_count"]),
                     templates_cnt=int(item["templates_count"]),
                     candidates=others,
+                    trash_tasks_cnt=int(item.get("trash_tasks_count") or 0),
                 )
                 self.wait_window(repl_dlg)
                 if not repl_dlg.chosen_target:
                     return
                 replacement = repl_dlg.chosen_target
             else:
+                tr_c = int(item.get("trash_tasks_count") or 0)
+                cnt_txt = (
+                    f"{item['tasks_count']} шт. (+{tr_c} в корзине)"
+                    if tr_c > 0
+                    else f"{item['tasks_count']} шт."
+                )
                 if not messagebox.askyesno(
                     "Удаление контрагента / объекта",
                     f"Удалить «{nm}» из справочника?\n"
-                    f"В существующих задачах ({item['tasks_count']} шт.) текст поля останется без изменений.",
+                    f"В существующих задачах ({cnt_txt}) текст поля останется без изменений.",
                     parent=self,
                 ):
                     return
@@ -9942,28 +10235,37 @@ class _DirectoryReplacementDialog(ctk.CTkToplevel):
         tasks_cnt: int,
         templates_cnt: int,
         candidates: list[str],
+        trash_tasks_cnt: int = 0,
     ) -> None:
         super().__init__(parent)
+        self._owner_parent = parent
         self.chosen_target: Optional[str] = None
         self.title("Перенос задач перед удалением")
-        self.geometry("460x220")
+        self.geometry("475x230")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
 
         box = ctk.CTkFrame(self, corner_radius=12)
         box.pack(fill="both", expand=True, padx=12, pady=12)
         box.grid_columnconfigure(0, weight=1)
 
+        usage_bits = [f"активных задач: {tasks_cnt}"]
+        if trash_tasks_cnt > 0:
+            usage_bits.append(f"в корзине: {trash_tasks_cnt}")
+        if templates_cnt > 0:
+            usage_bits.append(f"шаблонов: {templates_cnt}")
+
         ctk.CTkLabel(
             box,
-            text=f"Запись «{item_name}» используется (задач: {tasks_cnt}, шаблонов: {templates_cnt}).\nВыберите, на какое значение перенести их:",
+            text=f"Запись «{item_name}» используется ({', '.join(usage_bits)}).\nВыберите, на какое значение перенести их:",
             font=ctk.CTkFont(size=12),
             anchor="w",
             justify="left",
-            wraplength=415,
+            wraplength=430,
         ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
 
         self.var_target = tk.StringVar(value=candidates[0])
@@ -10001,18 +10303,28 @@ class _DirectoryReplacementDialog(ctk.CTkToplevel):
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"),
-            command=self.destroy,
+            command=self._close,
         ).grid(row=0, column=1)
 
         self.update_idletasks()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"460x220+{max(20, px + (pw - 460) // 2)}+{max(20, py + (ph - 220) // 2)}")
+        self.geometry(f"475x230+{max(20, px + (pw - 475) // 2)}+{max(20, py + (ph - 230) // 2)}")
         self.after(25, self.focus_force)
+
+    def _close(self) -> None:
+        owner = self._owner_parent
+        self.destroy()
+        if isinstance(owner, tk.Toplevel) and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
 
     def _confirm(self) -> None:
         self.chosen_target = self.var_target.get().strip()
-        self.destroy()
+        self._close()
 
 
 # =============================================================================
@@ -10034,6 +10346,7 @@ class DuplicateTaskDialog(ctk.CTkToplevel):
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        _bind_dialog_ru_hotkeys(self)
 
         box = ctk.CTkFrame(self, corner_radius=10)
         box.pack(fill="both", expand=True, padx=12, pady=12)
@@ -10128,6 +10441,7 @@ class LinkTaskDialog(ctk.CTkToplevel):
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
+        _bind_dialog_ru_hotkeys(self)
 
         self._build_ui()
         self._render_list()
@@ -11625,6 +11939,7 @@ class LegalPlannerApp(ctk.CTk):
         self.active_date_preset: Optional[int] = 1
         self._date_preset_buttons: dict[Optional[int], ctk.CTkButton] = {}
         self._suppress_date_trace: bool = False
+        self._suppress_search_trace: bool = False
         self._focus_icons: dict[str, Any] = {}
         self._active_sync_dialog: Optional[PortableSyncDialog] = None
         self._pin_locked: bool = self.db.is_app_lock_enabled()
@@ -15181,36 +15496,53 @@ class LegalPlannerApp(ctk.CTk):
 
         self._refresh_task_list(keep_selection_id=self.current_task_id)
 
-    def _clear_search_query(self) -> None:
+    def _sync_search_clear_btn(self) -> None:
+        if not (hasattr(self, "btn_clear_search") and self.btn_clear_search.winfo_exists()):
+            return
+        if self.var_search.get():
+            self.btn_clear_search.configure(
+                state="normal",
+                text_color=("#b91c1c", "#fda4af"),
+                border_color=("#e6a8b5", "#7f293b"),
+            )
+        else:
+            self.btn_clear_search.configure(
+                state="disabled",
+                text_color=("#64748b", "#94a3b8"),
+                border_color=("#b2c3d9", "#2f3f59"),
+            )
+
+    def _clear_search_silently(self) -> None:
         if self._search_after_id is not None:
             try:
                 self.after_cancel(self._search_after_id)
             except tk.TclError:
                 pass
             self._search_after_id = None
-        if self.var_search.get():
+        self._suppress_search_trace = True
+        try:
             self.var_search.set("")
-        self._refresh_task_list(keep_selection_id=self.current_task_id)
+        finally:
+            self._suppress_search_trace = False
+        self._sync_search_clear_btn()
+
+    def _clear_search_query(self) -> None:
+        had_text = bool(self.var_search.get())
+        self._clear_search_silently()
+        if had_text:
+            self._refresh_task_list(keep_selection_id=self.current_task_id)
         if hasattr(self, "entry_search") and self.entry_search.winfo_exists():
             self.entry_search.focus_set()
 
     def _on_search_changed(self, *_args: Any) -> None:
-        has_text = bool(self.var_search.get())
-        if hasattr(self, "btn_clear_search") and self.btn_clear_search.winfo_exists():
-            if has_text:
-                self.btn_clear_search.configure(
-                    state="normal",
-                    text_color=("#b91c1c", "#fda4af"),
-                    border_color=("#e6a8b5", "#7f293b"),
-                )
-            else:
-                self.btn_clear_search.configure(
-                    state="disabled",
-                    text_color=("#64748b", "#94a3b8"),
-                    border_color=("#b2c3d9", "#2f3f59"),
-                )
+        self._sync_search_clear_btn()
+        if self._suppress_search_trace:
+            return
         if self._search_after_id is not None:
-            self.after_cancel(self._search_after_id)
+            try:
+                self.after_cancel(self._search_after_id)
+            except tk.TclError:
+                pass
         self._search_after_id = self.after(160, lambda: self._refresh_task_list(keep_selection_id=self.current_task_id))
 
     def _set_created_from_date(self, value: str) -> None:
@@ -15330,7 +15662,7 @@ class LegalPlannerApp(ctk.CTk):
     def _reset_filters(self) -> None:
         self.focus_mode = False
         self._pre_focus_state = None
-        self.var_search.set("")
+        self._clear_search_silently()
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
@@ -15419,6 +15751,10 @@ class LegalPlannerApp(ctk.CTk):
     def _sort_tasks_in_place(self, tasks: list[dict[str, Any]]) -> None:
         col = self.sort_column
         rev = self.sort_reverse
+        prio_order_map: dict[str, int] = {}
+        if col == "priority":
+            for _idx, _pnm in enumerate(self.db.get_directory_names("priority"), start=1):
+                prio_order_map[_pnm] = _idx
 
         def sort_key(item: dict[str, Any]) -> Any:
             if col == "updated_at":
@@ -15431,8 +15767,10 @@ class LegalPlannerApp(ctk.CTk):
             if col == "created_at":
                 return (item.get("created_at_sort") or "", int(item["id"]))
             if col == "priority":
+                p_name = item["priority"]
+                p_weight = prio_order_map.get(p_name, PRIORITY_WEIGHTS.get(p_name, 0))
                 return (
-                    PRIORITY_WEIGHTS.get(item["priority"], 0),
+                    p_weight,
                     item.get("updated_at_sort") or "",
                 )
             if col == "deadline":
@@ -16332,6 +16670,10 @@ class LegalPlannerApp(ctk.CTk):
             )
             lbl_pin.pack(side="left", padx=(0, 4))
             lbl_pin.bind("<Button-1>", lambda _e, t_id=tid: self._toggle_task_pin_from_card(t_id))
+            attach_tooltip(
+                lbl_pin,
+                "Открепить задачу от верха списка" if is_pinned else "Закрепить задачу наверху реестра",
+            )
 
             lbl_id = ctk.CTkLabel(
                 left_pills,
@@ -16413,6 +16755,11 @@ class LegalPlannerApp(ctk.CTk):
                 lbl_link.bind(
                     "<Button-1>",
                     lambda _e, target=linked_ids[0]: self._on_card_link_pill_click(target),
+                )
+                attach_tooltip(
+                    lbl_link,
+                    "Связанные дела: " + ", ".join(f"#{x}" for x in linked_ids)
+                    + f"\nНажмите, чтобы перейти к делу #{linked_ids[0]}",
                 )
 
             upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
@@ -18860,7 +19207,7 @@ class LegalPlannerApp(ctk.CTk):
             )
 
     def _reload_directories_ui(self) -> None:
-        """Обновляет все выпадающие списки, цветовые карты бейджей, реестр и карточку при изменении справочников."""
+        """Обновляет все выпадающие списки, цветовые карты бейджей, реестр и открытую карточку при изменении справочников."""
         self._dir_color_maps = {
             dt: self.db.get_directory_color_map(dt) for dt in ("category", "status", "priority", "counterparty")
         }
@@ -18878,14 +19225,38 @@ class LegalPlannerApp(ctk.CTk):
             if var_w.get() not in vals:
                 var_w.set("Все")
 
-        for opt_w, var_w, items in (
-            (self.opt_category, self.var_category, cats),
-            (self.opt_status, self.var_status, stats),
-            (self.opt_priority, self.var_priority, prios),
+        for opt_w, items in (
+            (self.opt_category, cats),
+            (self.opt_status, stats),
+            (self.opt_priority, prios),
         ):
             opt_w.configure(values=items)
-            if var_w.get() not in items and items:
-                var_w.set(items[0])
+
+        synced_from_db = False
+        if self.current_task_id is not None and not self.is_creating_new:
+            live_task = self.db.get_task_by_id(self.current_task_id)
+            if live_task is not None:
+                self.var_category.set(
+                    live_task["category"] if live_task["category"] in cats else (cats[0] if cats else CATEGORIES[0])
+                )
+                self.var_status.set(
+                    live_task["status"] if live_task["status"] in stats else (stats[0] if stats else STATUSES[0])
+                )
+                self.var_priority.set(
+                    live_task["priority"] if live_task["priority"] in prios else (prios[0] if prios else PRIORITIES[1])
+                )
+                self._set_card_field_text("entity", live_task.get("entity_ref", ""))
+                self._sync_detail_panel_palette(task=live_task)
+                synced_from_db = True
+
+        if not synced_from_db:
+            for var_w, items in (
+                (self.var_category, cats),
+                (self.var_status, stats),
+                (self.var_priority, prios),
+            ):
+                if var_w.get() not in items and items:
+                    var_w.set(items[0])
 
         self._refresh_card_collapsed_summary()
         self._refresh_all(keep_selection_id=self.current_task_id, keep_scroll=True)
@@ -18918,7 +19289,7 @@ class LegalPlannerApp(ctk.CTk):
         self.current_task_id = None
         self.focus_mode = False
         self._pre_focus_state = None
-        self.var_search.set("")
+        self._clear_search_silently()
         self.var_filter_cat.set("Все")
         self.var_filter_status.set("Все")
         self.var_filter_prio.set("Все")
