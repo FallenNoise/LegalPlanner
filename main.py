@@ -2980,7 +2980,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
         window_title: str,
         heading: str,
         initial_markup: str,
-        on_save: Callable[[str], None],
+        on_save: Callable[[str], Any],
         badge_text: str = "",
         badge_color: tuple[str, str] = ("#2563eb", "#60a5fa"),
         save_btn_text: str = "Сохранить (Ctrl+Enter)",
@@ -3226,7 +3226,8 @@ class RichTextModalDialog(ctk.CTkToplevel):
                 parent=self,
             )
             return "break"
-        self.on_save(markup)
+        if self.on_save(markup) is False:
+            return "break"
         self.destroy()
         return "break"
 
@@ -3252,7 +3253,7 @@ class SubtaskDetailDialog(RichTextModalDialog):
         self.txt_comment: Optional[ctk.CTkTextbox] = None
         is_done = bool(subtask.get("is_done"))
 
-        def _handle_save(markup: str) -> None:
+        def _handle_save(markup: str) -> bool:
             target_idx: Optional[int] = None
             if self._var_pos is not None:
                 raw_val = self._var_pos.get().strip()
@@ -3275,8 +3276,11 @@ class SubtaskDetailDialog(RichTextModalDialog):
                     parse_date_to_iso(dl_text)
                 except ValueError as exc:
                     messagebox.showwarning("Некорректная дата", str(exc), parent=self)
-                    return
+                    if self.entry_sub_deadline is not None and self.entry_sub_deadline.winfo_exists():
+                        self.entry_sub_deadline.focus_set()
+                    return False
             on_save(self._subtask_id, markup, comment_markup, target_idx, dl_text)
+            return True
 
         super().__init__(
             parent=parent,
@@ -17345,10 +17349,10 @@ class LegalPlannerApp(ctk.CTk):
                     self._set_status(f"Создана новая задача #{new_id}.")
             else:
                 requested_id = self._parse_task_id_field(allow_empty=False)
-                assert requested_id is not None
+                if requested_id is None:
+                    raise ValueError("Порядковый номер (ID) задачи не может быть пустым.")
 
                 # Предварительно проверяем формат даты до возможного изменения ID задачи
-                from database import parse_date_to_iso
                 parse_date_to_iso(deadline_raw)
 
                 old_id = self.current_task_id

@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "4.7"
+APP_VERSION: str = "4.8"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -1913,6 +1913,57 @@ def find_db_file_in_folder(folder_path: str) -> Optional[str]:
     return None
 
 
+def _count_db_tasks(conn: sqlite3.Connection, tables: set[str]) -> tuple[int, int, int]:
+    """
+    Возвращает кортеж (active_tasks, trash_tasks, active_subtasks),
+    корректно поддерживая как современные БД с колонкой tasks.deleted_at, так и старые БД v1.0–v3.8.
+    """
+    task_cols = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    has_deleted_at = "deleted_at" in task_cols
+    if has_deleted_at:
+        active_tasks = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE COALESCE(deleted_at, '') = ''"
+            ).fetchone()[0]
+        )
+        trash_tasks = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE COALESCE(deleted_at, '') != ''"
+            ).fetchone()[0]
+        )
+        active_subtasks = (
+            int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM subtasks s
+                    INNER JOIN tasks t ON t.id = s.task_id
+                    WHERE COALESCE(t.deleted_at, '') = ''
+                    """
+                ).fetchone()[0]
+            )
+            if "subtasks" in tables
+            else 0
+        )
+    else:
+        active_tasks = int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+        trash_tasks = 0
+        active_subtasks = (
+            int(conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
+            if "subtasks" in tables
+            else 0
+        )
+    return active_tasks, trash_tasks, active_subtasks
+
+
+def _escape_like_pattern(text: str) -> str:
+    """Экранирует спецсимволы SQL LIKE (\, %, _) для точного поиска подстроки с ESCAPE '\\'."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
     """
     Анализирует произвольную папку (на ПК, флешке или внешнем диске) и возвращает сводку:
@@ -1927,6 +1978,7 @@ def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
             "has_db": False,
             "db_path": "",
             "tasks_count": 0,
+            "trash_count": 0,
             "subtasks_count": 0,
             "logs_count": 0,
             "attachments_count": 0,
@@ -1953,6 +2005,7 @@ def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
         "has_db": False,
         "db_path": db_path or os.path.join(abs_folder, "legal_planner.db"),
         "tasks_count": 0,
+        "trash_count": 0,
         "subtasks_count": 0,
         "logs_count": 0,
         "attachments_count": attachments_count,
@@ -1978,12 +2031,7 @@ def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
                 result["error"] = "Файл БД не содержит таблицу tasks."
                 return result
 
-            tasks_count = int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
-            subtasks_count = (
-                int(conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
-                if "subtasks" in tables
-                else 0
-            )
+            tasks_count, trash_count, subtasks_count = _count_db_tasks(conn, tables)
             logs_count = (
                 int(conn.execute("SELECT COUNT(*) FROM logs").fetchone()[0])
                 if "logs" in tables
@@ -2018,6 +2066,7 @@ def inspect_planner_folder(folder_path: str) -> dict[str, Any]:
 
             result["has_db"] = True
             result["tasks_count"] = tasks_count
+            result["trash_count"] = trash_count
             result["subtasks_count"] = subtasks_count
             result["logs_count"] = logs_count
             result["last_updated_ts"] = max_ts
@@ -2965,18 +3014,18 @@ class DatabaseManager:
         params: list[Any] = []
 
         if search_query and search_query.strip():
-            needle = f"%{search_query.strip().casefold()}%"
+            needle = f"%{_escape_like_pattern(search_query.strip().casefold())}%"
             where_clauses.append(
                 """(
-                    PY_LOWER(t.title) LIKE ?
-                    OR PY_LOWER(t.description) LIKE ?
-                    OR PY_LOWER(t.entity_ref) LIKE ?
-                    OR PY_LOWER(t.category) LIKE ?
-                    OR CAST(t.id AS TEXT) LIKE ?
+                    PY_LOWER(t.title) LIKE ? ESCAPE '\\'
+                    OR PY_LOWER(t.description) LIKE ? ESCAPE '\\'
+                    OR PY_LOWER(t.entity_ref) LIKE ? ESCAPE '\\'
+                    OR PY_LOWER(t.category) LIKE ? ESCAPE '\\'
+                    OR CAST(t.id AS TEXT) LIKE ? ESCAPE '\\'
                     OR EXISTS (
                         SELECT 1 FROM subtasks st
                         WHERE st.task_id = t.id
-                          AND (PY_LOWER(st.title) LIKE ? OR PY_LOWER(COALESCE(st.comment, '')) LIKE ?)
+                          AND (PY_LOWER(st.title) LIKE ? ESCAPE '\\' OR PY_LOWER(COALESCE(st.comment, '')) LIKE ? ESCAPE '\\')
                     )
                 )"""
             )
@@ -3712,7 +3761,7 @@ class DatabaseManager:
         if not q:
             return []
         needle_low = q.casefold()
-        like_pat = f"%{needle_low}%"
+        like_pat = f"%{_escape_like_pattern(needle_low)}%"
         results: list[dict[str, Any]] = []
 
         with self._connect() as conn:
@@ -3722,11 +3771,11 @@ class DatabaseManager:
                 FROM tasks
                 WHERE COALESCE(deleted_at, '') = ''
                   AND (
-                      PY_LOWER(title) LIKE ?
-                      OR PY_LOWER(description) LIKE ?
-                      OR PY_LOWER(entity_ref) LIKE ?
-                      OR PY_LOWER(category) LIKE ?
-                      OR CAST(id AS TEXT) LIKE ?
+                      PY_LOWER(title) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(description) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(entity_ref) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(category) LIKE ? ESCAPE '\\'
+                      OR CAST(id AS TEXT) LIKE ? ESCAPE '\\'
                   )
                 ORDER BY id DESC
                 LIMIT ?
@@ -3758,7 +3807,7 @@ class DatabaseManager:
                 FROM subtasks s
                 INNER JOIN tasks t ON t.id = s.task_id
                 WHERE COALESCE(t.deleted_at, '') = ''
-                  AND (PY_LOWER(s.title) LIKE ? OR PY_LOWER(COALESCE(s.comment, '')) LIKE ?)
+                  AND (PY_LOWER(s.title) LIKE ? ESCAPE '\\' OR PY_LOWER(COALESCE(s.comment, '')) LIKE ? ESCAPE '\\')
                 ORDER BY s.task_id DESC, s.position ASC
                 LIMIT ?
                 """,
@@ -3787,7 +3836,7 @@ class DatabaseManager:
                 FROM logs l
                 INNER JOIN tasks t ON t.id = l.task_id
                 WHERE COALESCE(t.deleted_at, '') = ''
-                  AND (PY_LOWER(l.note) LIKE ? OR PY_LOWER(l.created_at) LIKE ?)
+                  AND (PY_LOWER(l.note) LIKE ? ESCAPE '\\' OR PY_LOWER(l.created_at) LIKE ? ESCAPE '\\')
                 ORDER BY l.id DESC
                 LIMIT ?
                 """,
@@ -3812,7 +3861,7 @@ class DatabaseManager:
                 FROM attachments a
                 INNER JOIN tasks t ON t.id = a.task_id
                 WHERE COALESCE(t.deleted_at, '') = ''
-                  AND PY_LOWER(a.filename) LIKE ?
+                  AND PY_LOWER(a.filename) LIKE ? ESCAPE '\\'
                 ORDER BY a.id DESC
                 LIMIT ?
                 """,
@@ -5196,10 +5245,20 @@ class DatabaseManager:
         lo, hi = (a, b) if a < b else (b, a)
         ts = now_ru_str()
         with self._connect() as conn:
-            t_lo = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (lo,)).fetchone()
-            t_hi = conn.execute("SELECT id, title FROM tasks WHERE id = ?", (hi,)).fetchone()
+            t_lo = conn.execute(
+                "SELECT id, title, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
+                (lo,),
+            ).fetchone()
+            t_hi = conn.execute(
+                "SELECT id, title, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
+                (hi,),
+            ).fetchone()
             if t_lo is None or t_hi is None:
                 raise ValueError("Одна из связываемых задач не найдена.")
+            if str(t_lo["deleted_at"] or "").strip() or str(t_hi["deleted_at"] or "").strip():
+                raise ValueError(
+                    "Нельзя связать дело с задачей, находящейся в «Корзине». Сначала восстановите её."
+                )
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO task_links (task_id_1, task_id_2, relation_note, created_at)
@@ -5240,8 +5299,14 @@ class DatabaseManager:
         if not raw_bytes:
             raise ValueError("Нет данных для сохранения вложения.")
         dest_dir = self.get_task_attachments_dir(task_id, ensure_exists=True)
-        safe_name = os.path.basename((filename or "screenshot.png").strip()) or "screenshot.png"
+        raw_base = os.path.basename((filename or "screenshot.png").replace("\\", "/").strip())
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_base).strip(" .")
+        if not safe_name or safe_name in (".", ".."):
+            safe_name = "screenshot.png"
         stem, ext = os.path.splitext(safe_name)
+        if not stem.strip(" ._"):
+            stem = "attachment"
+            safe_name = f"{stem}{ext}"
         candidate_name = safe_name
         dest_path = os.path.join(dest_dir, candidate_name)
         if os.path.exists(dest_path):
@@ -7892,14 +7957,7 @@ class DatabaseManager:
                         raise ValueError(
                             "Файл базы данных в архиве не принадлежит приложению «Юридический планер» (отсутствует таблица tasks)."
                         )
-                    tasks_count = int(
-                        conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-                    )
-                    subtasks_count = (
-                        int(conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
-                        if "subtasks" in tables
-                        else 0
-                    )
+                    tasks_count, trash_count, subtasks_count = _count_db_tasks(conn, tables)
                 finally:
                     conn.close()
 
@@ -7907,6 +7965,7 @@ class DatabaseManager:
             "zip_path": os.path.abspath(zip_path),
             "db_member": db_member,
             "tasks_count": tasks_count,
+            "trash_count": trash_count,
             "subtasks_count": subtasks_count,
             "attachments_files_count": len(attachment_members),
         }
@@ -9248,12 +9307,7 @@ class DatabaseManager:
                     }
                     if "tasks" not in tables:
                         raise ValueError("Облачная БД не содержит таблицу tasks.")
-                    restored_tasks = int(chk_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
-                    restored_subtasks = (
-                        int(chk_conn.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0])
-                        if "subtasks" in tables
-                        else 0
-                    )
+                    restored_tasks, _restored_trash, restored_subtasks = _count_db_tasks(chk_conn, tables)
                 finally:
                     chk_conn.close()
 
