@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import calendar
 import io
+import math
 import os
 import queue
+import random
 import subprocess
 import sys
 import tempfile
@@ -271,6 +273,1563 @@ TASK_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
         ("#2c1c26", "#57364a"),  # 8. Дымчато-сливовый
     ),
 }
+
+# =============================================================================
+# Система тем оформления (20 тем) и высокопроизводительный движок эффектов (v4.9)
+# =============================================================================
+
+FESTIVE_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
+    "new_year_dark": (
+        ("#122c4a", "#356ba3"),  # Морозный сапфир
+        ("#0f2f27", "#2b6e5a"),  # Хвойный изумруд
+        ("#332815", "#755c2e"),  # Золото шампанского
+        ("#351925", "#783852"),  # Зимняя клюква
+        ("#0f2e3b", "#2a6c87"),  # Ледяная бирюза
+        ("#221e42", "#4f4691"),  # Северное сияние
+        ("#332219", "#734d38"),  # Имбирный пряник
+        ("#1a2b42", "#3f628f"),  # Серебристый иней
+    ),
+    "new_year_light": (
+        ("#d8eefc", "#6db0e8"),  # Морозно-голубой
+        ("#ddf4ea", "#71c4a2"),  # Хвойно-мятный
+        ("#fdf2d6", "#dfb965"),  # Тёплое шампанское
+        ("#fde3eb", "#e08fa6"),  # Клюквенный иней
+        ("#daf4fa", "#6ec0d6"),  # Ледяная бирюза
+        ("#eae7fd", "#a298e6"),  # Северное сияние
+        ("#fcebe0", "#dea97e"),  # Имбирный крем
+        ("#e2eefb", "#8fb3dc"),  # Серебристый снег
+    ),
+    "feb23_dark": (
+        ("#1c2e1d", "#48704c"),  # Хвойный хаки
+        ("#2e2816", "#706034"),  # Золотая латунь
+        ("#17283b", "#395e8a"),  # Офицерский флотский
+        ("#331b1d", "#7a3b42"),  # Гвардейский бордовый
+        ("#1f2e25", "#4c6e5c"),  # Стальной оливковый
+        ("#302519", "#705638"),  # Бронзовый щит
+        ("#192c30", "#3c6873"),  # Морской сланец
+        ("#282c1b", "#5d663c"),  # Парадный оливковый
+    ),
+    "feb23_light": (
+        ("#e2f0df", "#86b580"),  # Светлый оливковый
+        ("#f7eed6", "#d4b76e"),  # Тёплая латунь
+        ("#dfecfa", "#84addb"),  # Парадный флотский
+        ("#f9e3e2", "#d99490"),  # Мягкий гвардейский
+        ("#e3f0eb", "#88b8a6"),  # Шалфейно-стальной
+        ("#f5eade", "#cca982"),  # Песочная бронза
+        ("#e0eef2", "#83b2bf"),  # Светлый морской
+        ("#ebf1dc", "#a8b87f"),  # Льняной хаки
+    ),
+    "march8_dark": (
+        ("#381b2f", "#823f6d"),  # Весенняя роза
+        ("#2a2042", "#624b99"),  # Сиреневый букет
+        ("#173327", "#36755b"),  # Первая зелень
+        ("#38241d", "#805140"),  # Персиковый тюльпан
+        ("#332816", "#785d2e"),  # Золотая мимоза
+        ("#331d38", "#754482"),  # Орхидея
+        ("#162f38", "#346c80"),  # Весеннее небо
+        ("#361d27", "#7d415a"),  # Пионовый бархат
+    ),
+    "march8_light": (
+        ("#fde3f0", "#e38fb9"),  # Нежная роза
+        ("#efe5fd", "#ba9ce8"),  # Весенняя сирень
+        ("#e1f6ea", "#82c9a3"),  # Молодая зелень
+        ("#fdebe0", "#e5a885"),  # Персиковый тюльпан
+        ("#fdf3d4", "#dfc166"),  # Мимоза
+        ("#f8e4fc", "#d493de"),  # Светлая орхидея
+        ("#e1f3fa", "#82bed9"),  # Голубой подснежник
+        ("#fce2ec", "#df8eab"),  # Розовый пион
+    ),
+    "may9_dark": (
+        ("#381a1c", "#85383f"),  # Знамя Победы
+        ("#382614", "#85592b"),  # Георгиевский янтарь
+        ("#302a18", "#736236"),  # Золото медали
+        ("#222730", "#4f5c70"),  # Парадный графит
+        ("#362019", "#7a4837"),  # Огонь салюта
+        ("#1e2e24", "#466b54"),  # Лавровый венок
+        ("#331f27", "#754558"),  # Гвоздика
+        ("#2c251d", "#665643"),  # Тёплая бронза
+    ),
+    "may9_light": (
+        ("#fce5df", "#df9282"),  # Красная гвоздика
+        ("#fcecd6", "#e0b06e"),  # Георгиевский янтарь
+        ("#faf0d4", "#d9bc6a"),  # Светлое золото
+        ("#eaedf2", "#a2b0c2"),  # Парадный перламутр
+        ("#fae3d8", "#dc9e7e"),  # Искра салюта
+        ("#e4f2e7", "#8bbb96"),  # Лавровый лист
+        ("#f9e2ea", "#d98fa7"),  # Мягкий рубин
+        ("#f3ebde", "#c7b394"),  # Тёплый пергамент
+    ),
+    "june12_dark": (
+        ("#152c4d", "#3768ad"),  # Российский сапфир
+        ("#361a24", "#7d3952"),  # Рубиновый акцент
+        ("#1c2e47", "#446c9e"),  # Жемчужный индиго
+        ("#15303b", "#327087"),  # Небесный простор
+        ("#272045", "#5c4c9e"),  # Державный аметист
+        ("#183029", "#37705f"),  # Лесной изумруд
+        ("#332718", "#755a34"),  # Золотой герб
+        ("#1d2b42", "#476594"),  # Вечерняя лазурь
+    ),
+    "june12_light": (
+        ("#dfecfc", "#7eabeb"),  # Небесный сапфир
+        ("#fce3ea", "#e28ba1"),  # Рубиновый акцент
+        ("#e6eefb", "#96b1db"),  # Жемчужный белый
+        ("#ddf2f8", "#78bdd4"),  # Чистая лазурь
+        ("#eae4fd", "#ab9ce8"),  # Мягкий индиго
+        ("#dff4ea", "#7ec4a3"),  # Берёзовый изумруд
+        ("#fbf0d6", "#dcba6c"),  # Золотой акцент
+        ("#e3ecfa", "#8faad6"),  # Летнее небо
+    ),
+    "autumn_dark": (
+        ("#382313", "#8c542b"),  # Медный клён
+        ("#362a14", "#82642a"),  # Золотая берёза
+        ("#381b19", "#873e38"),  # Багряная рябина
+        ("#2b2615", "#695b2f"),  # Оливковый мох
+        ("#33211b", "#7a4c3d"),  # Тёплая корица
+        ("#2e1e26", "#6e4459"),  # Осенняя слива
+        ("#242919", "#546138"),  # Хвойный янтарь
+        ("#34241a", "#7d553c"),  # Жареный каштан
+    ),
+    "autumn_light": (
+        ("#fcead8", "#e0a26c"),  # Медный клён
+        ("#fcf2d4", "#dec066"),  # Золотая берёза
+        ("#fbe3de", "#df8f82"),  # Багряная рябина
+        ("#f2f2da", "#c2c278"),  # Осенний мох
+        ("#f9e8df", "#d9a286"),  # Тёплая корица
+        ("#f6e4ec", "#d494b0"),  # Осенняя слива
+        ("#ecf2de", "#a8be7a"),  # Шалфейный лист
+        ("#f7ebe0", "#d4ae8a"),  # Светлый каштан
+    ),
+    "lawyer_day_dark": (
+        ("#1e2445", "#4c59a3"),  # Королевский индиго
+        ("#362b15", "#80642d"),  # Золото Фемиды
+        ("#331e28", "#78425b"),  # Мантийный бордо
+        ("#172d38", "#376b85"),  # Классический сапфир
+        ("#292242", "#615199"),  # Академический аметист
+        ("#1a2e27", "#3f705e"),  # Сукно стола
+        ("#33261a", "#785939"),  # Красное дерево
+        ("#202940", "#4b6194"),  # Архивный сланец
+    ),
+    "lawyer_day_light": (
+        ("#e6eafd", "#8f9ee8"),  # Королевский индиго
+        ("#fbf0d4", "#dcb966"),  # Золото Фемиды
+        ("#f8e4ec", "#db8fad"),  # Мантийный бордо
+        ("#e0f1f8", "#7eb7d4"),  # Классический сапфир
+        ("#ede6fc", "#b29ce6"),  # Академический лавандовый
+        ("#e2f3ea", "#82bfa1"),  # Библиотечное сукно
+        ("#f7eadc", "#d4ac80"),  # Пергамент кодекса
+        ("#e7edf8", "#98acd1"),  # Архивный жемчуг
+    ),
+    "constitution_dark": (
+        ("#162847", "#3c69b5"),  # Державный синий
+        ("#362914", "#85642b"),  # Гербовое золото
+        ("#361922", "#82384e"),  # Рубиновый бархат
+        ("#1d2b40", "#4b6d9e"),  # Жемчужный гранит
+        ("#252142", "#594f9c"),  # Царский индиго
+        ("#192e29", "#3b7063"),  # Малахитовый зал
+        ("#332419", "#7a5438"),  # Бронзовая печать
+        ("#1b273b", "#43608f"),  # Свод законов
+    ),
+    "constitution_light": (
+        ("#e1ecfc", "#82aee8"),  # Державный синий
+        ("#fcf2d6", "#dfc068"),  # Гербовое золото
+        ("#fce4ea", "#e08ea2"),  # Рубиновый шёлк
+        ("#e9effa", "#9cb4db"),  # Мраморный белый
+        ("#ebe6fd", "#aba0e8"),  # Мягкий индиго
+        ("#e2f3ec", "#82c2a8"),  # Светлый малахит
+        ("#f8ebde", "#d6ae86"),  # Тёплая бронза
+        ("#e5edf8", "#95afd6"),  # Архивная синь
+    ),
+    "official_dark": (
+        ("#132e26", "#2f7560"),  # Ведомственный изумруд
+        ("#332815", "#7d612d"),  # Золотой герб
+        ("#331b21", "#7a3b4b"),  # Классический бордо
+        ("#18293b", "#3c628a"),  # Кабинетный сапфир
+        ("#1f2e20", "#4c704f"),  # Сукно заседаний
+        ("#2e241b", "#6e563f"),  # Полированный орех
+        ("#24223b", "#55508c"),  # Глубокий графит-индиго
+        ("#1a2b2b", "#3e6969"),  # Строгий малахит
+    ),
+    "official_light": (
+        ("#dff2eb", "#7ec0a8"),  # Ведомственный шалфей
+        ("#fbf1d6", "#dbb968"),  # Светлое золото
+        ("#f8e4e9", "#d98fa2"),  # Благородный бордо
+        ("#e2eef9", "#86b0d9"),  # Кабинетный сапфир
+        ("#e7f2e5", "#94bf8d"),  # Суконная зелень
+        ("#f5ece2", "#cca986"),  # Тёплый орех
+        ("#ebeaf8", "#a2a0db"),  # Архивный индиго
+        ("#e1f1f1", "#82baba"),  # Светлый малахит
+    ),
+}
+
+THEME_REGISTRY: dict[str, dict[str, Any]] = {}
+THEME_ALIASES: dict[str, str] = {
+    "new_year": "new_year_dark",
+    "feb23": "feb23_dark",
+    "march8": "march8_light",
+    "may9": "may9_dark",
+    "june12": "june12_light",
+    "autumn": "autumn_dark",
+    "autumn_gold": "autumn_dark",
+    "lawyer_day": "lawyer_day_dark",
+    "constitution": "constitution_dark",
+    "constitution_dec12": "constitution_dark",
+    "official": "official_dark",
+    "corporate_custom": "official_dark",
+}
+
+# Реестр праздничных движков: effect_key -> (init_fn, build_scene_fn, step_scene_fn)
+# Использует пул постоянных объектов Canvas (canvas.move / itemconfigure) — ZERO delete("all") на тиках!
+FESTIVE_EFFECT_RENDERERS: dict[
+    str,
+    tuple[
+        Callable[..., dict[str, Any]],
+        Callable[..., None],
+        Callable[..., None],
+    ],
+] = {}
+
+
+def clamp_festive_density(val: Any, default: int = 100) -> int:
+    """Нормализует плотность частиц праздничных эффектов в диапазон 20..150%."""
+    try:
+        iv = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(20, min(150, iv))
+
+
+def register_theme(key: str, spec: dict[str, Any]) -> None:
+    """Регистрирует тему оформления (базовую или праздничную) в THEME_REGISTRY."""
+    clean_key = (key or "").strip().lower()
+    if not clean_key:
+        raise ValueError("Ключ темы не может быть пустым.")
+    base_mode = "Light" if str(spec.get("base_mode", "Dark")).strip().lower() == "light" else "Dark"
+    entry = dict(spec)
+    entry["key"] = clean_key
+    entry["base_mode"] = base_mode
+    entry.setdefault("category", "festive")
+    entry.setdefault("name", clean_key)
+    entry.setdefault("short_label", entry["name"])
+    entry.setdefault("description", "")
+    entry.setdefault("icon_kind", "sparkles")
+    entry.setdefault("icon_tone", "teal")
+    entry.setdefault("palette_overrides", {})
+    entry.setdefault("festive_effect", None)
+    entry.setdefault("festive_banner_height", 38)
+    entry.setdefault("season_label", "")
+    entry.setdefault("version_suffix", "")
+    entry.setdefault("holiday_group", "")
+    entry.setdefault("holiday_title", entry["name"])
+    entry.setdefault("pill_colors", None)
+    entry.setdefault("btn_theme_colors", None)
+    entry.setdefault("header_accent", None)
+    THEME_REGISTRY[clean_key] = entry
+
+
+def register_festive_effect(
+    effect_key: str,
+    init_fn: Callable[..., dict[str, Any]],
+    build_fn: Callable[..., None],
+    step_fn: Callable[..., None],
+) -> None:
+    """Регистрирует высокопроизводительный движок праздничного оформления."""
+    clean = (effect_key or "").strip().lower()
+    if not clean:
+        raise ValueError("Ключ праздничного эффекта не может быть пустым.")
+    FESTIVE_EFFECT_RENDERERS[clean] = (init_fn, build_fn, step_fn)
+
+
+def resolve_theme_key(raw_key: Optional[str]) -> str:
+    """Нормализует сохранённый ключ темы (полная совместимость с 'Dark'/'Light'/'new_year')."""
+    cleaned = (raw_key or "").strip().lower()
+    if cleaned in THEME_ALIASES:
+        cleaned = THEME_ALIASES[cleaned]
+    if cleaned in THEME_REGISTRY:
+        return cleaned
+    if cleaned == "light":
+        return "light"
+    return "dark"
+
+
+def get_theme_spec(theme_key: str) -> dict[str, Any]:
+    """Возвращает описание темы из THEME_REGISTRY по ключу."""
+    return THEME_REGISTRY[resolve_theme_key(theme_key)]
+
+
+def get_effective_palette(theme_key: str) -> dict[str, str]:
+    """Возвращает итоговую цветовую палитру интерфейса с учётом переопределений темы."""
+    spec = get_theme_spec(theme_key)
+    base_pal = dict(THEME_PALETTES[spec["base_mode"]])
+    overrides = spec.get("palette_overrides") or {}
+    if overrides:
+        base_pal.update(overrides)
+    return base_pal
+
+
+def get_effective_card_pastel_palette(theme_key: str) -> tuple[tuple[str, str], ...]:
+    """Возвращает 8-цветную пастельную палитру карточек задач для активной темы."""
+    spec = get_theme_spec(theme_key)
+    custom = spec.get("card_pastel_palette")
+    if custom:
+        return custom
+    return TASK_CARD_PASTEL_PALETTES[spec["base_mode"]]
+
+
+def list_registered_themes(category: Optional[str] = None) -> list[dict[str, Any]]:
+    """Возвращает список зарегистрированных тем (всех или только 'base' / 'festive')."""
+    items = list(THEME_REGISTRY.values())
+    if category is not None:
+        return [it for it in items if it.get("category") == category]
+    return items
+
+
+def list_festive_holiday_groups() -> list[dict[str, Any]]:
+    """Группирует праздничные темы по праздникам с парами Тёмная / Светлая."""
+    groups: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for spec in list_registered_themes(category="festive"):
+        gid = str(spec.get("holiday_group") or spec["key"])
+        if gid not in by_id:
+            grp: dict[str, Any] = {
+                "group_id": gid,
+                "title": spec.get("holiday_title") or spec["name"],
+                "season_label": spec.get("season_label") or "",
+                "description": spec.get("description") or "",
+                "icon_kind": spec.get("icon_kind") or "sparkles",
+                "icon_tone": spec.get("icon_tone") or "teal",
+                "dark": None,
+                "light": None,
+            }
+            by_id[gid] = grp
+            groups.append(grp)
+        if spec["base_mode"] == "Light":
+            by_id[gid]["light"] = spec
+        else:
+            by_id[gid]["dark"] = spec
+    return groups
+
+
+def detect_holiday_theme_for_date(today: Optional[date] = None) -> Optional[dict[str, str]]:
+    """
+    Определяет подходящую праздничную/сезонную тему по календарной дате запуска.
+    Возвращает словарь с group_id, dark_key, light_key, title, banner_text, icon_kind, icon_tone, dismiss_id
+    или None, если текущая дата не попадает ни в одно праздничное окно.
+    """
+    d = today if today is not None else date.today()
+    m, day, y = d.month, d.day, d.year
+
+    # Новый год (15 декабря — 14 января): сезон относится к наступающему/текущему Новому году
+    if (m == 12 and day >= 15) or (m == 1 and day <= 14):
+        ny_year = (y + 1) if m == 12 else y
+        greeting = (
+            f"Скоро Новый {ny_year} год! Включить новогоднее оформление со снегом и гирляндами?"
+            if m == 12
+            else f"С Новым {ny_year} годом! Включить новогоднее оформление со снегом и гирляндами?"
+        )
+        return {
+            "group_id": "new_year",
+            "dark_key": "new_year_dark",
+            "light_key": "new_year_light",
+            "title": "Новый год",
+            "banner_text": greeting,
+            "icon_kind": "snowflake",
+            "icon_tone": "teal",
+            "dismiss_id": f"{ny_year}:new_year",
+        }
+    if m == 2 and 21 <= day <= 24:
+        return {
+            "group_id": "feb23",
+            "dark_key": "feb23_dark",
+            "light_key": "feb23_light",
+            "title": "День защитника Отечества",
+            "banner_text": "День защитника Отечества (23 февраля)! Включить праздничную тему?",
+            "icon_kind": "star",
+            "icon_tone": "olive",
+            "dismiss_id": f"{y}:feb23",
+        }
+    if m == 3 and 6 <= day <= 9:
+        return {
+            "group_id": "march8",
+            "dark_key": "march8_dark",
+            "light_key": "march8_light",
+            "title": "8 Марта",
+            "banner_text": "С 8 Марта! Включить весеннее оформление с цветочными гирляндами и лепестками?",
+            "icon_kind": "flower",
+            "icon_tone": "red",
+            "dismiss_id": f"{y}:march8",
+        }
+    if m == 5 and 7 <= day <= 10:
+        return {
+            "group_id": "may9",
+            "dark_key": "may9_dark",
+            "light_key": "may9_light",
+            "title": "День Победы",
+            "banner_text": "С Днём Победы (9 Мая)! Включить торжественное оформление с георгиевскими лентами?",
+            "icon_kind": "star",
+            "icon_tone": "amber",
+            "dismiss_id": f"{y}:may9",
+        }
+    if m == 6 and 10 <= day <= 13:
+        return {
+            "group_id": "june12",
+            "dark_key": "june12_dark",
+            "light_key": "june12_light",
+            "title": "День России",
+            "banner_text": "С Днём России (12 июня)! Включить праздничную триколор-тему?",
+            "icon_kind": "flag",
+            "icon_tone": "blue",
+            "dismiss_id": f"{y}:june12",
+        }
+    if (m == 9 and day >= 15) or m == 10 or (m == 11 and day <= 15):
+        return {
+            "group_id": "autumn",
+            "dark_key": "autumn_dark",
+            "light_key": "autumn_light",
+            "title": "Золотая осень",
+            "banner_text": "Золотая осень! Включить тёплую осеннюю тему с плавным листопадом?",
+            "icon_kind": "leaf",
+            "icon_tone": "peach",
+            "dismiss_id": f"{y}:autumn",
+        }
+    if m == 12 and 1 <= day <= 4:
+        return {
+            "group_id": "lawyer_day",
+            "dark_key": "lawyer_day_dark",
+            "light_key": "lawyer_day_light",
+            "title": "День юриста",
+            "banner_text": "С профессиональным праздником — Днём юриста (3 декабря)! Включить торжественную тему?",
+            "icon_kind": "scales",
+            "icon_tone": "indigo",
+            "dismiss_id": f"{y}:lawyer_day",
+        }
+    if m == 12 and 11 <= day <= 13:
+        return {
+            "group_id": "constitution",
+            "dark_key": "constitution_dark",
+            "light_key": "constitution_light",
+            "title": "День Конституции РФ",
+            "banner_text": "С Днём Конституции РФ (12 декабря)! Включить торжественное оформление?",
+            "icon_kind": "constitution",
+            "icon_tone": "blue",
+            "dismiss_id": f"{y}:constitution",
+        }
+    return None
+
+
+# -----------------------------------------------------------------------------
+# Высокопроизводительный движок Canvas (Persistent Items — ZERO delete("all") на тиках)
+# -----------------------------------------------------------------------------
+
+def _star5_polygon(cx: float, cy: float, r_outer: float, r_inner: float, rot_deg: float = -90.0) -> list[float]:
+    pts: list[float] = []
+    for i in range(10):
+        ang = math.radians(rot_deg + i * 36.0)
+        rr = r_outer if (i % 2 == 0) else r_inner
+        pts.extend([cx + math.cos(ang) * rr, cy + math.sin(ang) * rr])
+    return pts
+
+
+def _diamond4_polygon(cx: float, cy: float, r: float) -> list[float]:
+    return [
+        cx, cy - r,
+        cx + r * 0.34, cy - r * 0.34,
+        cx + r, cy,
+        cx + r * 0.34, cy + r * 0.34,
+        cx, cy + r,
+        cx - r * 0.34, cy + r * 0.34,
+        cx - r, cy,
+        cx - r * 0.34, cy - r * 0.34,
+    ]
+
+
+def _leaf_polygon(cx: float, cy: float, r: float, rot_deg: float) -> list[float]:
+    raw = (
+        (0.0, -1.15), (0.42, -0.45), (0.95, -0.25), (0.55, 0.25),
+        (0.62, 0.85), (0.0, 0.58), (-0.62, 0.85), (-0.55, 0.25),
+        (-0.95, -0.25), (-0.42, -0.45),
+    )
+    rad = math.radians(rot_deg)
+    cs, sn = math.cos(rad), math.sin(rad)
+    pts: list[float] = []
+    for px, py in raw:
+        pts.extend([cx + (px * cs - py * sn) * r, cy + (px * sn + py * cs) * r])
+    return pts
+
+
+def _build_persistent_perimeter_garland(
+    canvas: tk.Canvas,
+    w: int,
+    h: int,
+    wire_color: str,
+    sprig_color: str,
+    bulb_palette: tuple[tuple[str, str, str], ...],
+    include_sides: bool = True,
+) -> list[dict[str, Any]]:
+    """
+    Создаёт статический провод гирлянды (верх + боковые края окна) и пул постоянных
+    элементов-лампочек, которые в дальнейшем только мягко меняют цвет (itemconfigure) без пересоздания.
+    """
+    is_full = h >= 140
+    top_sag_max = 15.0 if is_full else min(15.0, h * 0.40)
+    span = 132.0 if is_full else 108.0
+    n_spans = max(3, int(math.ceil(w / span)))
+    real_span = w / n_spans
+
+    wire_pts: list[float] = []
+    bulb_coords: list[tuple[float, float, float, float]] = []
+    for s_idx in range(n_spans):
+        x0 = s_idx * real_span
+        for sub in range(7):
+            frac = sub / 6.0
+            if s_idx > 0 and sub == 0:
+                continue
+            bx = x0 + real_span * frac
+            by = 3.0 + math.sin(frac * math.pi) * top_sag_max
+            wire_pts.extend([bx, by])
+            if sub in (1, 3, 5):
+                bulb_coords.append((bx, by, 0.0, 5.2))
+
+    if len(wire_pts) >= 4:
+        canvas.create_line(wire_pts, fill=wire_color, width=2.2, smooth=True)
+        for b_idx, (bx, by, _ox, _oy) in enumerate(bulb_coords):
+            dx = 4.5 if (b_idx % 2 == 0) else -4.5
+            canvas.create_line(bx - dx, by - 2.0, bx + dx, by + 1.8, fill=sprig_color, width=1.4)
+
+    if include_sides and is_full:
+        side_span = 148.0
+        n_v = max(2, int(math.ceil((h - 40) / side_span)))
+        real_v = (h - 28.0) / n_v
+        for side_sign, edge_x in ((1.0, 3.0), (-1.0, float(w - 3))):
+            s_pts: list[float] = []
+            for v_idx in range(n_v):
+                y0 = 14.0 + v_idx * real_v
+                for sub in range(5):
+                    frac = sub / 4.0
+                    if v_idx > 0 and sub == 0:
+                        continue
+                    sy = y0 + real_v * frac
+                    sx = edge_x + side_sign * math.sin(frac * math.pi) * 9.0
+                    s_pts.extend([sx, sy])
+                    if sub == 2:
+                        bulb_coords.append((sx, sy, side_sign * 4.8, 0.0))
+            if len(s_pts) >= 4:
+                canvas.create_line(s_pts, fill=wire_color, width=1.9, smooth=True)
+
+    bulb_items: list[dict[str, Any]] = []
+    for idx, (bx, by, ox, oy) in enumerate(bulb_coords):
+        main_col, dim_col, core_col = bulb_palette[idx % len(bulb_palette)]
+        cx, cy = bx + ox, by + oy
+        canvas.create_rectangle(bx - 1.5, by - 1.2, bx + 1.5, by + 1.8, fill=wire_color, outline="")
+        halo_id = canvas.create_oval(cx - 6.6, cy - 6.6, cx + 6.6, cy + 6.6, fill="", outline=dim_col, width=1.2)
+        body_id = canvas.create_oval(cx - 3.4, cy - 3.4, cx + 3.4, cy + 3.4, fill=main_col, outline=core_col, width=0.9)
+        bulb_items.append(
+            {
+                "idx": idx,
+                "halo_id": halo_id,
+                "body_id": body_id,
+                "main": main_col,
+                "dim": dim_col,
+                "core": core_col,
+                "last_state": -1,
+            }
+        )
+    return bulb_items
+
+
+def _step_persistent_bulbs(canvas: tk.Canvas, bulbs: list[dict[str, Any]], tick: int) -> None:
+    """Мягкое мерцание гирлянды (обновляет только изменившиеся лампочки, без пересоздания)."""
+    if tick > 0 and (tick % 3) != 0:
+        return
+    for b in bulbs:
+        pulse = 0.5 + 0.5 * math.sin(tick * 0.24 + b["idx"] * 0.85)
+        st = 2 if pulse > 0.66 else (1 if pulse > 0.30 else 0)
+        if st == b["last_state"]:
+            continue
+        b["last_state"] = st
+        if st == 2:
+            canvas.itemconfigure(b["body_id"], fill=b["main"], outline=b["core"])
+            canvas.itemconfigure(b["halo_id"], outline=b["main"])
+        elif st == 1:
+            canvas.itemconfigure(b["body_id"], fill=b["main"], outline="")
+            canvas.itemconfigure(b["halo_id"], outline=b["dim"])
+        else:
+            canvas.itemconfigure(b["body_id"], fill=b["dim"], outline="")
+            canvas.itemconfigure(b["halo_id"], outline="")
+
+
+def _step_persistent_particles(
+    canvas: tk.Canvas,
+    w: int,
+    h: int,
+    particles: list[dict[str, Any]],
+    tick: int,
+    direction: int = 1,
+) -> None:
+    """Двигает постоянные Canvas-частицы через быстрый canvas.move() без аллокации и delete."""
+    if tick <= 0:
+        return
+    wf = float(max(240, w))
+    hf = float(max(28, h))
+    for pt in particles:
+        old_x = pt["x"]
+        old_y = pt["y"]
+        new_y = old_y + direction * pt["vy"]
+        new_x = old_x + pt.get("vx", 0.0) + math.sin(tick * 0.08 + pt["phase"]) * pt["sway"]
+
+        if direction > 0 and new_y > hf + 8.0:
+            new_y = -6.0
+            new_x = (new_x + 59.0) % max(10.0, wf)
+        elif direction < 0 and new_y < -8.0:
+            new_y = hf + 6.0
+            new_x = (new_x + 67.0) % max(10.0, wf)
+
+        if new_x < -8.0:
+            new_x = wf + 5.0
+        elif new_x > wf + 8.0:
+            new_x = -5.0
+
+        dx = new_x - old_x
+        dy = new_y - old_y
+        pt["x"] = new_x
+        pt["y"] = new_y
+        for cid in pt["ids"]:
+            canvas.move(cid, dx, dy)
+
+
+def _scaled_count(base_full: int, base_banner: int, w: int, h: int, density: int) -> int:
+    d_scale = clamp_festive_density(density) / 100.0
+    base = base_full if h >= 140 else base_banner
+    return max(8, min(95, int(round(base * d_scale))))
+
+
+# --- 1. Новый год (снег по всему интерфейсу + хвойные гирлянды по границам) ---
+
+def _init_new_year_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20261231 if not is_light else 20261230)
+    cnt = _scaled_count(42, 28, w, h, density)
+    flakes = []
+    for _ in range(cnt):
+        layer = rng.choices((0, 1, 2), weights=(42, 36, 22))[0]
+        flakes.append(
+            {
+                "x": rng.uniform(4.0, float(w - 4)),
+                "y": rng.uniform(4.0, float(h - 4)),
+                "r": (1.8 if layer == 0 else (2.9 if layer == 1 else 4.6)),
+                "vy": (1.15 if layer == 0 else (1.85 if layer == 1 else 2.55)) * rng.uniform(0.85, 1.2),
+                "phase": rng.uniform(0.0, math.tau),
+                "sway": rng.uniform(0.45, 1.25),
+                "layer": layer,
+                "ids": (),
+            }
+        )
+    bulbs_dark = (
+        ("#fbbf24", "#78490a", "#fef3c7"), ("#fb7185", "#7a1c30", "#ffe4e6"),
+        ("#34d399", "#105c43", "#d1fae5"), ("#38bdf8", "#0e4d73", "#e0f2fe"),
+        ("#fef08a", "#716210", "#fefce8"), ("#c084fc", "#4d2378", "#f3e8ff"),
+    )
+    bulbs_light = (
+        ("#d97706", "#f59e0b", "#fef3c7"), ("#e11d48", "#fb7185", "#ffe4e6"),
+        ("#059669", "#34d399", "#d1fae5"), ("#0284c7", "#38bdf8", "#e0f2fe"),
+        ("#7c3aed", "#a78bfa", "#ede9fe"), ("#ea580c", "#fb923c", "#ffedd5"),
+    )
+    return {
+        "particles": flakes,
+        "bulbs": [],
+        "bulb_colors": bulbs_light if is_light else bulbs_dark,
+        "is_light": bool(is_light),
+    }
+
+
+def _build_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+
+    drift_pts: list[float] = [0.0, float(h)]
+    steps = max(14, w // 72)
+    for i in range(steps + 1):
+        px = (w * i) / steps
+        wave = 4.6 + 2.2 * math.sin(i * 1.15) + 1.0 * math.cos(i * 2.1)
+        drift_pts.extend([px, float(h) - wave])
+    drift_pts.extend([float(w), float(h)])
+    canvas.create_polygon(
+        drift_pts,
+        fill="#c8e4fb" if lm else "#163052",
+        outline="#3b82f6" if lm else "#38bdf8",
+        width=1.3,
+    )
+
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h,
+        wire_color="#166534" if lm else "#1f5e45",
+        sprig_color="#22c55e" if lm else "#34d399",
+        bulb_palette=state["bulb_colors"],
+        include_sides=True,
+    )
+
+    c0 = "#60a5fa" if lm else "#9cc3e8"
+    c1 = "#2563eb" if lm else "#dbeafe"
+    c2_line = "#0284c7" if lm else "#f8fafc"
+    c2_core = "#ffffff"
+    for fl in state["particles"]:
+        fx, fy, fr, layer = fl["x"], fl["y"], fl["r"], int(fl["layer"])
+        if layer == 0:
+            fl["ids"] = (canvas.create_oval(fx - fr, fy - fr, fx + fr, fy + fr, fill=c0, outline=""),)
+        elif layer == 1:
+            fl["ids"] = (canvas.create_oval(fx - fr, fy - fr, fx + fr, fy + fr, fill=c1, outline=c2_core if lm else "", width=0.7),)
+        else:
+            ids = []
+            for deg in (0, 60, 120):
+                rad = math.radians(deg)
+                dx, dy = math.cos(rad) * fr, math.sin(rad) * fr
+                ids.append(canvas.create_line(fx - dx, fy - dy, fx + dx, fy + dy, fill=c2_line, width=1.4))
+            ids.append(canvas.create_oval(fx - 1.3, fy - 1.3, fx + 1.3, fy + 1.3, fill=c2_core, outline=c2_line, width=0.6))
+            fl["ids"] = tuple(ids)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1)
+
+
+# --- 2. 23 Февраля — День защитника Отечества ---
+
+def _init_feb23_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20260223)
+    cnt = _scaled_count(36, 22, w, h, density)
+    sparks = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "r": rng.uniform(2.4, 4.8), "vy": rng.uniform(0.85, 1.85), "vx": rng.uniform(-0.35, 0.35),
+            "phase": rng.uniform(0.0, math.tau), "sway": 0.45,
+            "is_star": rng.random() < 0.42, "ci": rng.randint(0, 2), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (("#fbbf24", "#78490a", "#fef3c7"), ("#ef4444", "#7f1d1d", "#fee2e2"), ("#a3e635", "#3f6212", "#ecfccb"))
+    bulbs_light = (("#b45309", "#d97706", "#fef3c7"), ("#b91c1c", "#dc2626", "#fee2e2"), ("#3f6212", "#65a30d", "#ecfccb"))
+    return {"particles": sparks, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_feb23_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    gold = "#b45309" if lm else "#fbbf24"
+    crimson = "#b91c1c" if lm else "#f87171"
+    olive = "#3f6212" if lm else "#a3e635"
+
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color="#4d5d33", sprig_color=gold, bulb_palette=state["bulb_colors"], include_sides=True
+    )
+    canvas.create_rectangle(0, h - 5, w, h, fill="#3f5228" if lm else "#29381d", outline="")
+    canvas.create_line(0, h - 5, w, h - 5, fill=gold, width=1.6)
+    for sx, sy in ((20.0, 20.0), (float(w - 20), 20.0), (20.0, float(h - 16)), (float(w - 20), float(h - 16))):
+        if h >= 140 or sy < h:
+            canvas.create_polygon(_star5_polygon(sx, sy, 8.0, 3.4), fill=crimson, outline=gold, width=1.2)
+
+    cols = (gold, crimson, olive)
+    for sp in state["particles"]:
+        col, fx, fy, fr = cols[sp["ci"] % 3], sp["x"], sp["y"], sp["r"]
+        if sp["is_star"]:
+            sp["ids"] = (canvas.create_polygon(_star5_polygon(fx, fy, fr + 1.5, (fr + 1.5) * 0.44), fill=col, outline=""),)
+        else:
+            sp["ids"] = (canvas.create_oval(fx - fr * 0.65, fy - fr * 0.65, fx + fr * 0.65, fy + fr * 0.65, fill=col, outline=""),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_feb23_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1)
+
+
+# --- 3. 8 Марта — Международный женский день ---
+
+def _init_march8_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20260308)
+    cnt = _scaled_count(40, 24, w, h, density)
+    petals = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "rx": rng.uniform(3.4, 5.8), "ry": rng.uniform(2.0, 3.4),
+            "vy": rng.uniform(0.95, 1.95), "phase": rng.uniform(0.0, math.tau),
+            "sway": rng.uniform(0.75, 1.65), "ci": rng.randint(0, 4), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (
+        ("#f472b6", "#831843", "#fce7f3"), ("#facc15", "#713f12", "#fef9c3"),
+        ("#c084fc", "#581c87", "#f3e8ff"), ("#fb7185", "#881337", "#ffe4e6"), ("#4ade80", "#14532d", "#dcfce7"),
+    )
+    bulbs_light = (
+        ("#db2777", "#f472b6", "#fce7f3"), ("#ca8a04", "#eab308", "#fef9c3"),
+        ("#9333ea", "#c084fc", "#f3e8ff"), ("#e11d48", "#fb7185", "#ffe4e6"), ("#16a34a", "#4ade80", "#dcfce7"),
+    )
+    return {"particles": petals, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_march8_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h,
+        wire_color="#15803d" if lm else "#226e45",
+        sprig_color="#4ade80" if lm else "#34d399",
+        bulb_palette=state["bulb_colors"],
+        include_sides=True,
+    )
+    canvas.create_line(0, h - 3, w, h - 3, fill="#ec4899" if lm else "#f472b6", width=2.2)
+    cols = ("#ec4899", "#f43f5e", "#a855f7", "#eab308", "#fb923c") if lm else ("#f9a8d4", "#fda4af", "#d8b4fe", "#fde047", "#fdba74")
+    for pt in state["particles"]:
+        col, fx, fy, rx, ry = cols[pt["ci"] % 5], pt["x"], pt["y"], pt["rx"], pt["ry"]
+        pt["ids"] = (canvas.create_oval(fx - rx, fy - ry, fx + rx, fy + ry, fill=col, outline=""),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_march8_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1)
+
+
+# --- 4. 9 Мая — День Победы ---
+
+def _init_may9_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20260509)
+    cnt = _scaled_count(42, 24, w, h, density)
+    sparks = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "r": rng.uniform(2.2, 4.4), "vy": rng.uniform(0.95, 2.1),
+            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.3, 0.95),
+            "is_star": rng.random() < 0.40, "ci": rng.randint(0, 2), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (("#f97316", "#7c2d12", "#ffedd5"), ("#fbbf24", "#78350f", "#fef3c7"), ("#ef4444", "#7f1d1d", "#fee2e2"))
+    bulbs_light = (("#ea580c", "#f97316", "#ffedd5"), ("#d97706", "#f59e0b", "#fef3c7"), ("#dc2626", "#ef4444", "#fee2e2"))
+    return {"particles": sparks, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_may9_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    for idx, rcol in enumerate(("#18181b", "#f97316", "#18181b", "#f97316", "#18181b")):
+        canvas.create_line(0, 1 + idx * 1.4, w, 1 + idx * 1.4, fill=rcol, width=1.5)
+        canvas.create_line(0, h - 1 - idx * 1.4, w, h - 1 - idx * 1.4, fill=rcol, width=1.5)
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color="#9a3412" if lm else "#b45309", sprig_color="#f59e0b",
+        bulb_palette=state["bulb_colors"], include_sides=True,
+    )
+    star_fill = "#dc2626" if lm else "#ef4444"
+    for sx, sy in ((22.0, 22.0), (float(w - 22), 22.0), (22.0, float(h - 18)), (float(w - 22), float(h - 18))):
+        if h >= 140 or sy < h:
+            canvas.create_polygon(_star5_polygon(sx, sy, 8.2, 3.5), fill=star_fill, outline="#fbbf24", width=1.2)
+    cols = ("#ea580c", "#d97706", "#dc2626") if lm else ("#fbbf24", "#fb923c", "#f87171")
+    for sp in state["particles"]:
+        col, fx, fy, fr = cols[sp["ci"] % 3], sp["x"], sp["y"], sp["r"]
+        if sp["is_star"]:
+            sp["ids"] = (canvas.create_polygon(_star5_polygon(fx, fy, fr + 1.3, (fr + 1.3) * 0.45), fill=col, outline=""),)
+        else:
+            sp["ids"] = (
+                canvas.create_line(fx - fr, fy, fx + fr, fy, fill=col, width=1.4),
+                canvas.create_line(fx, fy - fr, fx, fy + fr, fill=col, width=1.4),
+            )
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_may9_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1)
+
+
+# --- 5. 12 Июня — День России ---
+
+def _init_june12_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20260612)
+    cnt = _scaled_count(40, 24, w, h, density)
+    ribbons = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "len": rng.uniform(5.5, 9.5), "ang": rng.uniform(0.0, math.pi),
+            "vy": rng.uniform(0.95, 2.0), "phase": rng.uniform(0.0, math.tau),
+            "sway": rng.uniform(0.6, 1.4), "ci": rng.randint(0, 2), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (("#f8fafc", "#64748b", "#ffffff"), ("#3b82f6", "#1e3a8a", "#dbeafe"), ("#ef4444", "#7f1d1d", "#fee2e2"))
+    bulbs_light = (("#475569", "#94a3b8", "#ffffff"), ("#1d4ed8", "#3b82f6", "#dbeafe"), ("#dc2626", "#ef4444", "#fee2e2"))
+    return {"particles": ribbons, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_june12_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    for idx, tcol in enumerate(("#cbd5e1" if lm else "#f8fafc", "#2563eb", "#dc2626")):
+        canvas.create_line(0, 1.5 + idx * 2.2, w, 1.5 + idx * 2.2, fill=tcol, width=2.2)
+        canvas.create_line(0, h - 1.5 - idx * 2.2, w, h - 1.5 - idx * 2.2, fill=tcol, width=2.2)
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color="#1d4ed8" if lm else "#3b82f6", sprig_color="#dc2626" if lm else "#f87171",
+        bulb_palette=state["bulb_colors"], include_sides=True,
+    )
+    cols = ("#64748b", "#1d4ed8", "#dc2626") if lm else ("#f8fafc", "#60a5fa", "#f87171")
+    for rb in state["particles"]:
+        col, fx, fy, ln, ang = cols[rb["ci"] % 3], rb["x"], rb["y"], rb["len"], rb["ang"]
+        dx, dy = math.cos(ang) * ln * 0.5, math.sin(ang) * ln * 0.5
+        rb["ids"] = (canvas.create_line(fx - dx, fy - dy, fx + dx, fy + dy, fill=col, width=2.5),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_june12_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1)
+
+
+# --- 6. Золотая осень (плавный осенний листопад + тёплые огоньки по границам) ---
+
+def _init_autumn_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20261015)
+    cnt = _scaled_count(38, 22, w, h, density)
+    leaves = [
+        {
+            "x": rng.uniform(8.0, float(w - 8)), "y": rng.uniform(8.0, float(h - 8)),
+            "r": rng.uniform(4.2, 6.8), "rot": rng.uniform(0.0, 360.0),
+            "vy": rng.uniform(0.95, 1.95), "phase": rng.uniform(0.0, math.tau),
+            "sway": rng.uniform(0.85, 1.85), "ci": rng.randint(0, 4), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (
+        ("#f59e0b", "#78350f", "#fef3c7"), ("#ea580c", "#7c2d12", "#ffedd5"),
+        ("#ef4444", "#7f1d1d", "#fee2e2"), ("#facc15", "#713f12", "#fef9c3"),
+    )
+    bulbs_light = (
+        ("#d97706", "#f59e0b", "#fef3c7"), ("#c2410c", "#ea580c", "#ffedd5"),
+        ("#b91c1c", "#ef4444", "#fee2e2"), ("#a16207", "#eab308", "#fef9c3"),
+    )
+    return {"particles": leaves, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_autumn_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h,
+        wire_color="#92400e" if lm else "#78350f",
+        sprig_color="#ea580c" if lm else "#f59e0b",
+        bulb_palette=state["bulb_colors"],
+        include_sides=True,
+    )
+    canvas.create_rectangle(0, h - 4, w, h, fill="#d97706" if lm else "#78350f", outline="")
+    cols = ("#d97706", "#ea580c", "#dc2626", "#ca8a04", "#9a3412") if lm else ("#fbbf24", "#fb923c", "#f87171", "#fde047", "#fdba74")
+    edge = "#7c2d12" if lm else "#fef3c7"
+    for lf in state["particles"]:
+        col = cols[lf["ci"] % 5]
+        lf["ids"] = (canvas.create_polygon(_leaf_polygon(lf["x"], lf["y"], lf["r"], lf["rot"]), fill=col, outline=edge, width=0.6),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_autumn_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1)
+
+
+# --- 7. 3 Декабря — День юриста ---
+
+def _init_lawyer_day_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20261203)
+    cnt = _scaled_count(36, 22, w, h, density)
+    glints = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "r": rng.uniform(2.6, 5.0), "vy": rng.uniform(0.75, 1.55),
+            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.3, 0.85),
+            "ci": rng.randint(0, 2), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (("#fbbf24", "#78490a", "#fef3c7"), ("#818cf8", "#312e81", "#e0e7ff"), ("#fde047", "#713f12", "#fefce8"))
+    bulbs_light = (("#b45309", "#d97706", "#fef3c7"), ("#4338ca", "#6366f1", "#e0e7ff"), ("#ca8a04", "#eab308", "#fefce8"))
+    return {"particles": glints, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_lawyer_day_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    gold = "#b45309" if lm else "#fbbf24"
+    indigo = "#4338ca" if lm else "#818cf8"
+    canvas.create_rectangle(2, 2, w - 2, h - 2, outline=gold, width=1.8)
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color=indigo, sprig_color=gold, bulb_palette=state["bulb_colors"], include_sides=True
+    )
+    cols = ("#b45309", "#4338ca", "#ca8a04") if lm else ("#fbbf24", "#a5b4fc", "#fde68a")
+    for gl in state["particles"]:
+        gl["ids"] = (canvas.create_polygon(_diamond4_polygon(gl["x"], gl["y"], gl["r"]), fill=cols[gl["ci"] % 3], outline=""),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_lawyer_day_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1)
+
+
+# --- 8. 12 Декабря — День Конституции РФ (триколор + золотой орнамент и сияние) ---
+
+def _init_constitution_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20261212)
+    cnt = _scaled_count(38, 22, w, h, density)
+    sparks = [
+        {
+            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
+            "r": rng.uniform(2.5, 4.8), "vy": rng.uniform(0.75, 1.65),
+            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.35, 0.9),
+            "ci": rng.randint(0, 3), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (
+        ("#fbbf24", "#78490a", "#fef3c7"), ("#f8fafc", "#64748b", "#ffffff"),
+        ("#3b82f6", "#1e3a8a", "#dbeafe"), ("#ef4444", "#7f1d1d", "#fee2e2"),
+    )
+    bulbs_light = (
+        ("#b45309", "#d97706", "#fef3c7"), ("#475569", "#94a3b8", "#ffffff"),
+        ("#1d4ed8", "#3b82f6", "#dbeafe"), ("#dc2626", "#ef4444", "#fee2e2"),
+    )
+    return {"particles": sparks, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_constitution_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    gold = "#b45309" if lm else "#fbbf24"
+    # Золотой контур + полосы триколора по верхней и нижней границам
+    for idx, tcol in enumerate(("#cbd5e1" if lm else "#f8fafc", "#2563eb", "#dc2626")):
+        canvas.create_line(0, 1.5 + idx * 2.0, w, 1.5 + idx * 2.0, fill=tcol, width=2.0)
+        canvas.create_line(0, h - 1.5 - idx * 2.0, w, h - 1.5 - idx * 2.0, fill=tcol, width=2.0)
+    canvas.create_rectangle(3, 8, w - 3, h - 8, outline=gold, width=1.4)
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color=gold, sprig_color="#2563eb" if lm else "#60a5fa",
+        bulb_palette=state["bulb_colors"], include_sides=True,
+    )
+    cols = ("#b45309", "#1d4ed8", "#dc2626", "#ca8a04") if lm else ("#fbbf24", "#93c5fd", "#f87171", "#fde68a")
+    for sp in state["particles"]:
+        sp["ids"] = (canvas.create_polygon(_diamond4_polygon(sp["x"], sp["y"], sp["r"]), fill=cols[sp["ci"] % 4], outline=""),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_constitution_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1)
+
+
+# --- 9. Ведомственная / Торжественная (строгая золотая окантовка и деликатное сияние) ---
+
+def _init_official_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    rng = random.Random(20260777)
+    cnt = _scaled_count(28, 18, w, h, density)
+    sparks = [
+        {
+            "x": rng.uniform(8.0, float(w - 8)), "y": rng.uniform(8.0, float(h - 8)),
+            "r": rng.uniform(2.0, 4.0), "vy": rng.uniform(0.55, 1.25),
+            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.2, 0.6),
+            "ci": rng.randint(0, 2), "ids": (),
+        }
+        for _ in range(cnt)
+    ]
+    bulbs_dark = (("#fbbf24", "#78490a", "#fef3c7"), ("#34d399", "#065f46", "#d1fae5"), ("#fde68a", "#713f12", "#fefce8"))
+    bulbs_light = (("#b45309", "#d97706", "#fef3c7"), ("#047857", "#10b981", "#d1fae5"), ("#9f1239", "#e11d48", "#ffe4e6"))
+    return {"particles": sparks, "bulbs": [], "bulb_colors": bulbs_light if is_light else bulbs_dark, "is_light": bool(is_light)}
+
+
+def _build_official_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+    gold = "#b45309" if lm else "#fbbf24"
+    emerald = "#047857" if lm else "#10b981"
+    canvas.create_rectangle(2, 2, w - 2, h - 2, outline=gold, width=2.0)
+    canvas.create_rectangle(6, 6, w - 6, h - 6, outline=emerald, width=1.0)
+    state["bulbs"] = _build_persistent_perimeter_garland(
+        canvas, w, h, wire_color=emerald, sprig_color=gold, bulb_palette=state["bulb_colors"], include_sides=True
+    )
+    cols = ("#b45309", "#047857", "#9f1239") if lm else ("#fbbf24", "#34d399", "#fde68a")
+    for sp in state["particles"]:
+        sp["ids"] = (canvas.create_polygon(_diamond4_polygon(sp["x"], sp["y"], sp["r"]), fill=cols[sp["ci"] % 3], outline=""),)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_official_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1)
+
+
+# Регистрация всех 9 высокопроизводительных праздничных движков
+register_festive_effect("new_year", _init_new_year_effect_state, _build_new_year_scene, _step_new_year_scene)
+register_festive_effect("feb23", _init_feb23_effect_state, _build_feb23_scene, _step_feb23_scene)
+register_festive_effect("march8", _init_march8_effect_state, _build_march8_scene, _step_march8_scene)
+register_festive_effect("may9", _init_may9_effect_state, _build_may9_scene, _step_may9_scene)
+register_festive_effect("june12", _init_june12_effect_state, _build_june12_scene, _step_june12_scene)
+register_festive_effect("autumn", _init_autumn_effect_state, _build_autumn_scene, _step_autumn_scene)
+register_festive_effect("lawyer_day", _init_lawyer_day_effect_state, _build_lawyer_day_scene, _step_lawyer_day_scene)
+register_festive_effect("constitution", _init_constitution_effect_state, _build_constitution_scene, _step_constitution_scene)
+register_festive_effect("official", _init_official_effect_state, _build_official_scene, _step_official_scene)
+
+
+def _make_dark_palette(
+    app_bg: str, surf_bg: str, surf_bd: str, div_bg: str, stat_bg: str,
+    inp_bg: str, inp_bd: str, tree_bg: str, head_bg: str, head_act: str,
+    sel_bg: str, alt_bg: str, card_bg: str, card_hov: str, card_act: str,
+    acc_bd: str, scroll_bg: str, item_bg: str, opt_btn: str, opt_hov: str,
+) -> dict[str, str]:
+    return {
+        "app_bg": app_bg, "surface_bg": surf_bg, "surface_border": surf_bd,
+        "divider_bg": div_bg, "status_bg": stat_bg, "input_bg": inp_bg,
+        "input_border": inp_bd, "tree_bg": tree_bg, "tree_field_bg": tree_bg,
+        "tree_head_bg": head_bg, "tree_head_active": head_act, "tree_sel_bg": sel_bg,
+        "row_alt_bg": alt_bg, "card_bg": card_bg, "card_hover_bg": card_hov,
+        "card_border": surf_bd, "card_hover_border": acc_bd,
+        "card_active_border": acc_bd, "card_active_bg": card_act,
+        "scroll_bg": scroll_bg, "log_bg": item_bg, "item_bg": item_bg,
+        "item_border": surf_bd, "opt_fg": item_bg, "opt_btn": opt_btn,
+        "opt_btn_hover": opt_hov, "opt_border": inp_bd,
+        "opt_dropdown_fg": card_bg, "opt_dropdown_hover": sel_bg,
+        "menu_bg": card_bg, "menu_active_bg": sel_bg,
+    }
+
+
+def _make_light_palette(
+    app_bg: str, surf_bg: str, surf_bd: str, div_bg: str, stat_bg: str,
+    inp_bd: str, head_bg: str, head_act: str, sel_bg: str, sel_fg: str,
+    alt_bg: str, card_hov: str, card_act: str, acc_bd: str, scroll_bg: str,
+    opt_btn: str, opt_hov: str,
+) -> dict[str, str]:
+    return {
+        "app_bg": app_bg, "surface_bg": surf_bg, "surface_border": surf_bd,
+        "divider_bg": div_bg, "status_bg": stat_bg, "input_bg": "#ffffff",
+        "input_border": inp_bd, "tree_bg": "#ffffff", "tree_field_bg": "#ffffff",
+        "tree_head_bg": head_bg, "tree_head_active": head_act,
+        "tree_sel_bg": sel_bg, "tree_sel_fg": sel_fg, "row_alt_bg": alt_bg,
+        "card_bg": surf_bg, "card_hover_bg": card_hov, "card_border": surf_bd,
+        "card_hover_border": acc_bd, "card_active_border": acc_bd,
+        "card_active_bg": card_act, "scroll_bg": scroll_bg,
+        "log_bg": "#ffffff", "item_bg": "#ffffff", "item_border": surf_bd,
+        "opt_fg": "#ffffff", "opt_btn": opt_btn, "opt_btn_hover": opt_hov,
+        "opt_border": inp_bd, "opt_dropdown_fg": "#ffffff",
+        "opt_dropdown_hover": card_hov, "menu_bg": "#ffffff",
+        "menu_active_bg": sel_bg, "menu_active_fg": sel_fg,
+    }
+
+
+# Базовые темы (2)
+register_theme(
+    "dark",
+    {
+        "name": "Тёмная", "short_label": "Тёмная", "category": "base", "base_mode": "Dark",
+        "description": "Классическая тёмная палитра Executive Legal без праздничной анимации",
+        "icon_kind": "moon", "icon_tone": "amber", "swatches": ("#0b1018", "#131a26", "#2563eb", "#172438"),
+    },
+)
+register_theme(
+    "light",
+    {
+        "name": "Светлая", "short_label": "Светлая", "category": "base", "base_mode": "Light",
+        "description": "Классическая светлая нейтрально-пастельная палитра без праздничной анимации",
+        "icon_kind": "sun", "icon_tone": "amber", "swatches": ("#e6edf6", "#f8fafd", "#2563eb", "#e8f1fc"),
+    },
+)
+
+# 1. Новый год (Тёмная + Светлая)
+register_theme(
+    "new_year_dark",
+    {
+        "name": "Новогодняя (тёмная)", "short_label": "Новый год",
+        "holiday_group": "new_year", "holiday_title": "Новый год",
+        "category": "festive", "base_mode": "Dark", "season_label": "Декабрь — Январь",
+        "description": "Снегопад по всему интерфейсу, мерцающие хвойные гирлянды по границам и зимняя сапфировая палитра",
+        "icon_kind": "snowflake", "icon_tone": "teal", "festive_effect": "new_year",
+        "version_suffix": " ❄", "header_accent": "#38bdf8",
+        "swatches": ("#061426", "#0d223d", "#38bdf8", "#fbbf24"),
+        "pill_colors": ("#12345c", "#38bdf8", "#fde68a"),
+        "btn_theme_colors": ("#103054", "#184678", "#38bdf8", "#e0f2fe"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["new_year_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#061426", "#0d213b", "#2d5788", "#1f4068", "#08192e", "#0a1c33", "#38689e",
+            "#0d2038", "#143054", "#1d4270", "#1c4e80", "#112845", "#122742", "#193559",
+            "#163b66", "#38bdf8", "#08182d", "#132a47", "#1d3f69", "#28558c",
+        ),
+    },
+)
+register_theme(
+    "new_year_light",
+    {
+        "name": "Новогодняя (светлая)", "short_label": "Новый год",
+        "holiday_group": "new_year", "holiday_title": "Новый год",
+        "category": "festive", "base_mode": "Light", "season_label": "Декабрь — Январь",
+        "description": "Снегопад по всему интерфейсу, мерцающие хвойные гирлянды по границам и морозно-голубая палитра",
+        "icon_kind": "snowflake", "icon_tone": "blue", "festive_effect": "new_year",
+        "version_suffix": " ❄", "header_accent": "#0284c7",
+        "swatches": ("#cfe8fc", "#eff8ff", "#0284c7", "#d97706"),
+        "pill_colors": ("#cce8fc", "#0284c7", "#0369a1"),
+        "btn_theme_colors": ("#d4ecfd", "#b8dffb", "#0284c7", "#0c4a6e"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["new_year_light"],
+        "palette_overrides": _make_light_palette(
+            "#cfe7fc", "#f0f8ff", "#8cc0ea", "#a6cef0", "#c2dff9", "#7ab3e3",
+            "#d9ecfc", "#c2e0fa", "#bddffc", "#0c4a6e", "#e7f3fe", "#dceefc",
+            "#cae5fb", "#0284c7", "#dfeffd", "#cde5fa", "#b4d8f7",
+        ),
+    },
+)
+
+# 2. День защитника Отечества — 23 Февраля (Тёмная + Светлая)
+register_theme(
+    "feb23_dark",
+    {
+        "name": "День защитника Отечества (тёмная)", "short_label": "23 Февраля",
+        "holiday_group": "feb23", "holiday_title": "День защитника Отечества",
+        "category": "festive", "base_mode": "Dark", "season_label": "23 февраля",
+        "description": "Парадная оливково-золотая палитра, звёздные гирлянды по границам и восходящие искры",
+        "icon_kind": "star", "icon_tone": "olive", "festive_effect": "feb23",
+        "version_suffix": " ★", "header_accent": "#eab308",
+        "swatches": ("#0d180e", "#162618", "#eab308", "#ef4444"),
+        "pill_colors": ("#273b1d", "#eab308", "#fde68a"),
+        "btn_theme_colors": ("#21331a", "#304a26", "#a3e635", "#ecfccb"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["feb23_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#0d180e", "#162618", "#3e5e41", "#2c452f", "#101e12", "#122114", "#4b704e",
+            "#152417", "#1f3422", "#2a472e", "#305232", "#1a2d1d", "#1c2f1f", "#253e29",
+            "#2a4a2d", "#eab308", "#101e13", "#1d3221", "#2b4730", "#3a5e40",
+        ),
+    },
+)
+register_theme(
+    "feb23_light",
+    {
+        "name": "День защитника Отечества (светлая)", "short_label": "23 Февраля",
+        "holiday_group": "feb23", "holiday_title": "День защитника Отечества",
+        "category": "festive", "base_mode": "Light", "season_label": "23 февраля",
+        "description": "Светлая оливково-латунная палитра, звёздные гирлянды по границам и золотые искры",
+        "icon_kind": "star", "icon_tone": "olive", "festive_effect": "feb23",
+        "version_suffix": " ★", "header_accent": "#65a30d",
+        "swatches": ("#dae8d5", "#f3f9f0", "#65a30d", "#b45309"),
+        "pill_colors": ("#e2eed4", "#65a30d", "#365314"),
+        "btn_theme_colors": ("#e3efd9", "#cfe4bf", "#65a30d", "#365314"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["feb23_light"],
+        "palette_overrides": _make_light_palette(
+            "#dae8d5", "#f4faf1", "#a2bf99", "#b7cfa9", "#cde0c6", "#90b086",
+            "#e1ede0", "#cfe0cc", "#cde3c1", "#264210", "#ebf4e8", "#e2efe0",
+            "#d2e6c9", "#4d7c0f", "#e5f0e1", "#d4e6cf", "#bfd8b8",
+        ),
+    },
+)
+
+# 3. 8 Марта — Международный женский день (Тёмная + Светлая)
+register_theme(
+    "march8_dark",
+    {
+        "name": "8 Марта (тёмная)", "short_label": "8 Марта",
+        "holiday_group": "march8", "holiday_title": "Международный женский день",
+        "category": "festive", "base_mode": "Dark", "season_label": "8 марта",
+        "description": "Весенняя сливово-розовая палитра, цветочные гирлянды по границам и кружащие лепестки",
+        "icon_kind": "flower", "icon_tone": "red", "festive_effect": "march8",
+        "version_suffix": " ❀", "header_accent": "#f472b6",
+        "swatches": ("#1e0e1c", "#2e162b", "#f472b6", "#facc15"),
+        "pill_colors": ("#4a1d3f", "#f472b6", "#fbcfe8"),
+        "btn_theme_colors": ("#421a38", "#5c264f", "#f472b6", "#fce7f3"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["march8_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#1e0e1c", "#2c162a", "#63355f", "#4a2747", "#231121", "#261224", "#754070",
+            "#291427", "#3a1e38", "#4d284a", "#5e2b57", "#31192f", "#331a31", "#42223f",
+            "#52274e", "#f472b6", "#221120", "#361c34", "#4f2a4c", "#663762",
+        ),
+    },
+)
+register_theme(
+    "march8_light",
+    {
+        "name": "8 Марта (светлая)", "short_label": "8 Марта",
+        "holiday_group": "march8", "holiday_title": "Международный женский день",
+        "category": "festive", "base_mode": "Light", "season_label": "8 марта",
+        "description": "Воздушная весенне-цветочная палитра, цветочные гирлянды по границам и падающие лепестки",
+        "icon_kind": "flower", "icon_tone": "red", "festive_effect": "march8",
+        "version_suffix": " ❀", "header_accent": "#db2777",
+        "swatches": ("#f7d9ea", "#fff5fa", "#db2777", "#ca8a04"),
+        "pill_colors": ("#fbd9ec", "#db2777", "#9d174d"),
+        "btn_theme_colors": ("#fce0ef", "#f8c5e2", "#db2777", "#831843"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["march8_light"],
+        "palette_overrides": _make_light_palette(
+            "#f7daea", "#fff5fa", "#dc9fc0", "#e6b8d1", "#f0cce0", "#cf8eb2",
+            "#fae2ef", "#f4cce1", "#f8c3e0", "#831843", "#fdedf5", "#fae2ef",
+            "#f6cee4", "#db2777", "#fae6f1", "#f3d1e4", "#eabbd5",
+        ),
+    },
+)
+
+# 4. 9 Мая — День Победы (Тёмная + Светлая)
+register_theme(
+    "may9_dark",
+    {
+        "name": "День Победы (тёмная)", "short_label": "9 Мая",
+        "holiday_group": "may9", "holiday_title": "День Победы",
+        "category": "festive", "base_mode": "Dark", "season_label": "9 мая",
+        "description": "Торжественная палитра, георгиевские ленты и звёзды по границам, золотые искры салюта",
+        "icon_kind": "star", "icon_tone": "amber", "festive_effect": "may9",
+        "version_suffix": " ★", "header_accent": "#f97316",
+        "swatches": ("#1c120e", "#2b1c16", "#f97316", "#ef4444"),
+        "pill_colors": ("#4a2214", "#f97316", "#fed7aa"),
+        "btn_theme_colors": ("#421f14", "#5c2c1d", "#f97316", "#ffedd5"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["may9_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#1c120e", "#2a1b15", "#694530", "#4f3424", "#211510", "#241712", "#7d523a",
+            "#261914", "#38251d", "#4c3227", "#63361f", "#2f1f18", "#302019", "#402b22",
+            "#54301e", "#f97316", "#201410", "#33221a", "#4d3325", "#664431",
+        ),
+    },
+)
+register_theme(
+    "may9_light",
+    {
+        "name": "День Победы (светлая)", "short_label": "9 Мая",
+        "holiday_group": "may9", "holiday_title": "День Победы",
+        "category": "festive", "base_mode": "Light", "season_label": "9 мая",
+        "description": "Торжественная светлая палитра, георгиевские ленты и звёзды по границам, искры салюта",
+        "icon_kind": "star", "icon_tone": "peach", "festive_effect": "may9",
+        "version_suffix": " ★", "header_accent": "#ea580c",
+        "swatches": ("#f5e0cf", "#fff8f1", "#ea580c", "#dc2626"),
+        "pill_colors": ("#feddc2", "#ea580c", "#9a3412"),
+        "btn_theme_colors": ("#fee4ce", "#fccca4", "#ea580c", "#7c2d12"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["may9_light"],
+        "palette_overrides": _make_light_palette(
+            "#f5e1d0", "#fff8f2", "#d9af8c", "#e4c2a6", "#edd4bf", "#cc9c76",
+            "#f8e7d9", "#f2d6be", "#fbcfae", "#7c2d12", "#fcf1e8", "#f9e6d6",
+            "#f7d7bc", "#ea580c", "#f8ebe0", "#f1dac6", "#e6c4a8",
+        ),
+    },
+)
+
+# 5. 12 Июня — День России (Тёмная + Светлая)
+register_theme(
+    "june12_dark",
+    {
+        "name": "День России (тёмная)", "short_label": "12 Июня",
+        "holiday_group": "june12", "holiday_title": "День России",
+        "category": "festive", "base_mode": "Dark", "season_label": "12 июня",
+        "description": "Сапфирово-рубиновая палитра, триколор-гирлянда по границам и праздничное конфетти",
+        "icon_kind": "flag", "icon_tone": "blue", "festive_effect": "june12",
+        "version_suffix": " ✦", "header_accent": "#3b82f6",
+        "swatches": ("#0a162b", "#132545", "#3b82f6", "#ef4444"),
+        "pill_colors": ("#193669", "#60a5fa", "#fecdd3"),
+        "btn_theme_colors": ("#152f5c", "#1f4280", "#60a5fa", "#e0f2fe"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["june12_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#0a162b", "#132545", "#355894", "#26406e", "#0d1b36", "#0f203d", "#406ab0",
+            "#112240", "#1b335e", "#264680", "#275394", "#162a4d", "#172d52", "#203b6b",
+            "#204580", "#60a5fa", "#0e1d38", "#182f57", "#27457a", "#355ca1",
+        ),
+    },
+)
+register_theme(
+    "june12_light",
+    {
+        "name": "День России (светлая)", "short_label": "12 Июня",
+        "holiday_group": "june12", "holiday_title": "День России",
+        "category": "festive", "base_mode": "Light", "season_label": "12 июня",
+        "description": "Светлая небесно-жемчужная палитра, триколор-гирлянда по границам и праздничное конфетти",
+        "icon_kind": "flag", "icon_tone": "blue", "festive_effect": "june12",
+        "version_suffix": " ✦", "header_accent": "#1d4ed8",
+        "swatches": ("#d7e5fa", "#f5f9ff", "#1d4ed8", "#dc2626"),
+        "pill_colors": ("#d1e2fc", "#2563eb", "#1e3a8a"),
+        "btn_theme_colors": ("#d8e7fe", "#bed6fd", "#2563eb", "#1e3a8a"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["june12_light"],
+        "palette_overrides": _make_light_palette(
+            "#d8e6fa", "#f5f9ff", "#98b6e6", "#afc8ee", "#cadbf6", "#84a6de",
+            "#e0ecfb", "#cadcf8", "#c2d9fc", "#1e3a8a", "#ebf3fd", "#dfecfc",
+            "#cee2fc", "#1d4ed8", "#e4eefb", "#d3e3f9", "#bcd4f6",
+        ),
+    },
+)
+
+# 6. Золотая осень (Тёмная + Светлая)
+register_theme(
+    "autumn_dark",
+    {
+        "name": "Золотая осень (тёмная)", "short_label": "Осень",
+        "holiday_group": "autumn", "holiday_title": "Золотая осень",
+        "category": "festive", "base_mode": "Dark", "season_label": "Сентябрь — Ноябрь",
+        "description": "Янтарно-медная палитра, осенние ветви с тёплыми огоньками по границам и плавный листопад",
+        "icon_kind": "leaf", "icon_tone": "peach", "festive_effect": "autumn",
+        "version_suffix": " 🍂", "header_accent": "#f59e0b",
+        "swatches": ("#1c130a", "#2b1d10", "#f59e0b", "#ea580c"),
+        "pill_colors": ("#4a2c12", "#f59e0b", "#fef3c7"),
+        "btn_theme_colors": ("#402610", "#593516", "#f59e0b", "#fef3c7"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["autumn_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#1c130a", "#2b1d10", "#6e4b26", "#54381c", "#21160c", "#24180d", "#82592d",
+            "#271a0e", "#382615", "#4c331c", "#633f1b", "#302012", "#322213", "#422d19",
+            "#54381a", "#f59e0b", "#20160c", "#352414", "#4f361e", "#694828",
+        ),
+    },
+)
+register_theme(
+    "autumn_light",
+    {
+        "name": "Золотая осень (светлая)", "short_label": "Осень",
+        "holiday_group": "autumn", "holiday_title": "Золотая осень",
+        "category": "festive", "base_mode": "Light", "season_label": "Сентябрь — Ноябрь",
+        "description": "Тёплая медово-кленовая палитра, осенние ветви по границам и разноцветный листопад",
+        "icon_kind": "leaf", "icon_tone": "peach", "festive_effect": "autumn",
+        "version_suffix": " 🍂", "header_accent": "#d97706",
+        "swatches": ("#f7e6cf", "#fffaf0", "#d97706", "#c2410c"),
+        "pill_colors": ("#fde8c4", "#d97706", "#92400e"),
+        "btn_theme_colors": ("#fdebcc", "#fad8a0", "#d97706", "#78350f"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["autumn_light"],
+        "palette_overrides": _make_light_palette(
+            "#f6e6cf", "#fffaf1", "#deb887", "#e8caa2", "#f0dabe", "#d1a671",
+            "#faecd9", "#f4ddbe", "#fbd8a8", "#78350f", "#fcf4e6", "#f9ebd6",
+            "#f7dfbc", "#d97706", "#f8efe0", "#f2e0c4", "#e8cea6",
+        ),
+    },
+)
+
+# 7. 3 Декабря — День юриста (Тёмная + Светлая)
+register_theme(
+    "lawyer_day_dark",
+    {
+        "name": "День юриста (тёмная)", "short_label": "День юриста",
+        "holiday_group": "lawyer_day", "holiday_title": "День юриста",
+        "category": "festive", "base_mode": "Dark", "season_label": "3 декабря",
+        "description": "Премиальная индиго-золотая палитра, золотая филигрань по границам и бриллиантовые искры",
+        "icon_kind": "scales", "icon_tone": "indigo", "festive_effect": "lawyer_day",
+        "version_suffix": " ⚖", "header_accent": "#fbbf24",
+        "swatches": ("#0f1229", "#1a1f40", "#fbbf24", "#818cf8"),
+        "pill_colors": ("#292859", "#fbbf24", "#fde68a"),
+        "btn_theme_colors": ("#232652", "#313670", "#fbbf24", "#fef3c7"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["lawyer_day_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#0f1229", "#1a1f40", "#454f8f", "#333b6e", "#121630", "#151936", "#5460ab",
+            "#171c3b", "#222954", "#2e3770", "#364187", "#1c2247", "#1e244a", "#283061",
+            "#2f3975", "#fbbf24", "#131733", "#202752", "#303a73", "#404d96",
+        ),
+    },
+)
+register_theme(
+    "lawyer_day_light",
+    {
+        "name": "День юриста (светлая)", "short_label": "День юриста",
+        "holiday_group": "lawyer_day", "holiday_title": "День юриста",
+        "category": "festive", "base_mode": "Light", "season_label": "3 декабря",
+        "description": "Классическая пергаментно-индиговая палитра, золотая филигрань по границам и искры",
+        "icon_kind": "scales", "icon_tone": "indigo", "festive_effect": "lawyer_day",
+        "version_suffix": " ⚖", "header_accent": "#4338ca",
+        "swatches": ("#e3e0f5", "#faf9ff", "#4338ca", "#b45309"),
+        "pill_colors": ("#e2dffb", "#b45309", "#3730a3"),
+        "btn_theme_colors": ("#e7e4fe", "#d3cefc", "#4f46e5", "#312e81"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["lawyer_day_light"],
+        "palette_overrides": _make_light_palette(
+            "#e3e0f5", "#fbfaff", "#b1abd9", "#c4bfe3", "#d8d4ef", "#9e97cc",
+            "#eae7f8", "#dad5f2", "#d2cdfa", "#312e81", "#f3f1fb", "#ebe8fa",
+            "#dedaf8", "#4338ca", "#edeaf9", "#dfdbf5", "#ccc6ef",
+        ),
+    },
+)
+
+# 8. 12 Декабря — День Конституции РФ (Тёмная + Светлая)
+register_theme(
+    "constitution_dark",
+    {
+        "name": "День Конституции РФ (тёмная)", "short_label": "12 Декабря",
+        "holiday_group": "constitution", "holiday_title": "День Конституции РФ",
+        "category": "festive", "base_mode": "Dark", "season_label": "12 декабря",
+        "description": "Торжественная триколор-золотая палитра, золотой орнамент по границам и золотое сияние",
+        "icon_kind": "constitution", "icon_tone": "amber", "festive_effect": "constitution",
+        "version_suffix": " ✦", "header_accent": "#fbbf24",
+        "swatches": ("#0b1529", "#152542", "#fbbf24", "#dc2626"),
+        "pill_colors": ("#1e335c", "#fbbf24", "#fef3c7"),
+        "btn_theme_colors": ("#192d52", "#243f70", "#fbbf24", "#fef3c7"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["constitution_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#0b1529", "#152542", "#476094", "#324770", "#0e1a33", "#101e3b", "#5974ad",
+            "#13223d", "#1d3259", "#284478", "#2d4f8c", "#17294a", "#192c4f", "#233c69",
+            "#25457a", "#fbbf24", "#0f1c36", "#1b2f54", "#2a4475", "#385a99",
+        ),
+    },
+)
+register_theme(
+    "constitution_light",
+    {
+        "name": "День Конституции РФ (светлая)", "short_label": "12 Декабря",
+        "holiday_group": "constitution", "holiday_title": "День Конституции РФ",
+        "category": "festive", "base_mode": "Light", "season_label": "12 декабря",
+        "description": "Торжественная светлая триколор-золотая палитра, золотой орнамент по границам и сияние",
+        "icon_kind": "constitution", "icon_tone": "blue", "festive_effect": "constitution",
+        "version_suffix": " ✦", "header_accent": "#b45309",
+        "swatches": ("#dce6f5", "#f8faff", "#b45309", "#1d4ed8"),
+        "pill_colors": ("#fef0c7", "#b45309", "#1e3a8a"),
+        "btn_theme_colors": ("#e1eafe", "#cbdafa", "#b45309", "#1e3a8a"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["constitution_light"],
+        "palette_overrides": _make_light_palette(
+            "#dce6f5", "#f8faff", "#a4b9db", "#bacbe6", "#cfdcf0", "#90a9d1",
+            "#e4ecf9", "#d2dff5", "#cbddf9", "#1e3a8a", "#eff4fc", "#e4eefb",
+            "#d5e4fa", "#b45309", "#e7effa", "#d8e4f6", "#c2d4f0",
+        ),
+    },
+)
+
+# 9. Ведомственная / Торжественная (Тёмная + Светлая)
+register_theme(
+    "official_dark",
+    {
+        "name": "Ведомственная (тёмная)", "short_label": "Ведомств.",
+        "holiday_group": "official", "holiday_title": "Ведомственная / Торжественная",
+        "category": "festive", "base_mode": "Dark", "season_label": "По выбору",
+        "description": "Благородная изумрудно-золотая кабинетная палитра, золотая рамка и деликатное сияние",
+        "icon_kind": "shield", "icon_tone": "green", "festive_effect": "official",
+        "version_suffix": " ◆", "header_accent": "#10b981",
+        "swatches": ("#091c17", "#122e26", "#10b981", "#fbbf24"),
+        "pill_colors": ("#153d31", "#fbbf24", "#d1fae5"),
+        "btn_theme_colors": ("#13382d", "#1b4f40", "#10b981", "#d1fae5"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["official_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#091c17", "#122e26", "#2f6b59", "#224f42", "#0c241d", "#0e2921", "#3a806b",
+            "#102b23", "#183d32", "#225445", "#245e4c", "#14332a", "#15362c", "#1e4a3d",
+            "#1f5243", "#10b981", "#0c241d", "#173a30", "#245446", "#31705d",
+        ),
+    },
+)
+register_theme(
+    "official_light",
+    {
+        "name": "Ведомственная (светлая)", "short_label": "Ведомств.",
+        "holiday_group": "official", "holiday_title": "Ведомственная / Торжественная",
+        "category": "festive", "base_mode": "Light", "season_label": "По выбору",
+        "description": "Строгая светлая малахитово-золотая кабинетная палитра, золотая рамка и лёгкое сияние",
+        "icon_kind": "shield", "icon_tone": "green", "festive_effect": "official",
+        "version_suffix": " ◆", "header_accent": "#047857",
+        "swatches": ("#d7eee6", "#f4fbf8", "#047857", "#b45309"),
+        "pill_colors": ("#d1f3e5", "#047857", "#065f46"),
+        "btn_theme_colors": ("#d7f2e7", "#bce8d6", "#047857", "#064e3b"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["official_light"],
+        "palette_overrides": _make_light_palette(
+            "#d7eee6", "#f4fbf8", "#93c7b4", "#acd6c7", "#c6e5da", "#7fb8a3",
+            "#dff3eb", "#c9e8dc", "#c2e8d8", "#064e3b", "#ebf8f3", "#dff3eb",
+            "#cdebe0", "#047857", "#e3f4ee", "#d0ebe1", "#b8dfd1",
+        ),
+    },
+)
 
 
 # 6-цветная акцентная палитра для графического выделения связанных дел в реестре
@@ -2077,6 +3636,95 @@ def _render_duotone_icon_pil(
         d.line([p(60, 36), p(80, 36)], fill=fg, width=max(3, sw - 1))
         d.line([p(60, 52), p(80, 52)], fill=fg, width=max(3, sw - 1))
         d.line([p(60, 68), p(76, 68)], fill=fg, width=max(3, sw - 1))
+    elif kind == "snowflake":
+        # Снежинка: 6 лучей, диагональные веточки и центральный кристалл
+        d.ellipse(box(32, 32, 68, 68), fill=tn)
+        cx, cy = 50.0, 50.0
+        for deg in (0, 60, 120):
+            rad = math.radians(deg)
+            dx, dy = math.cos(rad) * 40.0, math.sin(rad) * 40.0
+            d.line([p(cx - dx, cy - dy), p(cx + dx, cy + dy)], fill=fg, width=sw)
+            for sign in (-1.0, 1.0):
+                bx, by = cx + sign * math.cos(rad) * 26.0, cy + sign * math.sin(rad) * 26.0
+                for b_off in (-42, 42):
+                    brad = math.radians(deg + b_off)
+                    d.line(
+                        [p(bx, by), p(bx + sign * math.cos(brad) * 13.0, by + sign * math.sin(brad) * 13.0)],
+                        fill=fg,
+                        width=max(3, sw - 1),
+                    )
+        d.ellipse(box(41, 41, 59, 59), fill=tn, outline=fg, width=max(3, sw - 1))
+    elif kind == "sparkles":
+        # Праздничные звёзды-искры
+        d.polygon([p(44, 8), p(53, 36), p(82, 45), p(53, 54), p(44, 84), p(35, 54), p(6, 45), p(35, 36)], fill=tn)
+        d.line([p(44, 8), p(53, 36), p(82, 45), p(53, 54), p(44, 84), p(35, 54), p(6, 45), p(35, 36), p(44, 8)], fill=fg, width=max(3, sw - 1), joint="curve")
+        d.line([p(82, 12), p(82, 30)], fill=fg, width=max(3, sw - 1))
+        d.line([p(73, 21), p(91, 21)], fill=fg, width=max(3, sw - 1))
+        d.line([p(80, 68), p(80, 86)], fill=fg, width=max(3, sw - 1))
+        d.line([p(71, 77), p(89, 77)], fill=fg, width=max(3, sw - 1))
+    elif kind == "palette":
+        # Палитра тем оформления
+        d.ellipse(box(8, 12, 92, 88), fill=tn, outline=fg, width=sw)
+        for cx, cy in ((32, 36), (52, 28), (70, 40), (34, 58)):
+            d.ellipse(box(cx - 6, cy - 6, cx + 6, cy + 6), fill=fg)
+        d.ellipse(box(56, 56, 76, 74), fill=fg)
+    elif kind == "star":
+        # 5-конечная парадная звезда (23 Февраля / 9 Мая)
+        pts = []
+        for idx in range(10):
+            ang = math.radians(-90 + idx * 36)
+            rr = 44.0 if idx % 2 == 0 else 19.0
+            pts.append(p(50.0 + math.cos(ang) * rr, 50.0 + math.sin(ang) * rr))
+        d.polygon(pts, fill=tn)
+        d.line(pts + [pts[0]], fill=fg, width=max(3, sw - 1), joint="curve")
+    elif kind == "flower":
+        # Весенний цветок (8 Марта)
+        for deg in range(0, 360, 72):
+            rad = math.radians(deg - 90)
+            px, py = 50.0 + math.cos(rad) * 24.0, 50.0 + math.sin(rad) * 24.0
+            d.ellipse(box(px - 17, py - 17, px + 17, py + 17), fill=tn, outline=fg, width=max(3, sw - 1))
+        d.ellipse(box(37, 37, 63, 63), fill=fg)
+    elif kind == "flag":
+        # Праздничный флаг (12 Июня — День России)
+        d.line([p(18, 10), p(18, 92)], fill=fg, width=sw)
+        rrect(box(20, 14, 88, 62), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(22, 30), p(86, 30)], fill=fg, width=max(3, sw - 1))
+        d.line([p(22, 46), p(86, 46)], fill=fg, width=max(3, sw - 1))
+    elif kind == "scales":
+        # Весы правосудия (3 Декабря — День юриста)
+        d.line([p(50, 12), p(50, 86)], fill=fg, width=sw)
+        d.line([p(26, 86), p(74, 86)], fill=fg, width=sw)
+        d.line([p(16, 28), p(84, 28)], fill=fg, width=sw)
+        d.line([p(22, 28), p(12, 54)], fill=fg, width=max(3, sw - 1))
+        d.line([p(22, 28), p(32, 54)], fill=fg, width=max(3, sw - 1))
+        d.chord(box(8, 46, 36, 66), 0, 180, fill=tn, outline=fg, width=max(3, sw - 1))
+        d.line([p(78, 28), p(68, 54)], fill=fg, width=max(3, sw - 1))
+        d.line([p(78, 28), p(88, 54)], fill=fg, width=max(3, sw - 1))
+        d.chord(box(64, 46, 92, 66), 0, 180, fill=tn, outline=fg, width=max(3, sw - 1))
+    elif kind == "leaf":
+        # Осенний кленовый лист (Золотая осень)
+        pts = [
+            p(50, 8), p(61, 32), p(86, 28), p(72, 48), p(90, 62),
+            p(64, 66), p(56, 80), p(50, 74), p(44, 80), p(36, 66),
+            p(10, 62), p(28, 48), p(14, 28), p(39, 32),
+        ]
+        d.polygon(pts, fill=tn)
+        d.line(pts + [pts[0]], fill=fg, width=max(3, sw - 1), joint="curve")
+        d.line([p(50, 74), p(50, 94)], fill=fg, width=sw)
+    elif kind == "constitution":
+        # Конституция РФ: книга Основного закона с гербовым знаком
+        rrect(box(14, 10, 86, 92), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(28, 12), p(28, 90)], fill=fg, width=sw)
+        d.ellipse(box(44, 28, 72, 56), fill=tn, outline=fg, width=max(3, sw - 1))
+        d.line([p(42, 68), p(74, 68)], fill=fg, width=max(3, sw - 1))
+        d.line([p(46, 78), p(70, 78)], fill=fg, width=max(3, sw - 1))
+    elif kind == "shield":
+        # Ведомственный геральдический щит
+        pts = [p(50, 8), p(86, 22), p(82, 58), p(50, 92), p(18, 58), p(14, 22)]
+        d.polygon(pts, fill=tn)
+        d.line(pts + [pts[0]], fill=fg, width=sw, joint="curve")
+        d.line([p(50, 26), p(50, 72)], fill=fg, width=max(3, sw - 1))
+        d.line([p(32, 46), p(68, 46)], fill=fg, width=max(3, sw - 1))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -3642,7 +5290,7 @@ class BackupManagerDialog(ctk.CTkToplevel):
                 pass
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         scroll_bg = palette["scroll_bg"]
 
         self.grid_columnconfigure(0, weight=1)
@@ -4001,7 +5649,7 @@ class BackupManagerDialog(ctk.CTkToplevel):
             child.destroy()
         self._check_vars.clear()
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         scroll_bg = palette["scroll_bg"]
         db = self.parent_app.db
 
@@ -5062,7 +6710,7 @@ class PortableSyncDialog(ctk.CTkToplevel):
         self.geometry(f"{width}x{height}+{x}+{y}")
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         scroll_bg = palette["scroll_bg"]
 
         self.grid_columnconfigure(0, weight=1)
@@ -6728,7 +8376,7 @@ class GlobalSearchDialog(ctk.CTkToplevel):
         self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -6864,7 +8512,7 @@ class GlobalSearchDialog(ctk.CTkToplevel):
         for ch in self.scroll_res.winfo_children():
             ch.destroy()
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         q = self.var_q.get().strip()
         if not q:
@@ -6957,7 +8605,7 @@ class TrashDialog(ctk.CTkToplevel):
         self.after(25, lambda: _safe_focus_dialog(self))
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -7006,7 +8654,7 @@ class TrashDialog(ctk.CTkToplevel):
         for ch in self.scroll_trash.winfo_children():
             ch.destroy()
         items = self.parent_app.db.get_trash_tasks()
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.lbl_title.configure(text=f"  Корзина удалённых задач ({len(items)})")
         self.btn_empty.configure(state="normal" if items else "disabled")
 
@@ -7263,7 +8911,7 @@ class AppLockSettingsDialog(ctk.CTkToplevel):
                 pass
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
 
         box = ctk.CTkFrame(
@@ -7642,8 +9290,8 @@ def _install_win32_file_drop(
         from ctypes import wintypes
 
         hwnd = int(window.winfo_id())
-        user32 = ctypes.windll.user32
-        shell32 = ctypes.windll.shell32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
         user32.GetParent.argtypes = [ctypes.c_void_p]
         user32.GetParent.restype = ctypes.c_void_p
@@ -7803,7 +9451,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         return f"+{n} {unit}"
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
 
         self.grid_columnconfigure(0, weight=5, uniform="tpl_split")
@@ -8450,7 +10098,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self._templates = self.parent_app.db.get_templates(search_query=q, category=cat_f)
         self.lbl_tpl_list_title.configure(text=f"Доступные шаблоны ({len(self._templates)})")
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
 
         if not self._templates:
@@ -8745,7 +10393,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         for ch in self.stages_list_frame.winfo_children():
             ch.destroy()
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         self.lbl_edit_stages_hdr.configure(text=f"Чек-лист этапов шаблона ({len(self._editor_stages)}):")
 
@@ -9138,7 +10786,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
         _bind_dialog_ru_hotkeys(self)
 
-        palette = THEME_PALETTES[parent.appearance_mode]
+        palette = parent._get_palette()
         self.configure(fg_color=palette["app_bg"])
 
         box = ctk.CTkFrame(
@@ -9286,7 +10934,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
         _bind_dialog_ru_hotkeys(self)
 
-        palette = THEME_PALETTES[parent.appearance_mode]
+        palette = parent._get_palette()
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -9358,7 +11006,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
     def _render(self) -> None:
         for ch in self.scroll_list.winfo_children():
             ch.destroy()
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         items = self.parent_app.db.get_directory_items("counterparty", search_query=self.var_q.get().strip())
         if not items:
             ctk.CTkLabel(
@@ -9511,7 +11159,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         return None
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
 
         self.grid_columnconfigure(0, weight=1)
@@ -9945,7 +11593,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         meta = DIRECTORY_TYPE_META[self._cur_type]
         self.lbl_list_hdr.configure(text=f"{meta['title']} ({len(self._items)})")
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
 
         if not self._items:
@@ -10492,7 +12140,7 @@ class LinkTaskDialog(ctk.CTkToplevel):
         self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -10526,7 +12174,7 @@ class LinkTaskDialog(ctk.CTkToplevel):
     def _render_list(self) -> None:
         for ch in self.scroll_cand.winfo_children():
             ch.destroy()
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         q = self.var_q.get().strip().casefold()
         shown = []
         for t in self._candidates:
@@ -10628,7 +12276,7 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         self.configure(fg_color=palette["app_bg"])
 
@@ -10938,7 +12586,7 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         for ch in self.grid_days.winfo_children():
             ch.destroy()
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         self.lbl_month.configure(text=f"{RUSSIAN_MONTHS[self.view_month]} {self.view_year}")
 
@@ -11185,7 +12833,7 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
         for ch in self.scroll_day_events.winfo_children():
             ch.destroy()
 
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         scroll_bg = palette["scroll_bg"]
         today_d = date.today()
@@ -11586,7 +13234,7 @@ class MorningBriefingDialog(ctk.CTkToplevel):
         self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(20, py + (ph - h) // 2)}")
 
     def _build_ui(self) -> None:
-        palette = THEME_PALETTES[self.parent_app.appearance_mode]
+        palette = self.parent_app._get_palette()
         is_dark = self.parent_app.appearance_mode == "Dark"
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
@@ -11762,6 +13410,1058 @@ class MorningBriefingDialog(ctk.CTkToplevel):
 # =============================================================================
 # Кликабельная карточка-фильтр верхнего дашборда
 # =============================================================================
+
+# =============================================================================
+# Полноэкранный прозрачный оверлей (click-through, 64-bit safe, persistent pool) — v4.9
+# =============================================================================
+
+class FestiveBannerCanvas(ctk.CTkFrame):
+    """
+    Резервная праздничная панель над шапкой приложения (используется автоматически,
+    если полноэкранный прозрачный Win32-оверлей недоступен в текущей ОС/среде).
+    """
+
+    FRAME_MS: int = 85
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        height: int = 38,
+        on_double_click: Optional[Callable[[], None]] = None,
+        before_widget: Optional[tk.Misc] = None,
+    ) -> None:
+        super().__init__(
+            parent,
+            height=height,
+            corner_radius=10,
+            border_width=1,
+            fg_color="#07101e",
+            border_color="#274469",
+        )
+        self.grid_propagate(False)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        self._before_widget = before_widget
+        self._height = max(24, int(height))
+        self._effect_key: Optional[str] = None
+        self._is_light: bool = False
+        self._density: int = 100
+        self._animated: bool = True
+        self._paused: bool = False
+        self._tick_num: int = 0
+        self._after_id: Optional[str] = None
+        self._state: dict[str, Any] = {}
+        self._last_w: int = -1
+        self._bg_hex: str = "#07101e"
+
+        self.canvas = tk.Canvas(
+            self,
+            height=max(20, self._height - 4),
+            bd=0,
+            highlightthickness=0,
+            bg=self._bg_hex,
+            cursor="hand2" if on_double_click else "arrow",
+        )
+        self.canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
+        self.canvas.bind("<Configure>", self._on_resize, add="+")
+        if on_double_click is not None:
+            self.canvas.bind("<Double-Button-1>", lambda _e: on_double_click(), add="+")
+
+    def configure_effect(
+        self,
+        effect_key: Optional[str],
+        bg_hex: str = "#07101e",
+        border_hex: str = "#274469",
+        height: int = 38,
+        animated: bool = True,
+        is_light: bool = False,
+        density: int = 100,
+    ) -> None:
+        self.stop()
+        self._effect_key = effect_key if (effect_key and effect_key in FESTIVE_EFFECT_RENDERERS) else None
+        self._animated = bool(animated)
+        self._is_light = bool(is_light)
+        self._density = clamp_festive_density(density)
+        self._bg_hex = bg_hex
+        self._height = max(24, int(height))
+
+        if not self._effect_key:
+            self.canvas.delete("all")
+            if self._before_widget is not None:
+                self.pack_forget()
+            else:
+                self.grid_remove()
+            return
+
+        self.configure(height=self._height, fg_color=bg_hex, border_color=border_hex)
+        self.canvas.configure(height=max(20, self._height - 4), bg=bg_hex)
+        if self._before_widget is not None and self._before_widget.winfo_exists():
+            self.pack(side="top", fill="x", pady=(0, 6), before=self._before_widget)
+        else:
+            self.grid()
+        self._last_w = -1
+        self._tick_num = 0
+        self._reinit_and_build()
+        if self._animated and not self._paused:
+            self._schedule_next()
+
+    def set_animated(self, animated: bool) -> None:
+        self._animated = bool(animated)
+        self.stop()
+        if self._effect_key and self._animated and not self._paused:
+            self._schedule_next()
+
+    def set_density(self, density: int) -> None:
+        self._density = clamp_festive_density(density)
+        if not self._effect_key:
+            return
+        self.stop()
+        self._reinit_and_build()
+        if self._animated and not self._paused:
+            self._schedule_next()
+
+    def pause(self) -> None:
+        self._paused = True
+        self.stop()
+
+    def resume(self) -> None:
+        self._paused = False
+        if self._effect_key and self._animated and self._after_id is None:
+            self._schedule_next()
+
+    def stop(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+
+    def _on_resize(self, event: tk.Event) -> None:
+        if not self._effect_key:
+            return
+        new_w = int(getattr(event, "width", 0) or 0)
+        if new_w < 60 or abs(new_w - self._last_w) < 16:
+            return
+        self._reinit_and_build(width=new_w)
+
+    def _reinit_and_build(self, width: Optional[int] = None) -> None:
+        if not self._effect_key or self._effect_key not in FESTIVE_EFFECT_RENDERERS:
+            return
+        try:
+            cw = int(width) if width is not None else max(int(self.canvas.winfo_width()), 900)
+            ch = max(20, int(self.canvas.winfo_height()) or (self._height - 4))
+        except tk.TclError:
+            return
+        self._last_w = cw
+        init_fn, build_fn, _step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
+        self._state = init_fn(cw, ch, is_light=self._is_light, density=self._density)
+        build_fn(self.canvas, cw, ch, self._state, is_light=self._is_light)
+
+    def _schedule_next(self) -> None:
+        if not self.winfo_exists() or not self._effect_key or not self._animated or self._paused:
+            return
+        self._after_id = self.after(self.FRAME_MS, self._tick)
+
+    def _tick(self) -> None:
+        self._after_id = None
+        if not self.winfo_exists() or not self._effect_key or not self._animated or self._paused:
+            return
+        try:
+            if self.winfo_toplevel().wm_state() == "iconic":
+                return
+            cw = max(240, int(self.canvas.winfo_width()) or self._last_w or 900)
+            ch = max(20, int(self.canvas.winfo_height()) or (self._height - 4))
+        except tk.TclError:
+            return
+        if not self._state:
+            self._reinit_and_build(width=cw)
+        self._tick_num += 1
+        _init_fn, _build_fn, step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
+        try:
+            step_fn(self.canvas, cw, ch, self._state, self._tick_num, is_light=self._is_light)
+        except tk.TclError:
+            return
+        self._schedule_next()
+
+
+class FestiveOverlayController:
+    """
+    Полноэкранный прозрачный click-through оверлей поверх клиентской области LegalPlanner (Windows 10/11).
+    КРИТИЧЕСКИЕ ГАРАНТИИ БЕЗОПАСНОСТИ И ПРОИЗВОДИТЕЛЬНОСТИ:
+      1. Использует изолированный ctypes.WinDLL("user32") и исключительно GetAncestor(hwnd, GA_ROOT)
+         (НИКОГДА GetParent!) со строгой проверкой ov_hwnd != root_hwnd и (style & WS_CHILD) == 0,
+         чтобы флаги WS_EX_TRANSPARENT|WS_EX_NOACTIVATE НИКОГДА не затронули главное окно приложения.
+      2. Явно применяет SetLayeredWindowAttributes(LWA_COLORKEY) + SetWindowPos(SWP_FRAMECHANGED)
+         после создания и после каждого показа/перемещения окна.
+      3. Ставит Z-порядок строго сразу над self._root через Win32 GetWindow(root_hwnd, GW_HWNDPREV)
+         + SetWindowPos(..., SWP_NOACTIVATE) — гирлянды и частицы никогда не проваливаются за главное
+         окно и никогда не перекрывают диалоги (включая окно «Темы») и другие программы Windows.
+      4. Безопасно переживает смену Dark <-> Light в CustomTkinter (pause_for_mode_switch /
+         resume_after_mode_switch) и никогда не «умирает» при временном скрытии главного окна.
+      5. Использует пул постоянных Canvas-объектов (canvas.move / itemconfigure, 0 delete("all") на тиках)
+         и уступает CPU при переключении карточек/вкладок (defer_tick).
+    """
+
+    CHROMA_KEY: str = "#010203"
+    CHROMA_COLORREF: int = 0x00030201  # BGR для #010203
+    FRAME_MS: int = 85
+
+    def __init__(self, root_app: tk.Misc) -> None:
+        self._root = root_app
+        self._win: Optional[tk.Toplevel] = None
+        self._canvas: Optional[tk.Canvas] = None
+        self._effect_key: Optional[str] = None
+        self._is_light: bool = False
+        self._density: int = 100
+        self._animated: bool = True
+        self._paused: bool = False
+        self._mode_switching: bool = False
+        self._tick_num: int = 0
+        self._after_id: Optional[str] = None
+        self._sync_after_id: Optional[str] = None
+        self._retry_count: int = 0
+        self._state: dict[str, Any] = {}
+        self._last_geom: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._supported: bool = sys.platform == "win32"
+
+    @property
+    def is_active(self) -> bool:
+        return bool(self._effect_key and self._win is not None and self._win.winfo_exists())
+
+    def _get_win32_user32(self) -> Any:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetWindow.restype = ctypes.c_void_p
+
+        is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+        get_wl = user32.GetWindowLongPtrW if is_64 else user32.GetWindowLongW
+        set_wl = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+        get_wl.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_wl.restype = ctypes.c_ssize_t
+        set_wl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_wl.restype = ctypes.c_ssize_t
+
+        user32.SetLayeredWindowAttributes.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32,
+        ]
+        user32.SetLayeredWindowAttributes.restype = ctypes.c_int
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_int
+        return user32, get_wl, set_wl
+
+    def _apply_win32_click_through(
+        self,
+        win: tk.Toplevel,
+        geom: Optional[tuple[int, int, int, int]] = None,
+        show_window: bool = False,
+    ) -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+
+            win.update_idletasks()
+            user32, get_wl, set_wl = self._get_win32_user32()
+            GA_ROOT = 2
+            GW_HWNDPREV = 3
+
+            raw_ov = int(win.winfo_id())
+            ov_hwnd = int(user32.GetAncestor(ctypes.c_void_p(raw_ov), GA_ROOT) or raw_ov)
+            raw_root = int(self._root.winfo_id())
+            root_hwnd = int(user32.GetAncestor(ctypes.c_void_p(raw_root), GA_ROOT) or raw_root)
+
+            # Железная защита: оверлей НИКОГДА не смеет изменять стиль главного окна!
+            if not ov_hwnd or not root_hwnd or ov_hwnd == root_hwnd:
+                return False
+
+            GWL_STYLE = -16
+            GWL_EXSTYLE = -20
+            WS_CHILD = 0x40000000
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TOOLWINDOW = 0x00000080
+            LWA_COLORKEY = 0x00000001
+            SWP_NOSIZE = 0x0001
+            SWP_NOMOVE = 0x0002
+            SWP_NOZORDER = 0x0004
+            SWP_NOACTIVATE = 0x0010
+            SWP_FRAMECHANGED = 0x0020
+            SWP_SHOWWINDOW = 0x0040
+
+            ov_style = int(get_wl(ctypes.c_void_p(ov_hwnd), GWL_STYLE))
+            if ov_style & WS_CHILD:
+                return False
+
+            # Дополнительная страховка: главное окно всегда должно оставаться интерактивным
+            root_ex = int(get_wl(ctypes.c_void_p(root_hwnd), GWL_EXSTYLE))
+            if root_ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE):
+                set_wl(
+                    ctypes.c_void_p(root_hwnd),
+                    GWL_EXSTYLE,
+                    root_ex & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE),
+                )
+
+            cur_style = int(get_wl(ctypes.c_void_p(ov_hwnd), GWL_EXSTYLE))
+            new_style = cur_style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            if new_style != cur_style:
+                set_wl(ctypes.c_void_p(ov_hwnd), GWL_EXSTYLE, new_style)
+            user32.SetLayeredWindowAttributes(
+                ctypes.c_void_p(ov_hwnd), self.CHROMA_COLORREF, 255, LWA_COLORKEY
+            )
+
+            # Точное размещение в Z-порядке: строго сразу НАД root_hwnd (и ПОД любыми диалогами!)
+            prev_above_root = user32.GetWindow(ctypes.c_void_p(root_hwnd), GW_HWNDPREV)
+            flags = SWP_NOACTIVATE | SWP_FRAMECHANGED
+            if show_window:
+                flags |= SWP_SHOWWINDOW
+            if geom is not None:
+                rx, ry, rw, rh = geom
+            else:
+                rx, ry, rw, rh = 0, 0, 0, 0
+                flags |= SWP_NOMOVE | SWP_NOSIZE
+
+            if prev_above_root and int(prev_above_root) == ov_hwnd:
+                insert_after = None
+                flags |= SWP_NOZORDER
+            elif prev_above_root:
+                insert_after = ctypes.c_void_p(int(prev_above_root))
+            else:
+                insert_after = ctypes.c_void_p(0)  # HWND_TOP
+
+            user32.SetWindowPos(
+                ctypes.c_void_p(ov_hwnd),
+                insert_after,
+                int(rx),
+                int(ry),
+                int(rw),
+                int(rh),
+                flags,
+            )
+            return True
+        except Exception:
+            return False
+
+    def _ensure_window(self) -> bool:
+        if not self._supported:
+            return False
+        if self._win is not None and self._win.winfo_exists():
+            return True
+        try:
+            win = tk.Toplevel(self._root)
+            win.withdraw()
+            win.wm_overrideredirect(True)
+            win.transient(self._root)
+            win.configure(bg=self.CHROMA_KEY)
+            win.wm_attributes("-transparentcolor", self.CHROMA_KEY)
+            canvas = tk.Canvas(
+                win,
+                bg=self.CHROMA_KEY,
+                bd=0,
+                highlightthickness=0,
+                takefocus=0,
+            )
+            canvas.pack(fill="both", expand=True)
+            if not self._apply_win32_click_through(win):
+                win.destroy()
+                self._supported = False
+                return False
+            self._win = win
+            self._canvas = canvas
+            return True
+        except Exception:
+            self._supported = False
+            self.destroy_overlay()
+            return False
+
+    def pause_for_mode_switch(self) -> None:
+        """Временно скрывает оверлей на время смены Dark <-> Light в CustomTkinter (withdraw/deiconify)."""
+        self._mode_switching = True
+        self.stop()
+        if self._win is not None and self._win.winfo_exists():
+            try:
+                self._win.withdraw()
+            except tk.TclError:
+                pass
+
+    def configure_effect(
+        self,
+        effect_key: Optional[str],
+        animated: bool = True,
+        is_light: bool = False,
+        density: int = 100,
+    ) -> bool:
+        self._mode_switching = False
+        self.stop()
+        clean_eff = effect_key if (effect_key and effect_key in FESTIVE_EFFECT_RENDERERS) else None
+        self._effect_key = clean_eff
+        self._animated = bool(animated)
+        self._is_light = bool(is_light)
+        self._density = clamp_festive_density(density)
+        self._tick_num = 0
+        self._retry_count = 0
+        self._state = {}
+        self._last_geom = (0, 0, 0, 0)
+
+        if not clean_eff:
+            self.destroy_overlay()
+            return True
+
+        if not self._ensure_window():
+            return False
+
+        self.sync_geometry(force=True)
+        if self._animated and not self._paused and self._after_id is None:
+            self._schedule_next()
+        return True
+
+    def set_animated(self, animated: bool) -> None:
+        self._animated = bool(animated)
+        self.stop()
+        if self.is_active and self._animated and not self._paused:
+            self._schedule_next()
+
+    def set_density(self, density: int) -> None:
+        self._density = clamp_festive_density(density)
+        if not self.is_active:
+            return
+        self.stop()
+        self._state = {}
+        self.sync_geometry(force=True)
+        if self._animated and not self._paused and self._after_id is None:
+            self._schedule_next()
+
+    def defer_tick(self, delay_ms: int = 160) -> None:
+        """
+        Уступает поток Tkinter при активных действиях пользователя (переключение карточек,
+        вкладок, режимов Карточки/Таблица), чтобы UI откликался мгновенно без микрофризов.
+        """
+        if not self.is_active or not self._animated or self._paused or self._mode_switching:
+            return
+        if self._after_id is not None:
+            try:
+                self._root.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        try:
+            self._after_id = self._root.after(max(self.FRAME_MS, int(delay_ms)), self._tick)
+        except tk.TclError:
+            self._after_id = None
+
+    def pause(self) -> None:
+        self._paused = True
+        self.stop()
+        if self._win is not None and self._win.winfo_exists():
+            try:
+                self._win.withdraw()
+            except tk.TclError:
+                pass
+
+    def resume(self) -> None:
+        self._paused = False
+        if not self._effect_key or self._mode_switching:
+            return
+        if self._win is not None and self._win.winfo_exists():
+            self.sync_geometry(force=True)
+            if self._animated and self._after_id is None:
+                self._schedule_next()
+
+    def schedule_sync_geometry(self) -> None:
+        if not self.is_active or self._mode_switching:
+            return
+        if self._sync_after_id is not None:
+            try:
+                self._root.after_cancel(self._sync_after_id)
+            except tk.TclError:
+                pass
+        try:
+            self._sync_after_id = self._root.after(45, self.sync_geometry)
+        except tk.TclError:
+            self._sync_after_id = None
+
+    def sync_geometry(self, force: bool = False) -> None:
+        self._sync_after_id = None
+        if self._mode_switching or not self._effect_key or self._win is None or not self._win.winfo_exists():
+            return
+        if getattr(self._root, "_pin_locked", False):
+            try:
+                self._win.withdraw()
+            except tk.TclError:
+                pass
+            return
+        try:
+            if self._root.wm_state() == "iconic" or not self._root.winfo_viewable():
+                self._win.withdraw()
+                if self._retry_count < 24:
+                    self._retry_count += 1
+                    self._sync_after_id = self._root.after(120, lambda: self.sync_geometry(force=True))
+                return
+            rx = int(self._root.winfo_rootx())
+            ry = int(self._root.winfo_rooty())
+            rw = int(self._root.winfo_width())
+            rh = int(self._root.winfo_height())
+        except tk.TclError:
+            return
+
+        if rw < 160 or rh < 120:
+            if self._retry_count < 24:
+                self._retry_count += 1
+                self._sync_after_id = self._root.after(120, lambda: self.sync_geometry(force=True))
+            return
+
+        self._retry_count = 0
+        geom = (rx, ry, rw, rh)
+        size_changed = force or (rw != self._last_geom[2]) or (rh != self._last_geom[3])
+        if force or geom != self._last_geom:
+            self._last_geom = geom
+            try:
+                self._win.geometry(f"{rw}x{rh}{rx:+d}{ry:+d}")
+                if not self._paused:
+                    if not self._win.winfo_viewable():
+                        self._win.deiconify()
+                    self._apply_win32_click_through(self._win, geom=geom, show_window=True)
+            except tk.TclError:
+                return
+
+        if (size_changed or not self._state) and self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
+            init_fn, build_fn, _step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
+            self._state = init_fn(rw, rh, is_light=self._is_light, density=self._density)
+            try:
+                build_fn(self._canvas, rw, rh, self._state, is_light=self._is_light)
+            except tk.TclError:
+                pass
+
+        # Гарантируем, что цикл анимации снова активен после холодного старта или разблокировки PIN
+        if self._animated and not self._paused and self._after_id is None:
+            self._schedule_next()
+
+    def _schedule_next(self, delay_ms: Optional[int] = None) -> None:
+        if not self.is_active or not self._animated or self._paused or self._mode_switching:
+            return
+        try:
+            wait = self.FRAME_MS if delay_ms is None else max(self.FRAME_MS, int(delay_ms))
+            self._after_id = self._root.after(wait, self._tick)
+        except tk.TclError:
+            self._after_id = None
+
+    def _tick(self) -> None:
+        self._after_id = None
+        if not self.is_active or not self._animated or self._paused or self._mode_switching:
+            return
+        if getattr(self._root, "_pin_locked", False):
+            self._schedule_next(delay_ms=280)
+            return
+        try:
+            if self._root.wm_state() == "iconic":
+                return
+            if not self._root.winfo_viewable():
+                self._schedule_next(delay_ms=220)
+                return
+        except tk.TclError:
+            return
+
+        rw = max(240, self._last_geom[2] or int(self._root.winfo_width() or 1200))
+        rh = max(140, self._last_geom[3] or int(self._root.winfo_height() or 760))
+        if not self._state and self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
+            init_fn, build_fn, _ = FESTIVE_EFFECT_RENDERERS[self._effect_key]
+            self._state = init_fn(rw, rh, is_light=self._is_light, density=self._density)
+            build_fn(self._canvas, rw, rh, self._state, is_light=self._is_light)
+
+        self._tick_num += 1
+        if self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
+            _init_fn, _build_fn, step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
+            try:
+                step_fn(self._canvas, rw, rh, self._state, self._tick_num, is_light=self._is_light)
+            except tk.TclError:
+                return
+        self._schedule_next()
+
+    def stop(self) -> None:
+        if self._after_id is not None:
+            try:
+                self._root.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        if self._sync_after_id is not None:
+            try:
+                self._root.after_cancel(self._sync_after_id)
+            except tk.TclError:
+                pass
+            self._sync_after_id = None
+
+    def destroy_overlay(self) -> None:
+        self.stop()
+        if self._win is not None:
+            try:
+                if self._win.winfo_exists():
+                    self._win.destroy()
+            except tk.TclError:
+                pass
+            self._win = None
+            self._canvas = None
+
+
+# =============================================================================
+# Модальное окно выбора темы оформления (20 тем + плотность частиц + автоподсказка) — v4.9
+# =============================================================================
+
+class ThemeSelectorDialog(ctk.CTkToplevel):
+    """
+    Визуальный выбор из 20 готовых тем оформления (2 базовые + 9 праздничных/тематических
+    в Тёмном и Светлом исполнении), ползунок плотности частиц (20%–150%), переключатель
+    анимации и настройка автоподсказки темы по календарной дате запуска.
+    """
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self._density_after_id: Optional[str] = None
+        self._pick_after_id: Optional[str] = None
+
+        self.title("Темы оформления и праздничные эффекты (20 тем)")
+        self.geometry("730x695")
+        self.minsize(680, 620)
+        self.resizable(False, False)
+        self.transient(parent)
+        # Важно: окно выбора тем работает БЕЗ grab_set(), чтобы смена Dark <-> Light в CustomTkinter
+        # на Windows (withdraw/deiconify заголовка) НИКОГДА не блокировала клики и закрытие главного окна!
+        apply_window_icon(self)
+
+        self.protocol("WM_DELETE_WINDOW", self._close_dialog)
+        self.bind("<Escape>", lambda _e: self._close_dialog())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._center_near_parent(parent)
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close_dialog(self) -> None:
+        for aid in (self._density_after_id, self._pick_after_id):
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except tk.TclError:
+                    pass
+        self._density_after_id = None
+        self._pick_after_id = None
+        if getattr(self.parent_app, "_theme_selector_dialog", None) is self:
+            self.parent_app._theme_selector_dialog = None
+        if self.winfo_exists():
+            self.destroy()
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        w, h = 730, 695
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(10, py + (ph - h) // 2)}")
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        self._root_box = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self._root_box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        self._root_box.grid_columnconfigure(0, weight=1)
+        self._root_box.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(self._root_box, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        head.grid_columnconfigure(0, weight=1)
+
+        self._lbl_head = ctk.CTkLabel(
+            head,
+            text="  Темы оформления и праздничные эффекты (20 готовых тем)",
+            image=get_ui_icon("palette", "amber", 18),
+            compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self._lbl_head.grid(row=0, column=0, sticky="w")
+
+        self._lbl_sub = ctk.CTkLabel(
+            head,
+            text="Палитры, мерцающие гирлянды по границам и анимация (снег, лепестки, листья, искры) применяются ко всему интерфейсу.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self._lbl_sub.grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        self._scroll_body = SmoothScrollableFrame(
+            self._root_box,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self._scroll_body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self._scroll_body.grid_columnconfigure(0, weight=1)
+
+        self._render_theme_list()
+
+        # Панель настроек эффектов: анимация, плотность частиц (ползунок) и автоподсказка по дате
+        self._settings_box = ctk.CTkFrame(
+            self._root_box,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self._settings_box.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self._settings_box.grid_columnconfigure(0, weight=1)
+
+        top_opts = ctk.CTkFrame(self._settings_box, fg_color="transparent")
+        top_opts.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        top_opts.grid_columnconfigure(0, weight=1)
+
+        self.var_anim = tk.BooleanVar(value=self.parent_app.festive_animations_enabled)
+        self.chk_anim = ctk.CTkCheckBox(
+            top_opts,
+            text="Анимация по всему интерфейсу (движение частиц и мерцание гирлянд)",
+            variable=self.var_anim,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#0e7490", "#0284c7"),
+            hover_color=("#0b5e75", "#38bdf8"),
+            checkmark_color="#ffffff",
+            command=self._on_anim_toggled,
+        )
+        self.chk_anim.grid(row=0, column=0, sticky="w")
+
+        self.var_auto_suggest = tk.BooleanVar(value=self.parent_app.festive_auto_suggest_enabled)
+        self.chk_auto_suggest = ctk.CTkCheckBox(
+            top_opts,
+            text="Автоподсказка праздничной темы по календарной дате при запуске",
+            variable=self.var_auto_suggest,
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            fg_color=("#2563eb", "#2563eb"),
+            hover_color=("#1d4ed8", "#3b82f6"),
+            checkmark_color="#ffffff",
+            command=self._on_auto_suggest_toggled,
+        )
+        self.chk_auto_suggest.grid(row=1, column=0, sticky="w", pady=(5, 0))
+
+        dens_row = ctk.CTkFrame(self._settings_box, fg_color="transparent")
+        dens_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(4, 8))
+        dens_row.grid_columnconfigure(1, weight=1)
+
+        cur_dens = clamp_festive_density(self.parent_app.festive_particle_density)
+        self._lbl_density = ctk.CTkLabel(
+            dens_row,
+            text=f"Плотность частиц (снег / лепестки / листья / искры): {cur_dens}%",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            width=330,
+            anchor="w",
+        )
+        self._lbl_density.grid(row=0, column=0, sticky="w", padx=(0, 8))
+
+        self.slider_density = ctk.CTkSlider(
+            dens_row,
+            from_=20,
+            to=150,
+            number_of_steps=13,
+            command=self._on_density_slider,
+        )
+        self.slider_density.set(cur_dens)
+        self.slider_density.grid(row=0, column=1, sticky="ew")
+
+        footer = ctk.CTkFrame(self._root_box, fg_color="transparent")
+        footer.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 12))
+        footer.grid_columnconfigure(0, weight=1)
+
+        self._lbl_hint = ctk.CTkLabel(
+            footer,
+            text="Совет: клик ПКМ по кнопке темы на верхней панели быстро переключает темы по кругу.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self._lbl_hint.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            footer,
+            text="Закрыть",
+            width=108,
+            height=32,
+            corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._close_dialog,
+        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+    def _render_theme_list(self) -> None:
+        for ch in self._scroll_body.winfo_children():
+            ch.destroy()
+
+        palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        active_key = self.parent_app.active_theme_key
+        scroll_bg = palette["scroll_bg"]
+        self._scroll_body.configure(
+            fg_color=scroll_bg, bg_color=palette["surface_bg"], border_color=palette["surface_border"]
+        )
+        if hasattr(self._scroll_body, "_parent_canvas"):
+            self._scroll_body._parent_canvas.configure(bg=scroll_bg)
+
+        row_i = 0
+
+        def _add_section_header(title: str) -> None:
+            nonlocal row_i
+            ctk.CTkLabel(
+                self._scroll_body,
+                text=title,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=palette["muted_text"],
+                fg_color=scroll_bg,
+                anchor="w",
+            ).grid(row=row_i, column=0, sticky="ew", padx=4, pady=(8 if row_i > 0 else 2, 4))
+            row_i += 1
+
+        # 1. Базовые темы (2 в ряд)
+        _add_section_header("БАЗОВЫЕ ТЕМЫ (БЕЗ ПРАЗДНИЧНЫХ ЭФФЕКТОВ)")
+        base_row = ctk.CTkFrame(self._scroll_body, fg_color=scroll_bg, bg_color=scroll_bg)
+        base_row.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 6))
+        base_row.grid_columnconfigure(0, weight=1, uniform="base_th")
+        base_row.grid_columnconfigure(1, weight=1, uniform="base_th")
+        row_i += 1
+
+        for col_i, spec in enumerate(list_registered_themes(category="base")):
+            tkey = spec["key"]
+            is_sel = tkey == active_key
+            card_bg = ("#172942" if is_dark else "#e6f0fe") if is_sel else palette["item_bg"]
+            card_bd = ("#38bdf8" if is_dark else "#2563eb") if is_sel else palette["item_border"]
+
+            card = ctk.CTkFrame(
+                base_row,
+                corner_radius=10,
+                border_width=2 if is_sel else 1,
+                fg_color=card_bg,
+                bg_color=scroll_bg,
+                border_color=card_bd,
+                cursor="hand2",
+            )
+            card.grid(row=0, column=col_i, sticky="ew", padx=(0 if col_i == 0 else 4, 4 if col_i == 0 else 0))
+            card.grid_columnconfigure(1, weight=1)
+
+            ic_lbl = ctk.CTkLabel(
+                card, text="", image=get_ui_icon(spec["icon_kind"], spec["icon_tone"], 20),
+                width=34, height=34, fg_color=card_bg, bg_color=card_bg, cursor="hand2"
+            )
+            ic_lbl.grid(row=0, column=0, rowspan=2, padx=(10, 6), pady=8)
+
+            nm = spec["name"] + ("  ✓" if is_sel else "")
+            n_lbl = ctk.CTkLabel(
+                card, text=nm, font=ctk.CTkFont(size=13, weight="bold"),
+                fg_color=card_bg, bg_color=card_bg, text_color=palette["label_fg"], anchor="w", cursor="hand2"
+            )
+            n_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(8, 1))
+
+            d_lbl = ctk.CTkLabel(
+                card, text=spec["description"], font=ctk.CTkFont(size=10),
+                fg_color=card_bg, bg_color=card_bg, text_color=palette["muted_text"],
+                anchor="w", justify="left", wraplength=255, cursor="hand2"
+            )
+            d_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 8))
+
+            for w in (card, ic_lbl, n_lbl, d_lbl):
+                w.bind("<Button-1>", lambda _e, k=tkey: self._pick_theme(k))
+
+        # 2. Все 9 праздничных и тематических групп (18 тем: Тёмная и Светлая для каждой)
+        _add_section_header("ПРАЗДНИЧНЫЕ И ТЕМАТИЧЕСКИЕ ТЕМЫ (ТЁМНАЯ И СВЕТЛАЯ ВЕРСИИ)")
+        for grp in list_festive_holiday_groups():
+            d_spec = grp["dark"]
+            l_spec = grp["light"]
+            grp_active = (
+                (d_spec is not None and d_spec["key"] == active_key)
+                or (l_spec is not None and l_spec["key"] == active_key)
+            )
+            card_bg = ("#172942" if is_dark else "#eef5ff") if grp_active else palette["item_bg"]
+            card_bd = ("#38bdf8" if is_dark else "#2563eb") if grp_active else palette["item_border"]
+
+            card = ctk.CTkFrame(
+                self._scroll_body,
+                corner_radius=10,
+                border_width=2 if grp_active else 1,
+                fg_color=card_bg,
+                bg_color=scroll_bg,
+                border_color=card_bd,
+            )
+            card.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 6))
+            card.grid_columnconfigure(1, weight=1)
+            row_i += 1
+
+            ctk.CTkLabel(
+                card,
+                text="",
+                image=get_ui_icon(grp["icon_kind"], grp["icon_tone"], 22),
+                width=36,
+                height=36,
+                fg_color=card_bg,
+                bg_color=card_bg,
+            ).grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=7)
+
+            top_line = ctk.CTkFrame(card, fg_color=card_bg, bg_color=card_bg)
+            top_line.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(7, 1))
+
+            ctk.CTkLabel(
+                top_line,
+                text=grp["title"],
+                font=ctk.CTkFont(size=13, weight="bold"),
+                fg_color=card_bg,
+                bg_color=card_bg,
+                text_color=palette["label_fg"],
+                anchor="w",
+            ).pack(side="left", padx=(0, 8))
+
+            if grp["season_label"]:
+                ctk.CTkLabel(
+                    top_line,
+                    text=f" {grp['season_label']} ",
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                    fg_color=("#e0f2fe", "#143047"),
+                    bg_color=card_bg,
+                    text_color=("#0369a1", "#7dd3fc"),
+                    corner_radius=5,
+                    height=19,
+                ).pack(side="left")
+
+            ctk.CTkLabel(
+                card,
+                text=grp["description"],
+                font=ctk.CTkFont(size=11),
+                fg_color=card_bg,
+                bg_color=card_bg,
+                text_color=palette["muted_text"],
+                anchor="w",
+                justify="left",
+                wraplength=355,
+            ).grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 7))
+
+            mode_btns = ctk.CTkFrame(card, fg_color=card_bg, bg_color=card_bg)
+            mode_btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 10), pady=7)
+
+            for m_spec, m_lbl, m_icon in ((d_spec, "Тёмная", "moon"), (l_spec, "Светлая", "sun")):
+                if m_spec is None:
+                    continue
+                mk = m_spec["key"]
+                sel = mk == active_key
+                sw = m_spec.get("swatches") or ()
+                bg_btn = sw[1] if len(sw) > 1 else ("#162234" if m_spec["base_mode"] == "Dark" else "#f8fafd")
+                acc_btn = sw[2] if len(sw) > 2 else "#2563eb"
+                fg_txt = "#f8fafc" if m_spec["base_mode"] == "Dark" else "#0f172a"
+                btn = ctk.CTkButton(
+                    mode_btns,
+                    text=f"{m_lbl}{' ✓' if sel else ''}",
+                    image=get_ui_icon(m_icon, "amber", 13),
+                    compound="left",
+                    width=102,
+                    height=30,
+                    corner_radius=8,
+                    border_width=2 if sel else 1,
+                    border_color=("#22c55e" if sel else acc_btn),
+                    fg_color=bg_btn,
+                    hover_color=("#1e3a5f" if m_spec["base_mode"] == "Dark" else "#dbeafe"),
+                    text_color=fg_txt,
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    command=lambda k=mk: self._pick_theme(k),
+                )
+                btn.pack(side="left", padx=(0, 5 if m_lbl == "Тёмная" else 0))
+
+        self._scroll_body.sync_layout(reset_scroll=False)
+
+    def _pick_theme(self, theme_key: str) -> None:
+        # Откладываем применение на 15 мс, чтобы не разрушать нажатую CTkButton внутри её же клика
+        if self._pick_after_id is not None:
+            try:
+                self.after_cancel(self._pick_after_id)
+            except tk.TclError:
+                pass
+        self._pick_after_id = self.after(15, lambda k=theme_key: self._apply_picked_theme(k))
+
+    def _ensure_on_top(self) -> None:
+        if not self.winfo_exists():
+            return
+        try:
+            self.deiconify()
+            self.lift()
+        except tk.TclError:
+            pass
+
+    def _apply_picked_theme(self, theme_key: str) -> None:
+        self._pick_after_id = None
+        if not self.winfo_exists():
+            return
+        self.parent_app._set_theme(theme_key)
+        if not self.winfo_exists():
+            return
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self._root_box.configure(fg_color=palette["surface_bg"], border_color=palette["surface_border"])
+        self._settings_box.configure(fg_color=palette["scroll_bg"], border_color=palette["surface_border"])
+        self._lbl_head.configure(text_color=palette["label_fg"])
+        self._lbl_sub.configure(text_color=palette["muted_text"])
+        self._lbl_hint.configure(text_color=palette["muted_text"])
+        self._lbl_density.configure(text_color=palette["label_fg"])
+        self.chk_anim.configure(text_color=palette["label_fg"])
+        self.chk_auto_suggest.configure(text_color=palette["muted_text"])
+        self._render_theme_list()
+        self._ensure_on_top()
+        self.after(130, self._ensure_on_top)
+
+    def _on_anim_toggled(self) -> None:
+        self.parent_app._set_festive_animations(bool(self.var_anim.get()))
+
+    def _on_auto_suggest_toggled(self) -> None:
+        self.parent_app._set_festive_auto_suggest(bool(self.var_auto_suggest.get()))
+
+    def _on_density_slider(self, value: float) -> None:
+        dens = clamp_festive_density(value)
+        if hasattr(self, "_lbl_density") and self._lbl_density.winfo_exists():
+            self._lbl_density.configure(
+                text=f"Плотность частиц (снег / лепестки / листья / искры): {dens}%"
+            )
+        if self._density_after_id is not None:
+            try:
+                self.after_cancel(self._density_after_id)
+            except tk.TclError:
+                pass
+        self._density_after_id = self.after(140, lambda d=dens: self._commit_density(d))
+
+    def _commit_density(self, dens: int) -> None:
+        self._density_after_id = None
+        if not self.winfo_exists():
+            return
+        self.parent_app._set_festive_density(dens)
+
 
 class DashboardCard(ctk.CTkFrame):
     """Пастельная карточка KPI с цветной верхней акцентной полосой и hover-откликом в единой гамме с реестром."""
@@ -11946,8 +14646,21 @@ class LegalPlannerApp(ctk.CTk):
             dt: self.db.get_directory_color_map(dt) for dt in ("category", "status", "priority", "counterparty")
         }
 
-        saved_theme = self.db.get_setting("appearance_mode", "Dark").strip().lower()
-        self.appearance_mode = "Light" if saved_theme == "light" else "Dark"
+        raw_app_theme = self.db.get_setting("app_theme", "").strip()
+        if not raw_app_theme:
+            raw_app_theme = self.db.get_setting("appearance_mode", "Dark").strip()
+        self.active_theme_key: str = resolve_theme_key(raw_app_theme)
+        self.appearance_mode: str = get_theme_spec(self.active_theme_key)["base_mode"]
+        saved_anim = self.db.get_setting("festive_animations_enabled", "1").strip().lower()
+        self.festive_animations_enabled: bool = saved_anim not in ("0", "false", "no", "off")
+        self.festive_particle_density: int = clamp_festive_density(
+            self.db.get_setting("festive_particle_density", "100").strip(), default=100
+        )
+        saved_auto_sug = self.db.get_setting("festive_auto_suggest_enabled", "1").strip().lower()
+        self.festive_auto_suggest_enabled: bool = saved_auto_sug not in ("0", "false", "no", "off")
+        self._active_holiday_suggestion: Optional[dict[str, str]] = None
+        self._theme_selector_dialog: Optional[ThemeSelectorDialog] = None
+        self._overlay_finalize_after_id: Optional[str] = None
 
         saved_reg_view = self.db.get_setting("registry_view_mode", "cards").strip().lower()
         self.registry_view_mode: str = "table" if saved_reg_view == "table" else "cards"
@@ -11969,6 +14682,10 @@ class LegalPlannerApp(ctk.CTk):
         apply_window_icon(self, is_root=True)
         _GLOBAL_TOOLTIP_MANAGER.bind_app(self, lambda: self.appearance_mode)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.festive_overlay: FestiveOverlayController = FestiveOverlayController(self)
+        self.bind("<Unmap>", self._on_app_unmap, add="+")
+        self.bind("<Map>", self._on_app_map, add="+")
+        self.bind("<Configure>", self._on_app_configure, add="+")
 
         self.current_task_id: Optional[int] = None
         self.is_creating_new: bool = False
@@ -12024,8 +14741,8 @@ class LegalPlannerApp(ctk.CTk):
         self._detail_bg_muted_labels: list[ctk.CTkLabel] = []
         self._detail_bg_widgets: list[Any] = []
         self._detail_border_widgets: list[Any] = []
-        self._active_detail_bg: str = THEME_PALETTES[self.appearance_mode]["scroll_bg"]
-        self._active_detail_border: str = THEME_PALETTES[self.appearance_mode]["surface_border"]
+        self._active_detail_bg: str = self._get_palette()["scroll_bg"]
+        self._active_detail_border: str = self._get_palette()["surface_border"]
         self._active_detail_strip: str = "#2563eb"
         self._title_placeholder_text: str = "Например: Подготовить отзыв на исковое заявление..."
         self._entity_placeholder_text: str = "ООО «Ромашка» / Дело № А32-12345/2026 / КН 23:43:..."
@@ -12128,8 +14845,11 @@ class LegalPlannerApp(ctk.CTk):
             self.db.purge_expired_trash(30)
         except Exception:
             pass
+        self.after(220, self._sync_festive_overlay_after_start)
+        self.after(460, self._sync_festive_overlay_after_start)
         self.after(300, self._init_win32_drag_drop)
         self.after(420, self._maybe_show_startup_briefing)
+        self.after(520, self._maybe_show_holiday_suggestion)
 
     def _maximize_window(self) -> None:
         """Разворачивает главное окно на весь экран в оконном режиме (с заголовком и панелью задач)."""
@@ -12144,6 +14864,7 @@ class LegalPlannerApp(ctk.CTk):
                 w = self.winfo_screenwidth()
                 h = self.winfo_screenheight()
                 self.geometry(f"{w}x{h}+0+0")
+        self.after(120, self._sync_festive_overlay_after_start)
 
     # -------------------------------------------------------------------------
     # Работа с горячими клавишами Windows (RU/EN) и контекстным меню ПКМ
@@ -12305,9 +15026,9 @@ class LegalPlannerApp(ctk.CTk):
     def _build_top_panel(self) -> None:
         top_container = ctk.CTkFrame(self, fg_color="transparent")
         top_container.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 8))
-        top_container.grid_columnconfigure(0, weight=1)
+        self._top_container = top_container
 
-        # 1. Верхняя бренд-панель и группа действий (единая elevated-карточка)
+        # 1. Верхняя бренд-панель и группа действий (всегда закреплена самой первой сверху через pack)
         header_card = ctk.CTkFrame(
             top_container,
             corner_radius=12,
@@ -12315,19 +15036,77 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SURFACE_BG,
             border_color=SURFACE_BORDER,
         )
-        header_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        header_card.grid_columnconfigure(0, weight=1)
+        header_card.pack(side="top", fill="x", pady=(0, 8))
         self._surface_frames.append(header_card)
+        self._header_card = header_card
 
         action_bar = ctk.CTkFrame(header_card, fg_color="transparent")
-        action_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
+        action_bar.pack(side="top", fill="x", padx=10, pady=7)
         action_bar.grid_columnconfigure(0, weight=1)
+        self._action_bar = action_bar
+
+        # Тематическая акцентная полоса в шапке (подключается поверх action_bar только в праздничных темах)
+        self._header_accent_strip = ctk.CTkFrame(header_card, height=3, corner_radius=2, fg_color="#2563eb")
+
+        # Резервный праздничный баннер (подключается над header_card только если Win32-оверлей недоступен)
+        self.festive_banner = FestiveBannerCanvas(
+            top_container,
+            height=38,
+            on_double_click=self._open_theme_selector,
+            before_widget=header_card,
+        )
+        attach_tooltip(
+            self.festive_banner.canvas,
+            "Праздничное оформление планера (гирлянда и анимация снега)\nДвойной клик или кнопка выбора темы — переключить тему или отключить анимацию",
+        )
+
+        # Ненавязчивая полоса автоподсказки праздничной темы по календарной дате (показывается над header_card по дате)
+        self.holiday_suggest_bar = ctk.CTkFrame(
+            top_container,
+            corner_radius=10,
+            border_width=1,
+            fg_color=("#e0f2fe", "#122947"),
+            border_color=("#38bdf8", "#38bdf8"),
+        )
+        self.holiday_suggest_bar.grid_columnconfigure(0, weight=1)
+        self._lbl_holiday_suggest = ctk.CTkLabel(
+            self.holiday_suggest_bar,
+            text="",
+            compound="left",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#0c4a6e", "#e0f2fe"),
+            anchor="w",
+        )
+        self._lbl_holiday_suggest.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=6)
+        sug_btns = ctk.CTkFrame(self.holiday_suggest_bar, fg_color="transparent")
+        sug_btns.grid(row=0, column=1, sticky="e", padx=(0, 8), pady=5)
+        self._btn_sug_dark = ctk.CTkButton(
+            sug_btns, text="Включить (Тёмная)", image=get_ui_icon("moon", "amber", 13), compound="left",
+            width=142, height=26, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#142947", hover_color="#1d3c69", border_width=1, border_color="#38bdf8", text_color="#f8fafc",
+            command=lambda: self._accept_holiday_suggestion("dark"),
+        )
+        self._btn_sug_dark.pack(side="left", padx=(0, 5))
+        self._btn_sug_light = ctk.CTkButton(
+            sug_btns, text="Включить (Светлая)", image=get_ui_icon("sun", "amber", 13), compound="left",
+            width=146, height=26, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#e0f2fe", hover_color="#bae6fd", border_width=1, border_color="#0284c7", text_color="#0c4a6e",
+            command=lambda: self._accept_holiday_suggestion("light"),
+        )
+        self._btn_sug_light.pack(side="left", padx=(0, 6))
+        self._btn_sug_dismiss = ctk.CTkButton(
+            sug_btns, text="Скрыть", width=66, height=26, corner_radius=7, font=ctk.CTkFont(size=11),
+            fg_color="transparent", hover_color=("#cbd5e1", "#1e3a5f"), border_width=1,
+            border_color=("#64748b", "#475569"), text_color=("#334155", "#cbd5e1"),
+            command=self._dismiss_holiday_suggestion,
+        )
+        self._btn_sug_dismiss.pack(side="left")
 
         title_box = ctk.CTkFrame(action_bar, fg_color="transparent")
         title_box.grid(row=0, column=0, sticky="w")
 
         # Фирменная HD-эмблема (Весы правосудия, PNG со сглаживанием)
-        self._brand_emblem_img, is_ctk_emblem = create_brand_emblem_image(display_size=42)
+        self._brand_emblem_img, is_ctk_emblem = create_brand_emblem_image(display_size=40)
         if self._brand_emblem_img is not None:
             if is_ctk_emblem:
                 ctk.CTkLabel(
@@ -12335,18 +15114,18 @@ class LegalPlannerApp(ctk.CTk):
                     text="",
                     image=self._brand_emblem_img,
                     fg_color="transparent",
-                    width=42,
-                    height=42,
-                ).pack(side="left", padx=(0, 11))
+                    width=40,
+                    height=40,
+                ).pack(side="left", padx=(0, 9))
             else:
                 self._fallback_emblem_lbl = tk.Label(
                     title_box,
                     image=self._brand_emblem_img,
                     bd=0,
                     highlightthickness=0,
-                    bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
+                    bg=self._get_palette()["surface_bg"],
                 )
-                self._fallback_emblem_lbl.pack(side="left", padx=(0, 11))
+                self._fallback_emblem_lbl.pack(side="left", padx=(0, 9))
 
         title_text_col = ctk.CTkFrame(title_box, fg_color="transparent")
         title_text_col.pack(side="left")
@@ -12357,7 +15136,7 @@ class LegalPlannerApp(ctk.CTk):
         ctk.CTkLabel(
             title_top_line,
             text="Юридический планер",
-            font=ctk.CTkFont(size=19, weight="bold"),
+            font=ctk.CTkFont(size=18, weight="bold"),
             text_color=LABEL_TEXT_COLOR,
         ).pack(side="left")
 
@@ -12365,23 +15144,23 @@ class LegalPlannerApp(ctk.CTk):
             title_top_line,
             corner_radius=9,
             border_width=1,
-            height=28,
+            height=26,
             fg_color=("#dbeafe", "#1e3a5f"),
             border_color=("#60a5fa", "#3b82f6"),
             cursor="hand2",
         )
-        self._ver_pill_frame.pack(side="left", padx=(10, 0), pady=(1, 0))
+        self._ver_pill_frame.pack(side="left", padx=(8, 0), pady=(1, 0))
 
         self._ver_pill_lbl = ctk.CTkLabel(
             self._ver_pill_frame,
             text=f"v{APP_VERSION}",
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ctk.CTkFont(size=13, weight="bold"),
             fg_color="transparent",
             text_color=("#1d4ed8", "#93c5fd"),
-            height=24,
+            height=22,
             cursor="hand2",
         )
-        self._ver_pill_lbl.pack(padx=11, pady=1)
+        self._ver_pill_lbl.pack(padx=10, pady=1)
         self._ver_pill_frame.bind("<Button-1>", lambda _e: self._open_user_guide())
         self._ver_pill_lbl.bind("<Button-1>", lambda _e: self._open_user_guide())
         attach_tooltip(
@@ -12391,7 +15170,7 @@ class LegalPlannerApp(ctk.CTk):
 
         ctk.CTkLabel(
             title_text_col,
-            text="Рабочее место юрисконсульта • Контроль сроков, этапов и документов",
+            text="Рабочее место юрисконсульта • Сроки, этапы, документы",
             font=ctk.CTkFont(size=11),
             text_color=("#64748b", "#8b98ae"),
         ).pack(anchor="w")
@@ -12404,20 +15183,20 @@ class LegalPlannerApp(ctk.CTk):
         btn_new_task = ctk.CTkButton(
             buttons_box,
             text="Новая",
-            image=get_ui_icon("plus", "white", 16),
+            image=get_ui_icon("plus", "white", 15),
             compound="left",
-            width=94,
-            height=36,
+            width=84,
+            height=35,
             corner_radius=9,
             border_width=1,
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#1e824c", "#1b5e3c"),
             hover_color=("#166c3e", "#22744a"),
             border_color=("#15803d", "#34a86e"),
             text_color=("#ffffff", "#ecfdf5"),
             command=self._start_new_task,
         )
-        btn_new_task.pack(side="left", padx=(0, 7))
+        btn_new_task.pack(side="left", padx=(0, 5))
         attach_tooltip(
             btn_new_task,
             "Создать новую задачу\nОткрыть чистую карточку дела с автоматическим подбором свободного ID",
@@ -12427,10 +15206,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_templates = ctk.CTkButton(
             buttons_box,
             text="Шаблоны",
-            image=get_ui_icon("templates", "olive", 16),
+            image=get_ui_icon("templates", "olive", 15),
             compound="left",
-            width=102,
-            height=36,
+            width=94,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12440,7 +15219,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#3f6212", "#bef264"),
             command=self._open_templates_dialog,
         )
-        btn_templates.pack(side="left", padx=(0, 5))
+        btn_templates.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_templates,
             "Библиотека и редактор шаблонов\nСоздание типовых дел с готовыми этапами, расчётом сроков РФ и импортом/экспортом .json",
@@ -12450,10 +15229,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_directories = ctk.CTkButton(
             buttons_box,
             text="Справочники",
-            image=get_ui_icon("book", "indigo", 16),
+            image=get_ui_icon("book", "indigo", 15),
             compound="left",
-            width=122,
-            height=36,
+            width=112,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12463,7 +15242,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_directories_dialog,
         )
-        btn_directories.pack(side="left", padx=(0, 5))
+        btn_directories.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_directories,
             "Редактор справочников планера\nУправление категориями, статусами, приоритетами, контрагентами/объектами и цветами бейджей",
@@ -12473,10 +15252,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_calendar = ctk.CTkButton(
             buttons_box,
             text="Календарь",
-            image=get_ui_icon("calendar", "green", 16),
+            image=get_ui_icon("calendar", "green", 15),
             compound="left",
-            width=112,
-            height=36,
+            width=102,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12486,7 +15265,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#166534", "#86efac"),
             command=self._open_calendar_dialog,
         )
-        btn_calendar.pack(side="left", padx=(0, 5))
+        btn_calendar.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_calendar,
             "Календарь дел и промежуточных сроков\nОбзор дедлайнов задач и этапов по месяцам с учётом выходных и праздников РФ",
@@ -12496,10 +15275,10 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_briefing = ctk.CTkButton(
             buttons_box,
             text="Брифинг",
-            image=get_ui_icon("bell", "amber", 16),
+            image=get_ui_icon("bell", "amber", 15),
             compound="left",
-            width=112,
-            height=36,
+            width=100,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12509,24 +15288,24 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#92400e", "#fbbf24"),
             command=self._open_morning_briefing,
         )
-        self.btn_briefing.pack(side="left", padx=(0, 5))
+        self.btn_briefing.pack(side="left", padx=(0, 4))
         attach_tooltip(
             self.btn_briefing,
             "Утренний брифинг юрисконсульта\nСводка на сегодня: просрочка, горящие сроки (≤ 3 дн.), срочные этапы и ожидание ответов",
         )
 
-        sep1 = ctk.CTkFrame(buttons_box, width=1, height=26, fg_color=DIVIDER_BG)
-        sep1.pack(side="left", padx=(0, 5))
+        sep1 = ctk.CTkFrame(buttons_box, width=1, height=24, fg_color=DIVIDER_BG)
+        sep1.pack(side="left", padx=(0, 4))
         self._divider_frames.append(sep1)
 
         # 2. Excel (.xlsx) — небесно-голубая пастель
         btn_excel = ctk.CTkButton(
             buttons_box,
             text="Excel",
-            image=get_ui_icon("excel", "blue", 16),
+            image=get_ui_icon("excel", "blue", 15),
             compound="left",
-            width=80,
-            height=36,
+            width=74,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12536,7 +15315,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#1e40af", "#93c5fd"),
             command=self._export_excel,
         )
-        btn_excel.pack(side="left", padx=(0, 5))
+        btn_excel.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_excel,
             "Управленческий отчёт Excel (.xlsx)\nВыгрузка 3-листовой книги с KPI-дашбордом, диаграммами, реестром задач и этапами",
@@ -12546,10 +15325,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_print_html = ctk.CTkButton(
             buttons_box,
             text="Печать",
-            image=get_ui_icon("print", "violet", 16),
+            image=get_ui_icon("print", "violet", 15),
             compound="left",
-            width=88,
-            height=36,
+            width=82,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12559,7 +15338,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#5b21b6", "#d8b4fe"),
             command=self._export_html,
         )
-        btn_print_html.pack(side="left", padx=(0, 5))
+        btn_print_html.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_print_html,
             "Печать сводного реестра (HTML / A4)\nСформировать печатную форму текущей выборки задач и открыть в браузере",
@@ -12569,10 +15348,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_backup = ctk.CTkButton(
             buttons_box,
             text="Бэкап",
-            image=get_ui_icon("backup", "teal", 16),
+            image=get_ui_icon("backup", "teal", 15),
             compound="left",
-            width=84,
-            height=36,
+            width=78,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12582,7 +15361,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#0e7490", "#67e8f9"),
             command=self._create_backup,
         )
-        btn_backup.pack(side="left", padx=(0, 5))
+        btn_backup.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_backup,
             "Резервные копии (.zip) и очистка backups/\nСоздание полного архива базы данных и вложений, ручная и автоочистка старых копий",
@@ -12592,10 +15371,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_sync = ctk.CTkButton(
             buttons_box,
             text="Перенос",
-            image=get_ui_icon("sync", "peach", 16),
+            image=get_ui_icon("sync", "peach", 15),
             compound="left",
-            width=96,
-            height=36,
+            width=88,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12605,7 +15384,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#9a3412", "#fdba74"),
             command=self._open_portable_sync,
         )
-        btn_sync.pack(side="left", padx=(0, 5))
+        btn_sync.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_sync,
             "Перенос на носитель, другой ПК или в облако\nДвусторонняя синхронизация с USB-флешкой, внешним диском, папкой облака и Яндекс.Диском",
@@ -12615,10 +15394,10 @@ class LegalPlannerApp(ctk.CTk):
         btn_db = ctk.CTkButton(
             buttons_box,
             text="База",
-            image=get_ui_icon("database", "indigo", 16),
+            image=get_ui_icon("database", "indigo", 15),
             compound="left",
-            width=76,
-            height=36,
+            width=68,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12628,22 +15407,20 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_database_settings,
         )
-        btn_db.pack(side="left", padx=(0, 5))
+        btn_db.pack(side="left", padx=(0, 4))
         attach_tooltip(
             btn_db,
             "Управление базой данных и безопасностью\nПодключение и перенос .db, восстановление из .zip, защита входа PIN/паролем",
         )
 
-        # 7. Переключатель темы — тёплая песочная пастель (динамическая иконка луна / солнце)
-        initial_theme_btn_text = "Тёмная" if self.appearance_mode == "Light" else "Светлая"
-        initial_theme_icon = get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16)
+        # 7. Полноценная кнопка «Темы» (20 тем: 2 базовые + 9 праздничных и сезонных в тёмном и светлом исполнении)
         self.btn_theme = ctk.CTkButton(
             buttons_box,
-            text=initial_theme_btn_text,
-            image=initial_theme_icon,
+            text="Темы",
+            image=get_ui_icon("palette", "amber", 15),
             compound="left",
-            width=94,
-            height=36,
+            width=86,
+            height=35,
             corner_radius=9,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -12651,21 +15428,23 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#efe1c8", "#3b3021"),
             border_color=("#dcc39b", "#55442e"),
             text_color=("#78350f", "#fde68a"),
-            command=self._toggle_theme,
+            command=self._open_theme_selector,
         )
         self.btn_theme.pack(side="left")
+        self.btn_theme.bind("<Button-3>", lambda _e: self._cycle_theme(), add="+")
         attach_tooltip(
             self.btn_theme,
             lambda: (
-                "Переключить на Тёмную тему\nОформление интерфейса в приглушённых тёмных тонах"
-                if self.appearance_mode == "Light"
-                else "Переключить на Светлую тему\nОформление интерфейса в нейтрально-пастельных светлых тонах"
+                f"Темы оформления и праздничные эффекты (20 тем)\n"
+                f"Активная тема: {get_theme_spec(self.active_theme_key)['name']}\n"
+                "ЛКМ — открыть окно «Темы» (выбор темы, плотность частиц, автоподсказка)\n"
+                "ПКМ — быстро переключить на следующую тему"
             ),
         )
 
         # 2. Интерактивные KPI-карточки с мягкой пастельной заливкой в тон реестру
         cards_row = ctk.CTkFrame(top_container, fg_color="transparent")
-        cards_row.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        cards_row.pack(side="top", fill="x", pady=(0, 8))
 
         card_specs = [
             (
@@ -12755,7 +15534,7 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SURFACE_BG,
             border_color=SURFACE_BORDER,
         )
-        filter_bar.grid(row=2, column=0, sticky="ew")
+        filter_bar.pack(side="top", fill="x")
         filter_bar.grid_columnconfigure(0, weight=1)
         self._surface_frames.append(filter_bar)
 
@@ -12855,7 +15634,7 @@ class LegalPlannerApp(ctk.CTk):
             button_widths={"Активные": 106, "Выполненные": 128},
             style_keys={"Активные": "blue", "Выполненные": "green"},
             theme_mode=self.appearance_mode,
-            surface_bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
+            surface_bg=self._get_palette()["surface_bg"],
         )
         self.seg_view_mode.set_button_icons("Активные", *get_ui_icon_pair("active", "blue", 14))
         self.seg_view_mode.set_button_icons("Выполненные", *get_ui_icon_pair("check_circle", "green", 14))
@@ -13120,7 +15899,7 @@ class LegalPlannerApp(ctk.CTk):
         )
 
     def _build_main_workspace(self) -> None:
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         workspace = ctk.CTkFrame(self, fg_color="transparent")
         workspace.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 8))
         workspace.grid_rowconfigure(0, weight=1)
@@ -13243,7 +16022,7 @@ class LegalPlannerApp(ctk.CTk):
             button_widths={"Карточки": 98, "Таблица": 92},
             style_keys={"Карточки": "blue", "Таблица": "indigo"},
             theme_mode=self.appearance_mode,
-            surface_bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
+            surface_bg=self._get_palette()["surface_bg"],
         )
         self.seg_registry_view.set_button_icons("Карточки", *get_ui_icon_pair("cards", "blue", 14))
         self.seg_registry_view.set_button_icons("Таблица", *get_ui_icon_pair("table", "indigo", 14))
@@ -13495,7 +16274,7 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SCROLL_BG,
             command=self._on_detail_tab_changed,
             theme_mode=self.appearance_mode,
-            surface_bg=THEME_PALETTES[self.appearance_mode]["surface_bg"],
+            surface_bg=self._get_palette()["surface_bg"],
             tab_height=36,
             tab_font=ctk.CTkFont(size=12, weight="bold"),
             gap=6,
@@ -13556,6 +16335,7 @@ class LegalPlannerApp(ctk.CTk):
         Ленивая отрисовка и гарантированная синхронизация раскладки при переключении вкладок правой панели.
         Устраняет тормоза при переключении задач и пустую/некорректную отрисовку при переходе на «Этапы».
         """
+        self._defer_festive_tick(180)
         active_tab = self.tabview.get()
         if active_tab == self.TAB_CARD:
             if self.card_meta_collapsed:
@@ -14438,7 +17218,7 @@ class LegalPlannerApp(ctk.CTk):
         inner.bind("<<Paste>>", _on_paste, add="+")
 
     def _refresh_card_textbox_placeholders(self) -> None:
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for field_key, widget_attr, flag_attr in (
             ("title", "txt_title", "_title_placeholder_active"),
             ("entity", "txt_entity", "_entity_placeholder_active"),
@@ -14566,7 +17346,7 @@ class LegalPlannerApp(ctk.CTk):
         """Обновляет компактную полосу-резюме реквизитов текущими значениями карточки и темы."""
         if not hasattr(self, "card_collapsed_bar") or not self.card_collapsed_bar.winfo_exists():
             return
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         is_dark = self.appearance_mode == "Dark"
 
         id_txt = self.entry_task_id.get().strip() or "—"
@@ -15075,6 +17855,49 @@ class LegalPlannerApp(ctk.CTk):
         if self.current_task_id is not None:
             self._mark_secondary_tabs_dirty_and_refresh_active()
 
+    def _get_palette(self) -> dict[str, str]:
+        """Возвращает актуальную палитру цветов с учётом активной (в т.ч. праздничной) темы."""
+        return get_effective_palette(self.active_theme_key)
+
+    def _on_app_configure(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.schedule_sync_geometry()
+
+    def _on_app_unmap(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        try:
+            is_min = self.wm_state() == "iconic"
+        except tk.TclError:
+            is_min = False
+        if not is_min:
+            return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.pause()
+        banner = getattr(self, "festive_banner", None)
+        if banner is not None and banner.winfo_exists():
+            banner.pause()
+
+    def _on_app_map(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        try:
+            is_min = self.wm_state() == "iconic"
+        except tk.TclError:
+            is_min = False
+        if is_min:
+            return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.resume()
+        banner = getattr(self, "festive_banner", None)
+        if banner is not None and banner.winfo_exists():
+            banner.resume()
+
     def _on_close(self) -> None:
         """Сохраняет текущую тему оформления и сбрасывает WAL-журнал перед закрытием окна."""
         dlg = getattr(self, "_active_sync_dialog", None)
@@ -15086,8 +17909,18 @@ class LegalPlannerApp(ctk.CTk):
                 parent=dlg,
             )
             return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.destroy_overlay()
+        banner = getattr(self, "festive_banner", None)
+        if banner is not None and banner.winfo_exists():
+            banner.stop()
         try:
+            self.db.set_setting("app_theme", self.active_theme_key)
             self.db.set_setting("appearance_mode", self.appearance_mode)
+            self.db.set_setting("festive_animations_enabled", "1" if self.festive_animations_enabled else "0")
+            self.db.set_setting("festive_particle_density", str(self.festive_particle_density))
+            self.db.set_setting("festive_auto_suggest_enabled", "1" if self.festive_auto_suggest_enabled else "0")
             self.db.set_setting("registry_view_mode", self.registry_view_mode)
             self.db.set_setting("workspace_split_ratio", f"{self._split_ratio:.3f}")
             self.db.set_setting("card_meta_collapsed", "1" if self.card_meta_collapsed else "0")
@@ -15095,28 +17928,254 @@ class LegalPlannerApp(ctk.CTk):
             pass
         self.destroy()
 
-    def _toggle_theme(self) -> None:
-        self.appearance_mode = "Light" if self.appearance_mode == "Dark" else "Dark"
-        ctk.set_appearance_mode(self.appearance_mode)
-        try:
-            self.db.set_setting("appearance_mode", self.appearance_mode)
-        except Exception as exc:
-            messagebox.showerror(
-                "Ошибка сохранения темы",
-                f"Не удалось сохранить выбранную тему в базе данных:\n{exc}",
+    def _refresh_theme_button(self) -> None:
+        if not hasattr(self, "btn_theme") or not self.btn_theme.winfo_exists():
+            return
+        spec = get_theme_spec(self.active_theme_key)
+        custom_btn = spec.get("btn_theme_colors")
+        if custom_btn and len(custom_btn) == 4:
+            self.btn_theme.configure(
+                text="Темы",
+                image=get_ui_icon(spec["icon_kind"], spec["icon_tone"], 15),
+                fg_color=custom_btn[0],
+                hover_color=custom_btn[1],
+                border_color=custom_btn[2],
+                text_color=custom_btn[3],
             )
-        self.btn_theme.configure(
-            text="Тёмная" if self.appearance_mode == "Light" else "Светлая",
-            image=get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16),
-        )
-        self._apply_theme_styles()
+        else:
+            self.btn_theme.configure(
+                text="Темы",
+                image=get_ui_icon("palette", "amber", 15),
+                fg_color=("#f8f0e2", "#2b2318"),
+                hover_color=("#efe1c8", "#3b3021"),
+                border_color=("#dcc39b", "#55442e"),
+                text_color=("#78350f", "#fde68a"),
+            )
+
+    def _open_theme_selector(self) -> None:
+        existing = getattr(self, "_theme_selector_dialog", None)
+        if existing is not None and existing.winfo_exists():
+            try:
+                existing.deiconify()
+                existing.lift()
+                existing.focus_force()
+            except tk.TclError:
+                pass
+            return
+        self._theme_selector_dialog = ThemeSelectorDialog(self)
+
+    def _defer_festive_tick(self, delay_ms: int = 160) -> None:
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.defer_tick(delay_ms)
+
+    def _sync_festive_overlay_after_start(self) -> None:
+        if not self.winfo_exists() or getattr(self, "_pin_locked", False):
+            return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None and ov.is_active:
+            ov.sync_geometry(force=True)
+
+    def _apply_festive_visuals(self) -> None:
+        """Применяет или обновляет полноэкранный праздничный оверлей (или резервный баннер)."""
+        if not self.winfo_exists():
+            return
+        palette = self._get_palette()
+        spec = get_theme_spec(self.active_theme_key)
+        is_light_theme = spec["base_mode"] == "Light"
+        eff_key = spec.get("festive_effect")
+
+        overlay_ok = False
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            overlay_ok = ov.configure_effect(
+                effect_key=eff_key,
+                animated=self.festive_animations_enabled,
+                is_light=is_light_theme,
+                density=self.festive_particle_density,
+            )
+
+        if hasattr(self, "festive_banner") and self.festive_banner.winfo_exists():
+            self.festive_banner.configure_effect(
+                effect_key=None if overlay_ok else eff_key,
+                bg_hex=palette["app_bg"],
+                border_hex=palette["surface_border"],
+                height=int(spec.get("festive_banner_height") or 38),
+                animated=self.festive_animations_enabled,
+                is_light=is_light_theme,
+                density=self.festive_particle_density,
+            )
+
+    def _finalize_festive_overlay_after_theme_change(self) -> None:
+        self._overlay_finalize_after_id = None
+        if not self.winfo_exists() or getattr(self, "_pin_locked", False):
+            return
+        self._apply_festive_visuals()
+        dlg = getattr(self, "_theme_selector_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            try:
+                dlg.lift()
+            except tk.TclError:
+                pass
+
+    def _set_theme(self, theme_key: str, persist: bool = True) -> None:
+        resolved = resolve_theme_key(theme_key)
+        spec = get_theme_spec(resolved)
+        prev_mode = self.appearance_mode
+        self.active_theme_key = resolved
+        self.appearance_mode = spec["base_mode"]
+        self._defer_festive_tick(220)
+        try:
+            current_ctk = (ctk.get_appearance_mode() or "").strip().lower()
+        except Exception:
+            current_ctk = ""
+        mode_changed = (self.appearance_mode != prev_mode) or (current_ctk != self.appearance_mode.lower())
+        if mode_changed:
+            # Скрываем оверлей ДО переключения Dark <-> Light в CustomTkinter (withdraw/deiconify заголовка Windows)
+            ov = getattr(self, "festive_overlay", None)
+            if ov is not None:
+                ov.pause_for_mode_switch()
+            ctk.set_appearance_mode(self.appearance_mode)
+        if persist:
+            try:
+                self.db.set_setting("app_theme", self.active_theme_key)
+                self.db.set_setting("appearance_mode", self.appearance_mode)
+            except Exception as exc:
+                messagebox.showerror(
+                    "Ошибка сохранения темы",
+                    f"Не удалось сохранить выбранную тему в базе данных:\n{exc}",
+                )
+        if (
+            self._active_holiday_suggestion is not None
+            and spec.get("holiday_group") == self._active_holiday_suggestion.get("group_id")
+            and hasattr(self, "holiday_suggest_bar")
+            and self.holiday_suggest_bar.winfo_exists()
+        ):
+            self.holiday_suggest_bar.pack_forget()
+            self._active_holiday_suggestion = None
+        self._refresh_theme_button()
+        self._apply_theme_styles(defer_overlay=mode_changed)
+        if mode_changed:
+            if self._overlay_finalize_after_id is not None:
+                try:
+                    self.after_cancel(self._overlay_finalize_after_id)
+                except tk.TclError:
+                    pass
+            self._overlay_finalize_after_id = self.after(95, self._finalize_festive_overlay_after_theme_change)
+            self.after(260, self._sync_festive_overlay_after_start)
         self._cards_dirty = True
         if self.registry_view_mode == "cards":
             self._render_task_cards(keep_selection_id=self.current_task_id, keep_scroll=True)
         if self.current_task_id is not None:
             self._mark_secondary_tabs_dirty_and_refresh_active()
-        theme_ru = "Светлая" if self.appearance_mode == "Light" else "Тёмная"
-        self._set_status(f"Тема оформления сохранена: {theme_ru}")
+        self._set_status(f"Тема оформления сохранена: {spec['name']}")
+
+    def _cycle_theme(self) -> None:
+        keys = list(THEME_REGISTRY.keys())
+        if not keys:
+            return
+        idx = keys.index(self.active_theme_key) if self.active_theme_key in keys else 0
+        next_key = keys[(idx + 1) % len(keys)]
+        self._set_theme(next_key, persist=True)
+
+    def _toggle_theme(self) -> None:
+        self._cycle_theme()
+
+    def _set_festive_animations(self, enabled: bool) -> None:
+        self.festive_animations_enabled = bool(enabled)
+        try:
+            self.db.set_setting("festive_animations_enabled", "1" if self.festive_animations_enabled else "0")
+        except Exception:
+            pass
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.set_animated(self.festive_animations_enabled)
+        banner = getattr(self, "festive_banner", None)
+        if banner is not None and banner.winfo_exists():
+            banner.set_animated(self.festive_animations_enabled)
+        state_lbl = "включена" if self.festive_animations_enabled else "отключена (статичный режим)"
+        self._set_status(f"Анимация праздничных эффектов {state_lbl}.")
+
+    def _set_festive_density(self, density: int) -> None:
+        dens = clamp_festive_density(density)
+        self.festive_particle_density = dens
+        try:
+            self.db.set_setting("festive_particle_density", str(dens))
+        except Exception:
+            pass
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.set_density(dens)
+        banner = getattr(self, "festive_banner", None)
+        if banner is not None and banner.winfo_exists():
+            banner.set_density(dens)
+        self._set_status(f"Плотность праздничных частиц установлена: {dens}%.")
+
+    def _set_festive_auto_suggest(self, enabled: bool) -> None:
+        self.festive_auto_suggest_enabled = bool(enabled)
+        try:
+            self.db.set_setting("festive_auto_suggest_enabled", "1" if self.festive_auto_suggest_enabled else "0")
+        except Exception:
+            pass
+        if not self.festive_auto_suggest_enabled:
+            if hasattr(self, "holiday_suggest_bar") and self.holiday_suggest_bar.winfo_exists():
+                self.holiday_suggest_bar.pack_forget()
+            self._active_holiday_suggestion = None
+        else:
+            self._maybe_show_holiday_suggestion()
+        lbl = "включена" if self.festive_auto_suggest_enabled else "отключена"
+        self._set_status(f"Автоподсказка праздничной темы по дате {lbl}.")
+
+    def _maybe_show_holiday_suggestion(self) -> None:
+        if not self.winfo_exists() or getattr(self, "_pin_locked", False):
+            return
+        if not self.festive_auto_suggest_enabled:
+            return
+        if not hasattr(self, "holiday_suggest_bar") or not self.holiday_suggest_bar.winfo_exists():
+            return
+        sug = detect_holiday_theme_for_date()
+        if sug is None:
+            self.holiday_suggest_bar.pack_forget()
+            self._active_holiday_suggestion = None
+            return
+        cur_spec = get_theme_spec(self.active_theme_key)
+        if cur_spec.get("holiday_group") == sug["group_id"]:
+            self.holiday_suggest_bar.pack_forget()
+            self._active_holiday_suggestion = None
+            return
+        dismissed = self.db.get_setting("festive_dismissed_holiday", "").strip()
+        if dismissed == sug["dismiss_id"]:
+            return
+        self._active_holiday_suggestion = sug
+        self._lbl_holiday_suggest.configure(
+            text=f"  {sug['banner_text']}",
+            image=get_ui_icon(sug["icon_kind"], sug["icon_tone"], 16),
+        )
+        if hasattr(self, "_header_card") and self._header_card.winfo_exists():
+            self.holiday_suggest_bar.pack(side="top", fill="x", pady=(0, 6), before=self._header_card)
+        else:
+            self.holiday_suggest_bar.pack(side="top", fill="x", pady=(0, 6))
+
+    def _accept_holiday_suggestion(self, mode: str) -> None:
+        sug = self._active_holiday_suggestion
+        if not sug:
+            return
+        target_key = sug["light_key"] if mode == "light" else sug["dark_key"]
+        if hasattr(self, "holiday_suggest_bar") and self.holiday_suggest_bar.winfo_exists():
+            self.holiday_suggest_bar.pack_forget()
+        self._active_holiday_suggestion = None
+        self._set_theme(target_key, persist=True)
+
+    def _dismiss_holiday_suggestion(self) -> None:
+        sug = self._active_holiday_suggestion
+        if sug:
+            try:
+                self.db.set_setting("festive_dismissed_holiday", sug["dismiss_id"])
+            except Exception:
+                pass
+        if hasattr(self, "holiday_suggest_bar") and self.holiday_suggest_bar.winfo_exists():
+            self.holiday_suggest_bar.pack_forget()
+        self._active_holiday_suggestion = None
 
     def _resolve_task_card_index(self, task_id: int) -> int:
         """Возвращает индекс карточки задачи в текущем отображаемом реестре (или стабильный фолбэк по ID)."""
@@ -15139,7 +18198,7 @@ class LegalPlannerApp(ctk.CTk):
         """
         if not hasattr(self, "tabview") or not self.tabview.winfo_exists():
             return
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         is_dark = self.appearance_mode == "Dark"
 
         if task is None and self.current_task_id is not None and not self.is_creating_new:
@@ -15238,8 +18297,8 @@ class LegalPlannerApp(ctk.CTk):
                 border_color=detail_border,
             )
 
-    def _apply_theme_styles(self) -> None:
-        palette = THEME_PALETTES[self.appearance_mode]
+    def _apply_theme_styles(self, defer_overlay: bool = False) -> None:
+        palette = self._get_palette()
         scroll_bg = palette["scroll_bg"]
 
         self.configure(fg_color=palette["app_bg"])
@@ -15261,8 +18320,42 @@ class LegalPlannerApp(ctk.CTk):
         if hasattr(self, "_fallback_emblem_lbl") and self._fallback_emblem_lbl.winfo_exists():
             self._fallback_emblem_lbl.configure(bg=palette["surface_bg"])
 
+        spec = get_theme_spec(self.active_theme_key)
+        is_light_theme = spec["base_mode"] == "Light"
+        self._refresh_theme_button()
+
+        if not defer_overlay:
+            self._apply_festive_visuals()
+
+        if hasattr(self, "_header_accent_strip") and self._header_accent_strip.winfo_exists():
+            h_acc = spec.get("header_accent")
+            if h_acc:
+                self._header_accent_strip.configure(fg_color=h_acc)
+                if hasattr(self, "_action_bar") and self._action_bar.winfo_exists():
+                    self._header_accent_strip.pack(
+                        side="top", fill="x", padx=10, pady=(4, 0), before=self._action_bar
+                    )
+                else:
+                    self._header_accent_strip.pack(side="top", fill="x", padx=10, pady=(4, 0))
+            else:
+                self._header_accent_strip.pack_forget()
+
+        if hasattr(self, "holiday_suggest_bar") and self.holiday_suggest_bar.winfo_exists():
+            self.holiday_suggest_bar.configure(
+                fg_color=palette["card_active_bg"],
+                border_color=palette["card_active_border"],
+            )
+            if hasattr(self, "_lbl_holiday_suggest") and self._lbl_holiday_suggest.winfo_exists():
+                self._lbl_holiday_suggest.configure(text_color=palette["label_fg"])
+
         if hasattr(self, "_ver_pill_frame") and self._ver_pill_frame.winfo_exists():
-            if self.appearance_mode == "Light":
+            ver_suffix = str(spec.get("version_suffix") or "")
+            self._ver_pill_lbl.configure(text=f"v{APP_VERSION}{ver_suffix}")
+            pill_c = spec.get("pill_colors")
+            if pill_c and len(pill_c) == 3:
+                self._ver_pill_frame.configure(fg_color=pill_c[0], border_color=pill_c[1])
+                self._ver_pill_lbl.configure(text_color=pill_c[2])
+            elif is_light_theme:
                 self._ver_pill_frame.configure(fg_color="#dbeafe", border_color="#60a5fa")
                 self._ver_pill_lbl.configure(text_color="#1d4ed8")
             else:
@@ -15466,7 +18559,7 @@ class LegalPlannerApp(ctk.CTk):
             self._set_status("Режим концентрации выключен.")
 
         self._apply_focus_button_style()
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for key, card in self.dashboard_cards.items():
             card.set_active(
                 key == self.active_dashboard_filter,
@@ -15495,7 +18588,7 @@ class LegalPlannerApp(ctk.CTk):
         elif self.active_dashboard_filter == "completed":
             self.active_dashboard_filter = "all"
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for key, card in self.dashboard_cards.items():
             card.set_active(
                 key == self.active_dashboard_filter,
@@ -15526,7 +18619,7 @@ class LegalPlannerApp(ctk.CTk):
                     self.var_filter_status.set("Все")
                 self._apply_focus_button_style()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for key, card in self.dashboard_cards.items():
             card.set_active(
                 key == self.active_dashboard_filter,
@@ -15712,7 +18805,7 @@ class LegalPlannerApp(ctk.CTk):
         self.active_dashboard_filter = "all"
         self._apply_focus_button_style()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for card in self.dashboard_cards.values():
             card.set_active(False, palette, theme_mode=self.appearance_mode)
 
@@ -15733,6 +18826,7 @@ class LegalPlannerApp(ctk.CTk):
             self.cards_container.grid()
 
     def _on_registry_view_changed(self, value: str) -> None:
+        self._defer_festive_tick(220)
         new_mode = "table" if value == "Таблица" else "cards"
         if new_mode == self.registry_view_mode:
             return
@@ -16053,7 +19147,7 @@ class LegalPlannerApp(ctk.CTk):
             base_border = "#b45309" if is_dark else "#f59e0b"
             hover_border = "#fbbf24" if is_dark else "#d97706"
         else:
-            pal = TASK_CARD_PASTEL_PALETTES["Dark" if is_dark else "Light"]
+            pal = get_effective_card_pastel_palette(self.active_theme_key)
             bg, base_border = pal[int(card_index) % len(pal)]
             hover_border = "#60a5fa" if is_dark else "#2563eb"
 
@@ -16313,7 +19407,7 @@ class LegalPlannerApp(ctk.CTk):
         except tk.TclError:
             return
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         scroll_bg = palette["scroll_bg"]
         is_dark = self.appearance_mode == "Dark"
         pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
@@ -16566,7 +19660,7 @@ class LegalPlannerApp(ctk.CTk):
         for child in self.scroll_task_cards.winfo_children():
             child.destroy()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         scroll_bg = palette["scroll_bg"]
         is_dark = self.appearance_mode == "Dark"
         fonts = self._ui_fonts
@@ -17111,6 +20205,7 @@ class LegalPlannerApp(ctk.CTk):
         self.txt_title.focus_set()
 
     def _load_task_into_detail(self, task_id: int) -> None:
+        self._defer_festive_tick(160)
         task = self.db.get_task_by_id(task_id)
         if task is None:
             self._start_new_task()
@@ -17609,7 +20704,7 @@ class LegalPlannerApp(ctk.CTk):
         )
 
     def _reset_subtask_drag_visuals(self) -> None:
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for _sid, rf in self._subtask_rows:
             if rf.winfo_exists():
                 rf.configure(border_width=1, border_color=self._active_detail_border or palette["item_border"])
@@ -17696,7 +20791,7 @@ class LegalPlannerApp(ctk.CTk):
             return
         self._drag_highlight_index = target_idx
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         for i, (_sid, rf) in enumerate(self._subtask_rows):
             if not rf.winfo_exists():
                 continue
@@ -17780,7 +20875,7 @@ class LegalPlannerApp(ctk.CTk):
         for child in self.scroll_subtasks.winfo_children():
             child.destroy()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         scroll_bg = self._active_detail_bg or palette["scroll_bg"]
         item_border = self._active_detail_border or palette["item_border"]
         scroll_canvas = getattr(self.scroll_subtasks, "_parent_canvas", None)
@@ -18198,7 +21293,7 @@ class LegalPlannerApp(ctk.CTk):
     def _refresh_subtask_input_colors(self) -> None:
         if not hasattr(self, "txt_new_subtask"):
             return
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         color = palette["muted_text"] if self._subtask_placeholder_active else palette["label_fg"]
         self.txt_new_subtask.configure(text_color=color)
 
@@ -18402,7 +21497,7 @@ class LegalPlannerApp(ctk.CTk):
         for child in self.scroll_docs.winfo_children():
             child.destroy()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         scroll_bg = self._active_detail_bg or palette["scroll_bg"]
         item_border = self._active_detail_border or palette["item_border"]
         item_bg = palette["item_bg"]
@@ -18588,7 +21683,7 @@ class LegalPlannerApp(ctk.CTk):
         for child in self.scroll_logs.winfo_children():
             child.destroy()
 
-        palette = THEME_PALETTES[self.appearance_mode]
+        palette = self._get_palette()
         scroll_bg = self._active_detail_bg or palette["scroll_bg"]
         item_border = self._active_detail_border or palette["item_border"]
         log_bg = palette["log_bg"]
@@ -19045,7 +22140,7 @@ class LegalPlannerApp(ctk.CTk):
             return
         for ch in self.linked_chips_frame.winfo_children():
             ch.destroy()
-        bg = self._active_detail_bg or THEME_PALETTES[self.appearance_mode]["scroll_bg"]
+        bg = self._active_detail_bg or self._get_palette()["scroll_bg"]
         is_dark = self.appearance_mode == "Dark"
         if task_id is None:
             ctk.CTkLabel(
@@ -19131,7 +22226,9 @@ class LegalPlannerApp(ctk.CTk):
         self._pin_locked = False
         self.deiconify()
         self.after(20, self._maximize_window)
+        self.after(240, self._sync_festive_overlay_after_start)
         self.after(300, self._maybe_show_startup_briefing)
+        self.after(480, self._maybe_show_holiday_suggestion)
         return True
 
     def _refresh_briefing_badge(self) -> None:
@@ -19184,7 +22281,7 @@ class LegalPlannerApp(ctk.CTk):
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
                 self.active_dashboard_filter = "all"
-            palette = THEME_PALETTES[self.appearance_mode]
+            palette = self._get_palette()
             for key, card in self.dashboard_cards.items():
                 card.set_active(
                     key == self.active_dashboard_filter,
@@ -19330,21 +22427,31 @@ class LegalPlannerApp(ctk.CTk):
 
     def _reload_ui_after_db_change(self, status_message: str) -> None:
         """Перезагружает тему, фильтры, дашборд, реестр и карточку после смены или восстановления БД."""
-        stored_theme = self.db.get_setting("appearance_mode", "").strip().lower()
-        if stored_theme in ("dark", "light"):
-            target_theme = "Light" if stored_theme == "light" else "Dark"
-            if target_theme != self.appearance_mode:
-                self.appearance_mode = target_theme
-                ctk.set_appearance_mode(self.appearance_mode)
-                self.btn_theme.configure(
-                    text="Тёмная" if self.appearance_mode == "Light" else "Светлая",
-                    image=get_ui_icon("moon" if self.appearance_mode == "Light" else "sun", "amber", 16),
-                )
+        stored_app_theme = self.db.get_setting("app_theme", "").strip().lower()
+        stored_legacy = self.db.get_setting("appearance_mode", "").strip().lower()
+        if stored_app_theme or stored_legacy in ("dark", "light"):
+            target_key = resolve_theme_key(stored_app_theme or stored_legacy)
+            target_spec = get_theme_spec(target_key)
+            self.active_theme_key = target_key
+            self.appearance_mode = target_spec["base_mode"]
+            ctk.set_appearance_mode(self.appearance_mode)
+            self._refresh_theme_button()
         else:
             try:
+                self.db.set_setting("app_theme", self.active_theme_key)
                 self.db.set_setting("appearance_mode", self.appearance_mode)
             except Exception:
                 pass
+
+        stored_anim = self.db.get_setting("festive_animations_enabled", "").strip().lower()
+        if stored_anim in ("0", "1", "true", "false"):
+            self.festive_animations_enabled = stored_anim in ("1", "true")
+        stored_dens = self.db.get_setting("festive_particle_density", "").strip()
+        if stored_dens:
+            self.festive_particle_density = clamp_festive_density(stored_dens, default=100)
+        stored_auto_sug = self.db.get_setting("festive_auto_suggest_enabled", "").strip().lower()
+        if stored_auto_sug in ("0", "1", "true", "false"):
+            self.festive_auto_suggest_enabled = stored_auto_sug in ("1", "true")
 
         self.current_task_id = None
         self.focus_mode = False
