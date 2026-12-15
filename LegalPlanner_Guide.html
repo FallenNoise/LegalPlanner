@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v4.9 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v5.0 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
             --bg: #f8fafc;
@@ -293,6 +293,111 @@
         footer strong {
             color: #0f172a;
         }
+        .version-badge.jubilee {
+            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+            border: 1px solid rgba(254, 243, 199, 0.85);
+            color: #ffffff;
+            box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35);
+        }
+        .jubilee-banner {
+            position: relative;
+            background: linear-gradient(135deg, #0b1630 0%, #152b54 55%, #1e3a6d 100%);
+            border: 2px solid #f59e0b;
+            border-radius: 12px;
+            padding: 20px 24px;
+            margin-bottom: 20px;
+            color: #f8fafc;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+            overflow: hidden;
+        }
+        .jubilee-banner::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 5px;
+            background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 25%, #38bdf8 50%, #34d399 75%, #f59e0b 100%);
+        }
+        .jubilee-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .jubilee-title-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .jubilee-pill {
+            display: inline-block;
+            background: linear-gradient(135deg, #fbbf24 0%, #d97706 100%);
+            color: #0f172a;
+            font-weight: 800;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            padding: 4px 11px;
+            border-radius: 999px;
+        }
+        .jubilee-banner h2 {
+            margin: 0;
+            padding: 0;
+            border: none;
+            font-size: 19px;
+            color: #fef3c7;
+        }
+        .jubilee-date {
+            font-size: 12px;
+            color: #bfdbfe;
+            background: rgba(255, 255, 255, 0.10);
+            border: 1px solid rgba(147, 197, 253, 0.32);
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-weight: 600;
+        }
+        .jubilee-lead {
+            margin: 0 0 14px 0;
+            font-size: 13.5px;
+            color: #e2e8f0;
+        }
+        .jubilee-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 10px;
+        }
+        .jubilee-card {
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(251, 191, 36, 0.34);
+            border-radius: 9px;
+            padding: 11px 13px;
+        }
+        .jubilee-card-title {
+            font-weight: 700;
+            font-size: 13px;
+            color: #fde68a;
+            margin-bottom: 4px;
+        }
+        .jubilee-card p {
+            margin: 0;
+            font-size: 12.5px;
+            color: #dbeafe;
+            line-height: 1.48;
+        }
+        .changelog-item.jubilee-item {
+            background: linear-gradient(180deg, #fffdf5 0%, #eff6ff 100%);
+            border-color: #f59e0b;
+            border-width: 2px;
+            box-shadow: 0 4px 16px rgba(217, 119, 6, 0.12);
+        }
+        .ver-tag.jubilee-tag {
+            background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
+            color: #ffffff;
+        }
         @media print {
             body {
                 background: #ffffff;
@@ -323,7 +428,7 @@
                 <h1>Юридический планер — Задачник юрисконсульта</h1>
                 <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов и журнала работы</p>
             </div>
-            <div class="version-badge">Версия 4.9 &nbsp;|&nbsp; 15.12.2026</div>
+            <div class="version-badge jubilee">★ Юбилейный релиз v5.0 &nbsp;|&nbsp; 15.12.2026</div>
         </div>
         <div class="hero-copyright">
             <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
@@ -340,6 +445,38 @@
         <a href="#changelog">История изменений по версиям</a>
         <button class="print-btn" onclick="window.print()">Печать / PDF</button>
     </nav>
+
+    <div class="jubilee-banner">
+        <div class="jubilee-head">
+            <div class="jubilee-title-wrap">
+                <span class="jubilee-pill">★ Юбилейный релиз 5.0</span>
+                <h2>Юридический планер v5.0 — «Живые дизайн-системы тем»</h2>
+            </div>
+            <span class="jubilee-date">15.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v4.9</span>
+        </div>
+        <p class="jubilee-lead">
+            Крупнейшее визуальное и технологическое обновление интерфейса: 20 живых дизайн-систем, 9 уникальных праздничных гирлянд и частиц,
+            стабильный полноэкранный click-through оверлей без фризов при прокрутке и 62 чёткие векторные HiDPI-иконки по всему приложению.
+        </p>
+        <div class="jubilee-grid">
+            <div class="jubilee-card">
+                <div class="jubilee-card-title">Живые дизайн-системы (20 тем)</div>
+                <p>Тематические HD-эмблемы «Весы правосудия», многоцветные фризы шапки, смена геометрии углов (6–15 px), единый акцент кнопок и вкладок, тонировка KPI и бейдж темы в статус-баре.</p>
+            </div>
+            <div class="jubilee-card">
+                <div class="jubilee-card-title">9 уникальных гирлянд и частиц</div>
+                <p>Собственные гирлянды и частицы для каждого праздника (хвоя с шарами, лавровые звёзды, цветочная лоза, георгиевская лента и салют, флажки-триколор, осенние ветви, филигрань Фемиды, гербы, кабинетная рамка).</p>
+            </div>
+            <div class="jubilee-card">
+                <div class="jubilee-card-title">Плавный оверлей без фризов</div>
+                <p>Надёжный запуск оверлея после перезапуска, выбор области эффектов («По всему окну» / «Верхняя полоса» / «Только скин») и плавная прокрутка списков без подтормаживаний.</p>
+            </div>
+            <div class="jubilee-card">
+                <div class="jubilee-card-title">62 векторные HiDPI-иконки</div>
+                <p>Яркие 4x-медальоны праздников, контрастная галочка <code>check_circle</code> на выбранной теме и полная замена всех мелких текстовых символов во всём интерфейсе.</p>
+            </div>
+        </div>
+    </div>
 
     <!-- =================================================================== -->
     <!-- РАЗДЕЛ 1: ФУНКЦИОНАЛЬНОСТЬ И ПРИМЕНЕНИЕ                             -->
@@ -444,13 +581,12 @@
                 </ul>
             </div>
             <div class="card">
-                <h4>20 тем оформления, полноэкранная анимация, плотность частиц и автоподсказка по дате (v4.9)</h4>
+                <h4>Живые дизайн-системы тем v5.0: 20 тем, 9 уникальных гирлянд, полноэкранный оверлей и 62 HiDPI-иконки</h4>
                 <ul>
-                    <li><strong>Базовые темы (2):</strong> классические <strong>Тёмная</strong> и <strong>Светлая</strong> без праздничной анимации.</li>
-                    <li><strong>9 готовых праздничных и сезонных тем в Тёмном и Светлом исполнении (18 тем):</strong>
-                        <strong>Новый год</strong> (снег и хвойные гирлянды), <strong>23 Февраля — День защитника Отечества</strong> (оливково-золотая палитра, звёзды и искры), <strong>8 Марта</strong> (цветочные гирлянды и лепестки), <strong>9 Мая — День Победы</strong> (георгиевские ленты по границам и искры салюта), <strong>12 Июня — День России</strong> (триколор-гирлянда и конфетти), <strong>Золотая осень</strong> (янтарно-медная палитра и осенний листопад), <strong>3 Декабря — День юриста</strong> (золотая филигрань и искры), <strong>12 Декабря — День Конституции РФ</strong> (триколор-золотой орнамент и сияние) и <strong>Ведомственная / Торжественная</strong> (изумрудно-золотая кабинетная палитра и двойная рамка).</li>
-                    <li><strong>Быстрая анимация по всему интерфейсу без помех работе:</strong> прозрачный Win32 click-through оверлей (<code>FestiveOverlayController</code> на пуле постоянных Canvas-объектов) отображает мерцающие гирлянды по границам всего окна и частицы по всему интерфейсу, полностью пропуская клики, прокрутку и ввод сквозь себя, уступая ресурсы при переключении карточек/вкладок и ставя анимацию на паузу при сворачивании.</li>
-                    <li><strong>Гибкие настройки:</strong> в окне <code>ThemeSelectorDialog</code> (ЛКМ по кнопке темы; ПКМ — быстрый цикл) доступны выбор любой из 20 тем, <strong>ползунок плотности частиц (20%–150%)</strong>, отключение анимации в статичный режим и настройка <strong>автоподсказки праздничной темы по календарной дате запуска</strong>.</li>
+                    <li><strong>20 готовых тем оформления (2 базовые + 18 праздничных и сезонных в Тёмном и Светлом исполнении):</strong> классические <strong>Тёмная</strong> и <strong>Светлая</strong>, а также <strong>Новый год</strong>, <strong>23 Февраля</strong>, <strong>8 Марта</strong>, <strong>9 Мая — День Победы</strong>, <strong>12 Июня — День России</strong>, <strong>Золотая осень</strong>, <strong>3 Декабря — День юриста</strong>, <strong>12 Декабря — День Конституции РФ</strong> и <strong>Ведомственная / Торжественная</strong>.</li>
+                    <li><strong>Кардинальное преображение интерфейса при смене темы:</strong> динамическая <strong>тематическая HD-эмблема</strong> «Весы правосудия» с уникальным круглым мини-медальоном праздника, <strong>многоцветный декоративный фриз</strong> шапки (георгиевская лента, триколор РФ, морозный, цветочный, осенний, золотой), <strong>изменение геометрии углов</strong> (<code>6–7 px</code> строгий кабинетный стиль / <code>12 px</code> классика / <code>14–15 px</code> уютный праздничный), единый акцент кнопок «Новая», «Сохранить изменения», вкладок и переключателей, тонировка 6 KPI-карточек, поздравительный подзаголовок, яркие 4x-медальоны на бейдже <code>v5.0</code> и кликабельный бейдж темы в статус-баре.</li>
+                    <li><strong>9 уникальных гирлянд и плавный click-through оверлей (<code>FestiveOverlayController</code>):</strong> индивидуальные гирлянды по периметру и частицы для каждого праздника (хвоя и шары, лавровые звёзды, цветочная лоза с мимозой, волновая георгиевская лента и салют, флажки-триколор, ветви с рябиной, филигрань Фемиды, гербовые медальоны, кабинетная рамка) с надёжным стартом после перезапуска и плавной прокруткой без фризов.</li>
+                    <li><strong>Полный контроль и 62 векторные HiDPI-иконки:</strong> в окне <strong>«Темы»</strong> (<code>ThemeSelectorDialog</code>; ПКМ по кнопке — быстрый цикл) доступны <strong>выбор области эффектов</strong> («По всему окну» / «Верхняя полоса» / «Только скин»), <strong>ползунок плотности частиц (20%–150%)</strong>, автоподсказка по дате и контрастная белая галочка <code>check_circle</code> на выбранной теме; все мелкие текстовые символы по всему интерфейсу заменены на чёткие векторные HiDPI-иконки.</li>
                 </ul>
             </div>
         </div>
@@ -548,7 +684,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v4.9.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v5.0.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -614,7 +750,7 @@
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 4.9 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 5.0 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -625,7 +761,23 @@
         <h2>5. История изменений по версиям</h2>
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
-        <div class="changelog-item latest">
+        <div class="changelog-item latest jubilee-item">
+            <div class="ver-head">
+                <span class="ver-tag jubilee-tag">★ v5.0 ЮБИЛЕЙНЫЙ</span>
+                <span class="ver-title">Живые дизайн-системы тем, 9 уникальных гирлянд и частиц, плавный полноэкранный click-through оверлей и 62 векторные HiDPI-иконки</span>
+                <span class="ver-date">15.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>Живые дизайн-системы тем (<code>THEME_SKIN_PROFILES</code>):</strong> каждая из 20 тем преображает облик всего приложения — динамическая <strong>тематическая HD-эмблема «Весы правосудия»</strong> с уникальным круглым мини-медальоном праздника (<code>create_themed_brand_emblem_image</code>, <code>_render_themed_emblem_pil</code>), <strong>многоцветный декоративный фриз</strong> шапки (<code>ThemedHeaderStripeCanvas</code>: георгиевская лента, триколор РФ, триколор с золотом, морозный, цветочный, осенний, индиго-золотой, ведомственный), <strong>динамическая геометрия углов</strong> (<code>corner_radius</code>: строгие <code>6–7 px</code> в официальных/государственных, <code>12 px</code> в базовых, мягкие <code>14–15 px</code> в праздничных/сезонных), <strong>единый фирменный акцент</strong> кнопок «Новая», «Сохранить изменения», вкладок и переключателей, тематическая тонировка 6 KPI-карточек, поздравительный подзаголовок шапки и кликабельный бейдж активной темы в статус-баре.</li>
+                <li><strong>9 уникальных тематических гирлянд и частиц:</strong> каждая праздничная группа получила собственную различающуюся гирлянду по периметру и уникальные частицы — хвойные ветки с ёлочными шарами и 3-слойный снег (<strong>Новый год</strong>); лаврово-золотой шнур со звёздами и щитами (<strong>23 Февраля</strong>); цветочная лоза с бутонами, мимозой и лепестками (<strong>8 Марта</strong>); волновая 5-полосная георгиевская лента, звёзды Победы и 8-лучевой салют (<strong>9 Мая</strong>); гирлянда из треугольных флажков-триколоров и мини-флаги РФ (<strong>12 Июня</strong>); осенняя ветвь с резными листьями, рябиной и кленово-дубовым листопадом (<strong>Золотая осень</strong>); золотая филигрань Фемиды с ромбами и мини-весами (<strong>День юриста</strong>); триколор с золотым лавром и гербовыми медальонами (<strong>День Конституции РФ</strong>); строгая изумрудно-золотая кабинетная рамка с угловыми виньетками (<strong>Ведомственная</strong>).</li>
+                <li><strong>Исправленный полноэкранный Win32 click-through оверлей, надёжный перезапуск и плавная прокрутка без фризов (<code>FestiveOverlayController</code>):</strong> Win32-стили применяются строго после <code>deiconify()</code> через <code>wm_frame()</code> + <code>GetAncestor(GA_ROOT)</code> с защитой <code>ov_hwnd != root_hwnd</code> и Z-порядком <code>GW_HWNDPREV</code>; убран конфликтующий <code>transient()</code> на <code>overrideredirect</code>-окне, старт оверлея отложен до разворачивания окна (<code>defer_overlay=True</code> → <code>_sync_festive_overlay_after_start</code>) с проверками <code>IsWindow</code>/<code>IsWindowVisible</code> и <code>ShowWindow(SW_SHOWNOACTIVATE)</code>; введён глобальный маркер прокрутки колеса (<code>is_wheel_scrolling_active</code>), на время скролла уступают hover карточек, <code>ButtonTooltipManager</code> и кадры оверлея, добавлен быстрый border-only hover в <code>_apply_single_card_visuals</code>, сбалансированный GDI-ритм <code>FRAME_MS = 52 мс</code> с <code>dt_scale</code>, кеширование Win32-дескрипторов и оптимизация перекраски правой панели.</li>
+                <li><strong>Переключатель области эффектов в окне «Темы»:</strong> выбор <strong>«По всему окну» / «Верхняя полоса» / «Только скин (без частиц)»</strong> (сохраняется в SQLite <code>festive_effect_scope</code> и синхронизируется при смене/восстановлении БД), ползунок плотности частиц (<code>20%–150%</code>), автоподсказка темы по календарной дате и выровненный жирный шрифт чекбоксов настроек.</li>
+                <li><strong>Яркие полноцветные HiDPI-медальоны праздников и 62 векторные иконки (0 мелких текстовых символов во всём интерфейсе):</strong> созданы 4x-сглаженные медальоны (<code>get_holiday_badge_icon</code>, <code>get_theme_version_icon</code>) для окна и кнопки «Темы», бейджа версии <code>v5.0</code>, подзаголовка и статус-бара; в окне «Темы» мелкая текстовая галочка <code>✓</code> заменена на контрастную белую иконку <code>check_circle</code> на изумрудной кнопке активной темы и зелёный бейдж <strong>«Активна»</strong> на базовых темах; выполнен тотальный аудит <code>main.py</code> и замена всех оставшихся мелких юникод-значков (<code>✓</code>, <code>✅</code>, <code>✕</code>, <code>×</code>, <code>▲</code>, <code>▼</code>, <code>✎</code>, <code>⊘</code>, <code>🔒</code>, <code>🔓</code>, <code>🔴</code>, <code>🟠</code>, <code>🟣</code>, <code>⏳</code>, <code>📋</code>, <code>🔔</code>, <code>📅</code>, <code>⏱</code>, <code>🔍</code>, <code>🔎</code>) в Календаре, Утреннем брифинге, Защите PIN, Шаблонах, Справочниках, Панели форматирования, поиске, сортировке и этапах на чёткие векторные HiDPI-иконки (добавлены <code>no_highlight</code>, <code>alert</code>, <code>dot</code>).</li>
+                <li><strong>Юбилейная версия 5.0:</strong> обновлён <code>APP_VERSION = "5.0"</code> во всех компонентах, пройдены все 44 автотеста, 100% обратная совместимость с базами <code>legal_planner.db</code> и архивами <code>v2.6–v4.9</code>.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v4.9</span>
                 <span class="ver-title">20 тем оформления (9 праздничных и сезонных тем в Тёмном и Светлом исполнении), полноэкранная анимация, плотность частиц и автоподсказка по дате</span>
@@ -1152,7 +1304,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 4.9</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 5.0</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>

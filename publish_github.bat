@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=4.9"
+if not defined APP_VERSION set "APP_VERSION=5.0"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.0" goto :write_v50_msg
 if "%APP_VERSION%"=="4.9" goto :write_v49_msg
 if "%APP_VERSION%"=="4.8" goto :write_v48_msg
 if "%APP_VERSION%"=="4.7" goto :write_v47_msg
@@ -104,6 +105,18 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v50_msg
+echo Release v5.0 (Jubilee): Full-Skin Theme Design Systems (20 themes), 9 unique holiday garlands and particles, vivid HiDPI holiday medallions and smooth lag-free Win32 click-through overlay> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения юбилейного релиза v5.0:>> "%COMMIT_MSG_FILE%"
+echo - feat(themes): introduce Full-Skin Theme Design Systems across all 20 themes (THEME_SKIN_PROFILES) with dynamic corner_radius (6-15px), primary CTA/tab/toggle accents, KPI dashboard tinting and sleek 5px decorative header ribbons>> "%COMMIT_MSG_FILE%"
+echo - feat(effects): implement 9 visually distinct thematic perimeter garlands and particle types (pine/ornaments/snowflakes, laurel/stars/shields, floral vine/mimosa/petals, wavy Georgian ribbon/fireworks, tricolor pennant bunting/flags, autumn branch/rowan berries/maple and oak leaves, golden filigree/scales, state laurel medallions/crests, executive architectural frame/diamonds)>> "%COMMIT_MSG_FILE%"
+echo - feat(icons): add vivid 4x-supersampled HiDPI holiday medallions (get_holiday_badge_icon, get_theme_version_icon) across ThemeSelectorDialog, version badge v5.0, header subtitle, toolbar button, status pill and unique themed emblems next to the Scales of Justice>> "%COMMIT_MSG_FILE%"
+echo - fix(overlay,perf): fix overlay startup visibility on saved festive themes (remove transient() on overrideredirect, defer creation until after maximize, enforce IsWindow/ShowWindow SW_SHOWNOACTIVATE, persist festive_effect_scope) and eliminate list scroll/navigation freezes via scroll-active hover/tooltip/overlay yielding, fast-path border-only card hover, 52ms GDI cadence with dt_scale and cached Win32 handles>> "%COMMIT_MSG_FILE%"
+echo - feat(ui): replace all remaining tiny Unicode checkmarks and pictograms across ThemeSelectorDialog, Calendar, Morning Briefing, PIN Lock, Templates, Directories, RichTextToolbar, search/sort/subtask controls with 62 crisp HiDPI Duotone icons (incl. check_circle, no_highlight, alert, dot)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.0, add Jubilee v5.0 showcase banners in README.md and LegalPlanner_Guide.html, update build_exe.bat, publish_github.bat and CHANGELOG.md>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v49_msg
