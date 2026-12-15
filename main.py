@@ -421,44 +421,44 @@ FESTIVE_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
         ("#e7edf8", "#98acd1"),  # Архивный жемчуг
     ),
     "constitution_dark": (
-        ("#162847", "#3c69b5"),  # Державный синий
-        ("#362914", "#85642b"),  # Гербовое золото
-        ("#361922", "#82384e"),  # Рубиновый бархат
-        ("#1d2b40", "#4b6d9e"),  # Жемчужный гранит
-        ("#252142", "#594f9c"),  # Царский индиго
-        ("#192e29", "#3b7063"),  # Малахитовый зал
-        ("#332419", "#7a5438"),  # Бронзовая печать
-        ("#1b273b", "#43608f"),  # Свод законов
+        ("#14223B", "#475E88"),  # Королевский синий
+        ("#262218", "#7A6430"),  # Приглушённое сусальное золото
+        ("#2B1821", "#783B4B"),  # Кремлёвский бордовый
+        ("#1B2434", "#4D5B73"),  # Тёмный алебастр
+        ("#16263D", "#42608C"),  # Глубокий лазурный сланец
+        ("#242019", "#6E5A32"),  # Античная бронза
+        ("#1A213C", "#4D588A"),  # Державный индиго
+        ("#172336", "#4A5F80"),  # Дымчато-синий бархат
     ),
     "constitution_light": (
-        ("#e1ecfc", "#82aee8"),  # Державный синий
-        ("#fcf2d6", "#dfc068"),  # Гербовое золото
-        ("#fce4ea", "#e08ea2"),  # Рубиновый шёлк
-        ("#e9effa", "#9cb4db"),  # Мраморный белый
-        ("#ebe6fd", "#aba0e8"),  # Мягкий индиго
-        ("#e2f3ec", "#82c2a8"),  # Светлый малахит
-        ("#f8ebde", "#d6ae86"),  # Тёплая бронза
-        ("#e5edf8", "#95afd6"),  # Архивная синь
+        ("#FBF8EF", "#DDD2B4"),  # Приглушённый гербовый кремовый
+        ("#EFF4FA", "#BFCFE4"),  # Светлый пастельно-лазурный
+        ("#FBF2F3", "#DFC0C5"),  # Бледный пудрово-алый
+        ("#F7F5F0", "#D9D3C7"),  # Тёплый алебастр
+        ("#F2F4F7", "#CBD2DC"),  # Нежный жемчужно-серый
+        ("#FAF5E6", "#DECFA5"),  # Бледное сусальное золото
+        ("#F6F3EB", "#D7CEBC"),  # Светлый льняной
+        ("#EDF2F7", "#BAC9DA"),  # Мягкий дымчато-голубой
     ),
     "official_dark": (
-        ("#132e26", "#2f7560"),  # Ведомственный изумруд
-        ("#332815", "#7d612d"),  # Золотой герб
-        ("#331b21", "#7a3b4b"),  # Классический бордо
-        ("#18293b", "#3c628a"),  # Кабинетный сапфир
-        ("#1f2e20", "#4c704f"),  # Сукно заседаний
-        ("#2e241b", "#6e563f"),  # Полированный орех
-        ("#24223b", "#55508c"),  # Глубокий графит-индиго
-        ("#1a2b2b", "#3e6969"),  # Строгий малахит
+        ("#1C2536", "#5E4F28"),  # Полночный графит
+        ("#212633", "#6E5A28"),  # Благородная бронза
+        ("#1B282A", "#4F5E48"),  # Глубокая олива
+        ("#271E2C", "#664652"),  # Тёмный винный бархат
+        ("#1E283B", "#4B5D7D"),  # Королевский синий
+        ("#24242E", "#6B5B3E"),  # Античный сланец
+        ("#1E2A26", "#4F6354"),  # Кабинетный шалфей
+        ("#26222B", "#6B5344"),  # Тёплый орех
     ),
     "official_light": (
-        ("#dff2eb", "#7ec0a8"),  # Ведомственный шалфей
-        ("#fbf1d6", "#dbb968"),  # Светлое золото
-        ("#f8e4e9", "#d98fa2"),  # Благородный бордо
-        ("#e2eef9", "#86b0d9"),  # Кабинетный сапфир
-        ("#e7f2e5", "#94bf8d"),  # Суконная зелень
-        ("#f5ece2", "#cca986"),  # Тёплый орех
-        ("#ebeaf8", "#a2a0db"),  # Архивный индиго
-        ("#e1f1f1", "#82baba"),  # Светлый малахит
+        ("#FFFFFF", "#E2DCD0"),  # Слоновая кость / чистый белый
+        ("#FBF8F0", "#DFD4BC"),  # Светлый пергамент
+        ("#F4F6EE", "#CCD4BE"),  # Бледная олива
+        ("#FAF2F4", "#DEC2C9"),  # Пыльный винный
+        ("#F6F5F1", "#D9D4C8"),  # Тёплый жемчуг
+        ("#FBF6EA", "#DFCFA9"),  # Кремовое золото
+        ("#F2F5F2", "#C9D4CA"),  # Мягкий шалфей
+        ("#F8F3ED", "#DECBB8"),  # Пудровый песок
     ),
 }
 
@@ -1523,18 +1523,18 @@ def _step_lawyer_day_scene(canvas: tk.Canvas, width: int, height: int, state: di
     _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1, dt_scale=dt_scale)
 
 
-# --- 8. 12 Декабря — День Конституции РФ (триколор + золотой лавровый венок с гербовыми медальонами) ---
+# --- 8. 12 Декабря — День Конституции РФ (торжественное обрамление триколором с золотым кантом по верху и краям) ---
 
 def _init_constitution_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
     w, h = max(240, int(width)), max(28, int(height))
     rng = random.Random(20261212)
-    cnt = _scaled_count(36, 22, w, h, density)
+    cnt = _scaled_count(28, 18, w, h, density)
     sparks = [
         {
-            "x": rng.uniform(6.0, float(w - 6)), "y": rng.uniform(6.0, float(h - 6)),
-            "r": rng.uniform(3.2, 5.4), "vy": rng.uniform(0.36, 0.78),
-            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.16, 0.42),
-            "shape": rng.choices(("crest", "ribbon", "spark"), weights=(48, 30, 22))[0],
+            "x": rng.uniform(10.0, float(w - 10)), "y": rng.uniform(10.0, float(h - 10)),
+            "r": rng.uniform(3.0, 5.0), "vy": rng.uniform(0.32, 0.68),
+            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.14, 0.34),
+            "shape": rng.choices(("crest", "diamond", "ribbon"), weights=(46, 34, 20))[0],
             "ci": rng.randint(0, 3), "ids": (),
         }
         for _ in range(cnt)
@@ -1546,43 +1546,119 @@ def _build_constitution_scene(canvas: tk.Canvas, width: int, height: int, state:
     w, h = max(240, int(width)), max(28, int(height))
     canvas.delete("all")
     lm = bool(is_light or state.get("is_light"))
-    gold = "#b45309" if lm else "#fbbf24"
-    gold_hi = "#f59e0b" if lm else "#fef08a"
-    ruby = "#991b1b" if lm else "#dc2626"
+    is_full = h >= 140
 
-    for idx, tcol in enumerate(("#cbd5e1" if lm else "#f8fafc", "#2563eb", "#dc2626")):
-        canvas.create_line(0, 1.5 + idx * 2.0, w, 1.5 + idx * 2.0, fill=tcol, width=2.0)
-        canvas.create_line(0, h - 1.5 - idx * 2.0, w, h - 1.5 - idx * 2.0, fill=tcol, width=2.0)
-    canvas.create_rectangle(3, 8, w - 3, h - 8, outline=gold, width=1.6)
+    # Благородная государственная палитра: королевский синий, кремлёвский бордовый/алый и матовое сусальное золото
+    tri_white = "#E2E6EE" if lm else "#F8FAFC"
+    tri_blue = "#1B3B7A" if lm else "#2563EB"
+    tri_red = "#8F1D2C" if lm else "#B91C1C"
+    gold = "#C59B27" if lm else "#D4AF37"
+    gold_hi = "#FEF3C7" if lm else "#FEF08A"
+    gold_dim = "#8C6D1F"
+    crimson = "#8F1D2C" if lm else "#B91C1C"
+    crimson_dim = "#5C131D"
 
-    top_pts, left_pts, right_pts, anchors = _perimeter_festoon_points(
-        w, h, top_span=156.0, top_sag=12.0, side_span=166.0, side_sag=7.0, include_sides=True, sub_anchors=(0, 3)
-    )
-    for pts in (top_pts, left_pts, right_pts):
-        if len(pts) >= 4:
-            canvas.create_line(pts, fill=gold, width=2.2, smooth=True)
+    # 1. Аккуратный торжественный триколор + двойной золотой кант по ВЕРХУ окна
+    for idx, tcol in enumerate((tri_white, tri_blue, tri_red)):
+        y_pos = 1.5 + idx * 2.1
+        canvas.create_line(0, y_pos, w, y_pos, fill=tcol, width=2.2)
+    canvas.create_line(0, 8.2, w, 8.2, fill=gold, width=2.0)
+    canvas.create_line(8, 10.8, w - 8, 10.8, fill=gold_dim, width=0.9)
 
+    # 2. Триколор с золотым кантом вдоль ЛЕВОГО и ПРАВОГО краёв окна (в полноэкранном режиме)
+    if is_full:
+        for idx, tcol in enumerate((tri_white, tri_blue, tri_red)):
+            x_l = 1.5 + idx * 2.1
+            x_r = float(w) - 1.5 - idx * 2.1
+            canvas.create_line(x_l, 8.0, x_l, h - 4.0, fill=tcol, width=2.2)
+            canvas.create_line(x_r, 8.0, x_r, h - 4.0, fill=tcol, width=2.2)
+        # Внутренний золотой кант по левому, правому и нижнему краю
+        canvas.create_line(8.2, 8.2, 8.2, h - 3.5, fill=gold, width=1.8)
+        canvas.create_line(w - 8.2, 8.2, w - 8.2, h - 3.5, fill=gold, width=1.8)
+        canvas.create_line(0, h - 2.0, w, h - 2.0, fill=gold, width=2.0)
+        canvas.create_line(8.0, h - 4.2, w - 8.0, h - 4.2, fill=tri_red, width=1.1)
+
+        # Строгие золотые угловые виньетки (4 угла)
+        c_len = 22.0
+        for cx, cy, sx, sy in (
+            (8.2, 8.2, 1.0, 1.0),
+            (w - 8.2, 8.2, -1.0, 1.0),
+            (8.2, h - 3.0, 1.0, -1.0),
+            (w - 8.2, h - 3.0, -1.0, -1.0),
+        ):
+            canvas.create_line(cx, cy, cx + sx * c_len, cy, fill=gold_hi, width=2.4)
+            canvas.create_line(cx, cy, cx, cy + sy * c_len, fill=gold_hi, width=2.4)
+            canvas.create_polygon(
+                _diamond4_polygon(cx + sx * 7.5, cy + sy * 7.5, 4.6),
+                fill=crimson,
+                outline=gold,
+                width=1.0,
+            )
+    else:
+        # Компактный режим (верхняя полоса): аккуратный золотой кант снизу
+        canvas.create_line(0, h - 2.0, w, h - 2.0, fill=gold, width=1.8)
+
+    # 3. Деликатные мерцающие гербовые медальоны-розетки вдоль верхнего и боковых золотых кантов
     bulbs: list[dict[str, Any]] = []
-    for idx, (ax, ay, nx, ny, _is_side) in enumerate(anchors):
-        cx, cy = ax + nx * 7.0, ay + ny * 8.0
-        canvas.create_oval(cx - 9.0, cy - 2.0, cx - 3.5, cy + 2.5, fill=gold, outline="")
-        canvas.create_oval(cx + 3.5, cy - 2.0, cx + 9.0, cy + 2.5, fill=gold, outline="")
-        halo_id = canvas.create_oval(cx - 6.4, cy - 6.4, cx + 6.4, cy + 6.4, fill=gold, outline=gold_hi, width=1.1)
-        bid = canvas.create_oval(cx - 4.0, cy - 4.0, cx + 4.0, cy + 4.0, fill=ruby, outline=gold_hi, width=0.9)
-        bulbs.append({"idx": idx, "halo_id": halo_id, "body_id": bid, "main": ruby, "dim": "#7f1d1d", "core": gold_hi, "mid_out": gold, "last_state": -1})
+    b_idx = 0
+    step_x = max(140, w // 8)
+    for x in range(step_x, w - 60, step_x):
+        fx = float(x)
+        # Маленькие золотые лавровые крылышки по бокам от розетки
+        canvas.create_line(fx - 10.5, 11.2, fx - 5.2, 11.2, fill=gold, width=1.6)
+        canvas.create_line(fx + 5.2, 11.2, fx + 10.5, 11.2, fill=gold, width=1.6)
+        halo_id = canvas.create_oval(fx - 5.6, 5.6, fx + 5.6, 16.8, fill=gold, outline=gold_hi, width=1.0)
+        bid = canvas.create_oval(fx - 3.4, 7.8, fx + 3.4, 14.6, fill=crimson if (b_idx % 2 == 0) else tri_blue, outline=gold_hi, width=0.8)
+        bulbs.append(
+            {
+                "idx": b_idx,
+                "halo_id": halo_id,
+                "body_id": bid,
+                "main": crimson if (b_idx % 2 == 0) else tri_blue,
+                "dim": crimson_dim if (b_idx % 2 == 0) else "#14223B",
+                "core": gold_hi,
+                "mid_out": gold,
+                "last_state": -1,
+            }
+        )
+        b_idx += 1
+
+    if is_full:
+        step_y = max(145, h // 5)
+        for y in range(step_y, h - 55, step_y):
+            fy = float(y)
+            for ex in (10.5, float(w) - 10.5):
+                halo_id = canvas.create_polygon(_diamond4_polygon(ex, fy, 6.2), fill=gold, outline=gold_hi, width=0.9)
+                bid = canvas.create_oval(ex - 2.6, fy - 2.6, ex + 2.6, fy + 2.6, fill=crimson, outline=gold_hi, width=0.7)
+                bulbs.append(
+                    {
+                        "idx": b_idx,
+                        "halo_id": halo_id,
+                        "body_id": bid,
+                        "main": crimson,
+                        "dim": crimson_dim,
+                        "core": gold_hi,
+                        "mid_out": gold,
+                        "last_state": -1,
+                    }
+                )
+                b_idx += 1
     state["bulbs"] = bulbs
 
-    cols = ("#b45309", "#1d4ed8", "#dc2626", "#ca8a04") if lm else ("#fbbf24", "#93c5fd", "#f87171", "#fde68a")
+    # 4. Деликатные торжественные частицы: золотые 8-лучевые звёзды, сусальные ромбы и микро-ленты триколора
+    p_cols = (gold, tri_blue, crimson, gold_dim) if lm else (gold, "#93C5FD", "#F87171", gold_hi)
     for sp in state["particles"]:
         fx, fy, fr = sp["x"], sp["y"], sp["r"]
         sh = sp["shape"]
         if sh == "crest":
-            sp["ids"] = (canvas.create_polygon(_star8_polygon(fx, fy, fr + 0.8, (fr + 0.8) * 0.48), fill=gold, outline=ruby, width=0.7),)
+            sp["ids"] = (canvas.create_polygon(_star8_polygon(fx, fy, fr + 0.6, (fr + 0.6) * 0.44), fill=gold, outline=crimson, width=0.6),)
         elif sh == "ribbon":
-            c = cols[sp["ci"] % 3]
-            sp["ids"] = (canvas.create_line(fx - fr, fy - 2, fx + fr, fy + 2, fill=c, width=2.4),)
+            id1 = canvas.create_line(fx - fr, fy - 1.5, fx + fr, fy - 1.5, fill=tri_white, width=1.4)
+            id2 = canvas.create_line(fx - fr, fy, fx + fr, fy, fill=tri_blue, width=1.4)
+            id3 = canvas.create_line(fx - fr, fy + 1.5, fx + fr, fy + 1.5, fill=tri_red, width=1.4)
+            sp["ids"] = (id1, id2, id3)
         else:
-            sp["ids"] = (canvas.create_polygon(_diamond4_polygon(fx, fy, fr * 0.9), fill=cols[sp["ci"] % 4], outline=""),)
+            sp["ids"] = (canvas.create_polygon(_diamond4_polygon(fx, fy, fr * 0.85), fill=p_cols[sp["ci"] % 4], outline=""),)
     _step_persistent_bulbs(canvas, state["bulbs"], 0)
 
 
@@ -1591,74 +1667,140 @@ def _step_constitution_scene(canvas: tk.Canvas, width: int, height: int, state: 
     _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1, dt_scale=dt_scale)
 
 
-# --- 9. Ведомственная / Торжественная (строгая кабинетная рамка с угловыми виньетками и ромбами) ---
+# --- 9. Торжественная юридическая классика (оливковая ветвь со светящимися оливками по верху и краям + оливковые листочки) ---
+
+def _olive_leaf_polygon(cx: float, cy: float, length: float, width_r: float, rot_deg: float) -> list[float]:
+    """Строит узкий изящный ланцетовидный лист оливы (6 точек) с заданным углом наклона."""
+    raw = (
+        (-length, 0.0),
+        (-length * 0.42, -width_r),
+        (length * 0.38, -width_r * 0.85),
+        (length, 0.0),
+        (length * 0.38, width_r * 0.85),
+        (-length * 0.42, width_r),
+    )
+    rad = math.radians(rot_deg)
+    cs, sn = math.cos(rad), math.sin(rad)
+    pts: list[float] = []
+    for px, py in raw:
+        pts.extend([cx + px * cs - py * sn, cy + px * sn + py * cs])
+    return pts
+
 
 def _init_official_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
     w, h = max(240, int(width)), max(28, int(height))
     rng = random.Random(20260777)
-    cnt = _scaled_count(26, 16, w, h, density)
-    sparks = [
+    cnt = _scaled_count(28, 18, w, h, density)
+    leaves = [
         {
             "x": rng.uniform(8.0, float(w - 8)), "y": rng.uniform(8.0, float(h - 8)),
-            "r": rng.uniform(2.6, 4.6), "vy": rng.uniform(0.28, 0.58),
-            "phase": rng.uniform(0.0, math.tau), "sway": rng.uniform(0.10, 0.28),
-            "shape": rng.choices(("diamond", "shield"), weights=(72, 28))[0],
-            "ci": rng.randint(0, 2), "ids": (),
+            "r": rng.uniform(5.2, 7.8), "rot": rng.uniform(-55.0, 55.0),
+            "vy": rng.uniform(0.32, 0.66), "phase": rng.uniform(0.0, math.tau),
+            "sway": rng.uniform(0.28, 0.60),
+            "ci": rng.randint(0, 3), "ids": (),
         }
         for _ in range(cnt)
     ]
-    return {"particles": sparks, "bulbs": [], "is_light": bool(is_light)}
+    return {"particles": leaves, "bulbs": [], "is_light": bool(is_light)}
 
 
 def _build_official_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
     w, h = max(240, int(width)), max(28, int(height))
     canvas.delete("all")
     lm = bool(is_light or state.get("is_light"))
-    gold = "#b45309" if lm else "#fbbf24"
-    gold_hi = "#f59e0b" if lm else "#fef08a"
-    emerald = "#047857" if lm else "#10b981"
 
-    canvas.create_rectangle(2, 2, w - 2, h - 2, outline=gold, width=2.2)
-    canvas.create_rectangle(6, 6, w - 6, h - 6, outline=emerald, width=1.1)
+    # Палитра стиля «Торжественная юридическая классика»
+    gold = "#C59B27" if lm else "#D4AF37"
+    gold_hi = "#FEF9C3" if lm else "#FEF08A"
+    bronze = "#8C6D1F"
+    stem_c = "#7A6330" if lm else "#8C6D1F"
+    leaf_main = "#6E8454" if lm else "#5E7849"
+    leaf_alt = "#889E6C" if lm else "#789460"
+    leaf_edge = "#4B5D38" if lm else "#8C6D1F"
+    olive_dim = "#7A6528" if lm else "#755A18"
+    wine = "#6B1D2F"
 
-    corner_len = 26
-    for cx, cy, sx, sy in ((3, 3, 1, 1), (w - 3, 3, -1, 1), (3, h - 3, 1, -1), (w - 3, h - 3, -1, -1)):
-        if h < 140 and sy < 0:
-            continue
-        canvas.create_line(cx, cy, cx + sx * corner_len, cy, fill=gold_hi, width=3.0)
-        canvas.create_line(cx, cy, cx, cy + sy * corner_len, fill=gold_hi, width=3.0)
-        canvas.create_polygon(_diamond4_polygon(cx + sx * 10, cy + sy * 10, 5.2), fill=gold, outline=emerald, width=0.9)
+    # Тонкая нижняя торжественная линия-кант
+    canvas.create_line(0, h - 2.0, w, h - 2.0, fill=gold, width=1.8)
+    if lm:
+        canvas.create_line(0, h - 4.0, w, h - 4.0, fill=wine, width=1.0)
 
+    # Оливковая ветвь по верху и вдоль левого/правого краёв окна
+    top_pts, left_pts, right_pts, anchors = _perimeter_festoon_points(
+        w, h, top_span=148.0, top_sag=13.0, side_span=156.0, side_sag=8.0, include_sides=True, sub_anchors=(1, 3, 5)
+    )
+
+    # Отрисовка стебля ветви и парных узких оливковых листьев вдоль верхней и боковых дуг
+    def _draw_branch_leaves(pts: list[float], is_vertical: bool, side_sign: float = 1.0) -> None:
+        if len(pts) < 4:
+            return
+        canvas.create_line(pts, fill=stem_c, width=2.4, smooth=True)
+        canvas.create_line(pts, fill=gold, width=0.9, smooth=True)
+        for k in range(2, len(pts) - 2, 2):
+            px, py = pts[k], pts[k + 1]
+            c_l = leaf_main if ((k // 2) % 2 == 0) else leaf_alt
+            if not is_vertical:
+                # Верхняя ветвь: изящные парные листья влево-вниз и вправо-вниз
+                canvas.create_polygon(_olive_leaf_polygon(px - 6.0, py + 2.8, 7.2, 2.3, 152.0), fill=c_l, outline=leaf_edge, width=0.7)
+                canvas.create_polygon(_olive_leaf_polygon(px + 6.0, py + 2.8, 7.2, 2.3, 28.0), fill=leaf_alt, outline=leaf_edge, width=0.7)
+            else:
+                # Боковые ветви (левая/правая кромки): направленные внутрь листья
+                ang1 = 55.0 if side_sign > 0 else 125.0
+                ang2 = -55.0 if side_sign > 0 else -125.0
+                canvas.create_polygon(_olive_leaf_polygon(px + side_sign * 4.2, py - 4.5, 6.8, 2.2, ang2), fill=c_l, outline=leaf_edge, width=0.7)
+                canvas.create_polygon(_olive_leaf_polygon(px + side_sign * 4.2, py + 4.5, 6.8, 2.2, ang1), fill=leaf_alt, outline=leaf_edge, width=0.7)
+
+    _draw_branch_leaves(top_pts, is_vertical=False)
+    _draw_branch_leaves(left_pts, is_vertical=True, side_sign=1.0)
+    _draw_branch_leaves(right_pts, is_vertical=True, side_sign=-1.0)
+
+    # Светящиеся плоды-оливки в точках крепления ветвей (деликатное золотистое пульсирующее свечение)
     bulbs: list[dict[str, Any]] = []
-    idx = 0
-    step_x = max(110, w // 9)
-    for x in range(step_x, w - 40, step_x):
-        bid = canvas.create_polygon(_diamond4_polygon(float(x), 6.0, 5.4), fill=gold if (idx % 2 == 0) else emerald, outline=gold_hi, width=0.9)
-        bulbs.append({"idx": idx, "halo_id": None, "body_id": bid, "main": gold if (idx % 2 == 0) else emerald, "dim": "#064e3b", "core": gold_hi, "mid_out": gold, "last_state": -1})
-        idx += 1
-    if h >= 140:
-        step_y = max(130, h // 5)
-        for y in range(step_y, h - 40, step_y):
-            for ex in (6.0, float(w - 6)):
-                bid = canvas.create_polygon(_diamond4_polygon(ex, float(y), 4.8), fill=emerald, outline=gold, width=0.9)
-                bulbs.append({"idx": idx, "halo_id": None, "body_id": bid, "main": emerald, "dim": "#064e3b", "core": gold_hi, "mid_out": gold, "last_state": -1})
-                idx += 1
+    for idx, (ax, ay, nx, ny, is_side) in enumerate(anchors):
+        cx, cy = ax + nx * 6.8, ay + ny * 6.8
+        # Короткая плодоножка
+        canvas.create_line(ax, ay, cx, cy, fill=stem_c, width=1.2)
+        if not is_side:
+            # На верхней ветви — элегантный светящийся овал-оливка с тёплым ореолом
+            halo_id = canvas.create_oval(cx - 7.0, cy - 7.6, cx + 7.0, cy + 7.6, fill="", outline=bronze, width=1.2)
+            body_id = canvas.create_oval(cx - 3.6, cy - 4.8, cx + 3.6, cy + 4.8, fill=gold, outline=gold_hi, width=1.0)
+            canvas.create_oval(cx - 1.6, cy - 2.5, cx - 0.1, cy - 0.8, fill="#FFFFFF", outline="")
+        else:
+            # Вдоль боковых ветвей — слегка наклонённая компактная светящаяся оливка
+            halo_id = canvas.create_oval(cx - 6.4, cy - 6.4, cx + 6.4, cy + 6.4, fill="", outline=bronze, width=1.1)
+            body_id = canvas.create_oval(cx - 4.2, cy - 3.4, cx + 4.2, cy + 3.4, fill=gold, outline=gold_hi, width=0.9)
+            canvas.create_oval(cx - 1.5, cy - 1.5, cx - 0.2, cy - 0.2, fill="#FFFFFF", outline="")
+        bulbs.append(
+            {
+                "idx": idx,
+                "halo_id": halo_id,
+                "body_id": body_id,
+                "main": gold,
+                "dim": olive_dim,
+                "core": gold_hi,
+                "mid_out": wine if lm else bronze,
+                "last_state": -1,
+            }
+        )
     state["bulbs"] = bulbs
 
-    cols = ("#b45309", "#047857", "#9f1239") if lm else ("#fbbf24", "#34d399", "#fde68a")
-    for sp in state["particles"]:
-        fx, fy, fr = sp["x"], sp["y"], sp["r"]
-        col = cols[sp["ci"] % 3]
-        if sp["shape"] == "shield":
-            sp["ids"] = (canvas.create_polygon(_shield_polygon(fx, fy, fr * 0.95), fill=emerald, outline=gold, width=0.9),)
-        else:
-            sp["ids"] = (canvas.create_polygon(_diamond4_polygon(fx, fy, fr), fill=col, outline=""),)
+    # Частицы: маленькие оливковые листочки, плавно планирующие по экрану
+    leaf_cols = ("#6B8252", "#C59B27", "#8A9E72", "#6B1D2F") if lm else ("#76915D", "#D4AF37", "#A6842E", "#9EB384")
+    vein_col = "#F8F6F0" if lm else "#FEF08A"
+    for lf in state["particles"]:
+        fx, fy, fr, rot = lf["x"], lf["y"], lf["r"], lf["rot"]
+        col = leaf_cols[lf["ci"] % 4]
+        rad = math.radians(rot)
+        vx, vy = math.cos(rad) * fr * 0.72, math.sin(rad) * fr * 0.72
+        p_id = canvas.create_polygon(_olive_leaf_polygon(fx, fy, fr, fr * 0.34, rot), fill=col, outline=leaf_edge, width=0.6)
+        v_id = canvas.create_line(fx - vx, fy - vy, fx + vx, fy + vy, fill=vein_col, width=0.7)
+        lf["ids"] = (p_id, v_id)
     _step_persistent_bulbs(canvas, state["bulbs"], 0)
 
 
 def _step_official_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False, dt_scale: float = 1.0) -> None:
     _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
-    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=-1, dt_scale=dt_scale)
+    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1, dt_scale=dt_scale)
 
 
 # Регистрация всех 9 высокопроизводительных праздничных движков
@@ -2030,25 +2172,33 @@ register_theme(
     },
 )
 
-# 8. 12 Декабря — День Конституции РФ (Тёмная + Светлая)
+# 8. 12 Декабря — День Конституции РФ («Торжественная государственная классика», Тёмная + Светлая)
 register_theme(
     "constitution_dark",
     {
         "name": "День Конституции РФ (тёмная)", "short_label": "12 Декабря",
         "holiday_group": "constitution", "holiday_title": "День Конституции РФ",
         "category": "festive", "base_mode": "Dark", "season_label": "12 декабря",
-        "description": "Торжественная триколор-золотая палитра, золотой орнамент по границам и золотое сияние",
+        "description": "Торжественная государственная классика: королевский синий, кремлёвский бордовый, сусальное золото и обрамление триколором",
         "icon_kind": "constitution", "icon_tone": "amber", "festive_effect": "constitution",
-        "version_suffix": " ✦", "header_accent": "#fbbf24",
-        "swatches": ("#0b1529", "#152542", "#fbbf24", "#dc2626"),
-        "pill_colors": ("#1e335c", "#fbbf24", "#fef3c7"),
-        "btn_theme_colors": ("#192d52", "#243f70", "#fbbf24", "#fef3c7"),
+        "version_suffix": " ✦", "header_accent": "#D4AF37",
+        "swatches": ("#0E1729", "#15223B", "#9B1C2E", "#D4AF37"),
+        "pill_colors": ("#1B2B4A", "#D4AF37", "#FBF5E4"),
+        "btn_theme_colors": ("#182744", "#24395E", "#D4AF37", "#FBF5E4"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["constitution_dark"],
-        "palette_overrides": _make_dark_palette(
-            "#0b1529", "#152542", "#476094", "#324770", "#0e1a33", "#101e3b", "#5974ad",
-            "#13223d", "#1d3259", "#284478", "#2d4f8c", "#17294a", "#192c4f", "#233c69",
-            "#25457a", "#fbbf24", "#0f1c36", "#1b2f54", "#2a4475", "#385a99",
-        ),
+        "palette_overrides": {
+            **_make_dark_palette(
+                "#0E1729", "#15223B", "#8F7326", "#2A3B5E", "#101B30", "#101B30", "#7D6424",
+                "#131F36", "#1B2B4A", "#24385E", "#2A416E", "#172540", "#182744", "#203357",
+                "#273D66", "#D4AF37", "#101B30", "#182744", "#24385E", "#314B7A",
+            ),
+            "label_fg": "#F3F5F8",
+            "tree_fg": "#F3F5F8",
+            "tree_head_fg": "#F3F5F8",
+            "opt_text": "#F3F5F8",
+            "menu_fg": "#F3F5F8",
+            "muted_text": "#9BA8BD",
+        },
     },
 )
 register_theme(
@@ -2057,60 +2207,84 @@ register_theme(
         "name": "День Конституции РФ (светлая)", "short_label": "12 Декабря",
         "holiday_group": "constitution", "holiday_title": "День Конституции РФ",
         "category": "festive", "base_mode": "Light", "season_label": "12 декабря",
-        "description": "Торжественная светлая триколор-золотая палитра, золотой орнамент по границам и сияние",
+        "description": "Торжественная государственная классика: деликатные гербовые пастели, королевский синий, кремлёвский бордовый, сусальное золото и триколор",
         "icon_kind": "constitution", "icon_tone": "blue", "festive_effect": "constitution",
-        "version_suffix": " ✦", "header_accent": "#b45309",
-        "swatches": ("#dce6f5", "#f8faff", "#b45309", "#1d4ed8"),
-        "pill_colors": ("#fef0c7", "#b45309", "#1e3a8a"),
-        "btn_theme_colors": ("#e1eafe", "#cbdafa", "#b45309", "#1e3a8a"),
+        "version_suffix": " ✦", "header_accent": "#8F1D2C",
+        "swatches": ("#F2F0EA", "#FCFBF8", "#1B3B7A", "#C59B27"),
+        "pill_colors": ("#FBF5E4", "#C59B27", "#1B3B7A"),
+        "btn_theme_colors": ("#FCFBF8", "#F1ECE0", "#C59B27", "#1B3B7A"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["constitution_light"],
-        "palette_overrides": _make_light_palette(
-            "#dce6f5", "#f8faff", "#a4b9db", "#bacbe6", "#cfdcf0", "#90a9d1",
-            "#e4ecf9", "#d2dff5", "#cbddf9", "#1e3a8a", "#eff4fc", "#e4eefb",
-            "#d5e4fa", "#b45309", "#e7effa", "#d8e4f6", "#c2d4f0",
-        ),
+        "palette_overrides": {
+            **_make_light_palette(
+                "#F2F0EA", "#FCFBF8", "#D6CEBC", "#DDD6C7", "#EAE6DC", "#C7BEA9",
+                "#EDF1F7", "#DFE7F2", "#E5ECF7", "#162C5B", "#F9F7F2", "#F5F2EA",
+                "#EBF0F8", "#1B3B7A", "#EFECE4", "#EBE6DA", "#DFD8C8",
+            ),
+            "label_fg": "#1B2432",
+            "tree_fg": "#1B2432",
+            "tree_head_fg": "#1B2432",
+            "opt_text": "#1B2432",
+            "menu_fg": "#1B2432",
+            "muted_text": "#525C6B",
+        },
     },
 )
 
-# 9. Ведомственная / Торжественная (Тёмная + Светлая)
+# 9. Торжественная юридическая классика (Тёмная + Светлая)
 register_theme(
     "official_dark",
     {
-        "name": "Ведомственная (тёмная)", "short_label": "Ведомств.",
-        "holiday_group": "official", "holiday_title": "Ведомственная / Торжественная",
+        "name": "Торжественная классика (тёмная)", "short_label": "Классика",
+        "holiday_group": "official", "holiday_title": "Торжественная юридическая классика",
         "category": "festive", "base_mode": "Dark", "season_label": "По выбору",
-        "description": "Благородная изумрудно-золотая кабинетная палитра, золотая рамка и деликатное сияние",
-        "icon_kind": "shield", "icon_tone": "green", "festive_effect": "official",
-        "version_suffix": " ◆", "header_accent": "#10b981",
-        "swatches": ("#091c17", "#122e26", "#10b981", "#fbbf24"),
-        "pill_colors": ("#153d31", "#fbbf24", "#d1fae5"),
-        "btn_theme_colors": ("#13382d", "#1b4f40", "#10b981", "#d1fae5"),
+        "description": "Полночный синий, благородное матовое золото и бронза, оливковая ветвь со светящимися плодами и оливковые листочки",
+        "icon_kind": "shield", "icon_tone": "amber", "festive_effect": "official",
+        "version_suffix": " ◆", "header_accent": "#D4AF37",
+        "swatches": ("#121824", "#1C2536", "#D4AF37", "#8C6D1F"),
+        "pill_colors": ("#1C2536", "#D4AF37", "#F3F4F6"),
+        "btn_theme_colors": ("#1C2536", "#27344B", "#D4AF37", "#F3F4F6"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["official_dark"],
-        "palette_overrides": _make_dark_palette(
-            "#091c17", "#122e26", "#2f6b59", "#224f42", "#0c241d", "#0e2921", "#3a806b",
-            "#102b23", "#183d32", "#225445", "#245e4c", "#14332a", "#15362c", "#1e4a3d",
-            "#1f5243", "#10b981", "#0c241d", "#173a30", "#245446", "#31705d",
-        ),
+        "palette_overrides": {
+            **_make_dark_palette(
+                "#121824", "#1C2536", "#8C6D1F", "#2D394F", "#151D2B", "#151D2B", "#8C6D1F",
+                "#182030", "#1F293D", "#28354D", "#2B3B59", "#1A2334", "#1C2536", "#232E44",
+                "#25324B", "#D4AF37", "#151D2B", "#1C2536", "#26324A", "#334361",
+            ),
+            "label_fg": "#F3F4F6",
+            "tree_fg": "#F3F4F6",
+            "tree_head_fg": "#F3F4F6",
+            "opt_text": "#F3F4F6",
+            "menu_fg": "#F3F4F6",
+            "muted_text": "#9CA3AF",
+        },
     },
 )
 register_theme(
     "official_light",
     {
-        "name": "Ведомственная (светлая)", "short_label": "Ведомств.",
-        "holiday_group": "official", "holiday_title": "Ведомственная / Торжественная",
+        "name": "Торжественная классика (светлая)", "short_label": "Классика",
+        "holiday_group": "official", "holiday_title": "Торжественная юридическая классика",
         "category": "festive", "base_mode": "Light", "season_label": "По выбору",
-        "description": "Строгая светлая малахитово-золотая кабинетная палитра, золотая рамка и лёгкое сияние",
-        "icon_kind": "shield", "icon_tone": "green", "festive_effect": "official",
-        "version_suffix": " ◆", "header_accent": "#047857",
-        "swatches": ("#d7eee6", "#f4fbf8", "#047857", "#b45309"),
-        "pill_colors": ("#d1f3e5", "#047857", "#065f46"),
-        "btn_theme_colors": ("#d7f2e7", "#bce8d6", "#047857", "#064e3b"),
+        "description": "Слоновая кость, глубокий винный сургуч и античное золото, деликатные бумажные карточки и оливковая ветвь",
+        "icon_kind": "shield", "icon_tone": "amber", "festive_effect": "official",
+        "version_suffix": " ◆", "header_accent": "#6B1D2F",
+        "swatches": ("#F8F6F0", "#FFFFFF", "#6B1D2F", "#C59B27"),
+        "pill_colors": ("#FBF5E4", "#C59B27", "#6B1D2F"),
+        "btn_theme_colors": ("#FFFFFF", "#F3ECE0", "#C59B27", "#6B1D2F"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["official_light"],
-        "palette_overrides": _make_light_palette(
-            "#d7eee6", "#f4fbf8", "#93c7b4", "#acd6c7", "#c6e5da", "#7fb8a3",
-            "#dff3eb", "#c9e8dc", "#c2e8d8", "#064e3b", "#ebf8f3", "#dff3eb",
-            "#cdebe0", "#047857", "#e3f4ee", "#d0ebe1", "#b8dfd1",
-        ),
+        "palette_overrides": {
+            **_make_light_palette(
+                "#F8F6F0", "#FFFFFF", "#E2DCD0", "#E2DCD0", "#F1EDE4", "#D5CEC0",
+                "#F5F2EA", "#ECE7DB", "#F3E6E9", "#6B1D2F", "#FAF8F3", "#FAF7F0",
+                "#F6ECEE", "#6B1D2F", "#F3EFE6", "#EFEAE0", "#E5DEC9",
+            ),
+            "label_fg": "#1F2937",
+            "tree_fg": "#1F2937",
+            "tree_head_fg": "#1F2937",
+            "opt_text": "#1F2937",
+            "menu_fg": "#1F2937",
+            "muted_text": "#57534E",
+        },
     },
 )
 
@@ -2348,59 +2522,79 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "constitution_dark": {
         "corner_radius": 6,
-        "header_subtitle": "День Конституции Российской Федерации (12 декабря) • Державное оформление",
-        "accent_primary": "#1e40af",
-        "accent_hover": "#1e3a8a",
-        "accent_border": "#fbbf24",
-        "accent_text": "#ffffff",
-        "cta_new": ("#1e3a8a", "#1d4ed8", "#fbbf24", "#fef3c7"),
+        "header_subtitle": "12 декабря — День Конституции РФ • Торжественная государственная классика",
+        "subtitle_color": "#D4AF37",
+        "header_badge": {
+            "text": "12 декабря — День Конституции РФ",
+            "icon": "scales",
+            "icon_tone": "amber",
+            "bg": "#1D2F52",
+            "border": "#D4AF37",
+            "fg": "#FDE68A",
+        },
+        "accent_primary": "#9B1C2E",
+        "accent_hover": "#7F1625",
+        "accent_border": "#D4AF37",
+        "accent_text": "#FFFFFF",
+        "cta_new": ("#9B1C2E", "#7F1625", "#D4AF37", "#FFFFFF"),
         "stripe_pattern": "tricolor_gold",
-        "stripe_colors": ("#f8fafc", "#2563eb", "#dc2626", "#fbbf24"),
+        "stripe_colors": ("#F8FAFC", "#2563EB", "#B91C1C", "#D4AF37"),
         "emblem_style": "constitution",
-        "kpi_tint": {"bg": "#17294a", "hover": "#203863", "active": "#244378", "border": "#4d6aa3", "title": "#b8c9eb"},
-        "status_pill": ("#192d52", "#fbbf24", "#fef3c7"),
+        "kpi_tint": {"bg": "#182744", "hover": "#203357", "active": "#273D66", "border": "#8F7326", "title": "#B4C2DA"},
+        "status_pill": ("#1B2B4A", "#D4AF37", "#FBF5E4"),
     },
     "constitution_light": {
         "corner_radius": 6,
-        "header_subtitle": "День Конституции Российской Федерации (12 декабря) • Державное оформление",
-        "accent_primary": "#1e40af",
-        "accent_hover": "#1e3a8a",
-        "accent_border": "#b45309",
-        "accent_text": "#ffffff",
-        "cta_new": ("#1e40af", "#1e3a8a", "#b45309", "#ffffff"),
+        "header_subtitle": "12 декабря — День Конституции РФ • Торжественная государственная классика",
+        "subtitle_color": "#8F1D2C",
+        "header_badge": {
+            "text": "12 декабря — День Конституции РФ",
+            "icon": "scales",
+            "icon_tone": "amber",
+            "bg": "#FBF5E4",
+            "border": "#C59B27",
+            "fg": "#7C1827",
+        },
+        "accent_primary": "#1B3B7A",
+        "accent_hover": "#142D5E",
+        "accent_border": "#C59B27",
+        "accent_text": "#FFFFFF",
+        "cta_new": ("#8F1D2C", "#741623", "#C59B27", "#FFFFFF"),
         "stripe_pattern": "tricolor_gold",
-        "stripe_colors": ("#cbd5e1", "#1d4ed8", "#dc2626", "#b45309"),
+        "stripe_colors": ("#E2E6EE", "#1B3B7A", "#8F1D2C", "#C59B27"),
         "emblem_style": "constitution",
-        "kpi_tint": {"bg": "#e8effa", "hover": "#dbe6f7", "active": "#ccdbf5", "border": "#95aed6", "title": "#1e3a6e"},
-        "status_pill": ("#e1eafe", "#b45309", "#1e3a8a"),
+        "kpi_tint": {"bg": "#FFFFFF", "hover": "#F7F4EC", "active": "#EDF2FA", "border": "#D6CEBC", "title": "#475569"},
+        "status_pill": ("#FBF5E4", "#C59B27", "#1B3B7A"),
     },
     "official_dark": {
         "corner_radius": 6,
-        "header_subtitle": "Ведомственный стиль • Строгое кабинетное оформление с золотым акцентом",
-        "accent_primary": "#047857",
-        "accent_hover": "#065f46",
-        "accent_border": "#fbbf24",
-        "accent_text": "#ffffff",
-        "cta_new": ("#065f46", "#047857", "#fbbf24", "#ecfdf5"),
+        "header_subtitle": "Торжественная юридическая классика • Полночный синий, матовое золото и оливковая ветвь",
+        "subtitle_color": "#D4AF37",
+        "accent_primary": "#D4AF37",
+        "accent_hover": "#C49E2E",
+        "accent_border": "#8C6D1F",
+        "accent_text": "#121824",
+        "cta_new": ("#D4AF37", "#C49E2E", "#8C6D1F", "#121824"),
         "stripe_pattern": "official_gold",
-        "stripe_colors": ("#065f46", "#fbbf24", "#047857", "#fbbf24", "#065f46"),
+        "stripe_colors": ("#D4AF37", "#8C6D1F", "#1C2536"),
         "emblem_style": "official",
-        "kpi_tint": {"bg": "#14332a", "hover": "#1c4539", "active": "#1e4f41", "border": "#33735f", "title": "#9fd1be"},
-        "status_pill": ("#13382d", "#10b981", "#d1fae5"),
+        "kpi_tint": {"bg": "#1C2536", "hover": "#243047", "active": "#283652", "border": "#8C6D1F", "title": "#9CA3AF"},
+        "status_pill": ("#1C2536", "#D4AF37", "#F3F4F6"),
     },
     "official_light": {
         "corner_radius": 6,
-        "header_subtitle": "Ведомственный стиль • Строгое кабинетное оформление с золотым акцентом",
-        "accent_primary": "#047857",
-        "accent_hover": "#065f46",
-        "accent_border": "#b45309",
-        "accent_text": "#ffffff",
-        "cta_new": ("#047857", "#065f46", "#b45309", "#ffffff"),
+        "header_subtitle": "Торжественная юридическая классика • Слоновая кость, глубокий винный и античное золото",
+        "subtitle_color": "#6B1D2F",
+        "accent_primary": "#6B1D2F",
+        "accent_hover": "#561625",
+        "accent_border": "#C59B27",
+        "accent_text": "#FFFFFF",
+        "cta_new": ("#6B1D2F", "#561625", "#C59B27", "#FFFFFF"),
         "stripe_pattern": "official_gold",
-        "stripe_colors": ("#065f46", "#b45309", "#047857", "#b45309", "#065f46"),
+        "stripe_colors": ("#6B1D2F", "#C59B27", "#E2DCD0"),
         "emblem_style": "official",
-        "kpi_tint": {"bg": "#e4f5ee", "hover": "#d4ede3", "active": "#c2e6d8", "border": "#82bfa8", "title": "#184f3d"},
-        "status_pill": ("#d7f2e7", "#047857", "#064e3b"),
+        "kpi_tint": {"bg": "#FFFFFF", "hover": "#FAF7F0", "active": "#F6ECEE", "border": "#E2DCD0", "title": "#57534E"},
+        "status_pill": ("#FBF5E4", "#C59B27", "#6B1D2F"),
     },
 }
 
@@ -3924,8 +4118,8 @@ _EMBLEM_STYLE_SPECS: dict[str, tuple[str, str, str, str, str]] = {
     "june12":       ("#1d4ed8", "#1e3a8a", "#f87171", "#f8fafc", "june12_flag"),
     "autumn":       ("#b45309", "#451a03", "#fbbf24", "#fef3c7", "leaf"),
     "lawyer_day":   ("#312e81", "#171447", "#fbbf24", "#fde68a", "lawyer_scroll"),
-    "constitution": ("#1e3a8a", "#0f172a", "#fbbf24", "#fef08a", "constitution_book"),
-    "official":     ("#065f46", "#022c22", "#fbbf24", "#fde68a", "official_crest"),
+    "constitution": ("#1B3B7A", "#0E1729", "#D4AF37", "#FDE68A", "constitution_book"),
+    "official":     ("#1C2536", "#121824", "#D4AF37", "#F3F4F6", "official_crest"),
 }
 
 
@@ -4059,10 +4253,12 @@ def _render_themed_emblem_pil(style_key: str, size: int = 40) -> Any:
         d.rectangle(((bx - 7) * u, (by - 3) * u, (bx + 8) * u, (by) * u), fill=(220, 38, 38, 255))
         d.ellipse(((bx - 4) * u, (by + 2) * u, (bx + 6) * u, (by + 11) * u), fill=(251, 191, 36, 255))
     elif motif == "official_crest":
-        c_pts = _shield_polygon(bx * u, by * u, 13.5 * u)
-        d.polygon(c_pts, fill=(4, 120, 87, 255))
-        d.line(c_pts + c_pts[:2], fill=(251, 191, 36, 255), width=max(3, round(2.6 * u)), joint="curve")
-        d.polygon(_diamond4_polygon(bx * u, by * u, 7.2 * u), fill=(251, 191, 36, 255), outline=(254, 243, 199, 255))
+        # Золотая оливковая ветвь со светящимися оливками внутри круглого медальона
+        d.arc(((bx - 13) * u, (by - 12) * u, (bx + 13) * u, (by + 14) * u), 145, 345, fill=(212, 175, 55, 255), width=max(3, round(2.8 * u)))
+        for lx, ly, ang in ((bx - 8.5, by - 4.0, -35), (bx - 2.0, by - 8.5, -12), (bx + 6.5, by - 6.0, 22), (bx - 4.5, by + 5.5, 38), (bx + 5.5, by + 5.0, -25)):
+            d.polygon(_olive_leaf_polygon(lx * u, ly * u, 6.2 * u, 2.3 * u, ang), fill=(120, 148, 96, 255), outline=(212, 175, 55, 255))
+        for ox, oy in ((bx - 5.0, by - 1.0), (bx + 2.5, by - 3.0), (bx + 0.5, by + 6.0)):
+            d.ellipse(((ox - 3.6) * u, (oy - 4.2) * u, (ox + 3.6) * u, (oy + 4.2) * u), fill=(212, 175, 55, 255), outline=(254, 240, 138, 255), width=2)
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -4125,8 +4321,8 @@ def _render_holiday_badge_pil(badge_key: str, size: int = 38) -> Any:
         "june12":       ("#1e3a8a", "#0f1e4a", "#60a5fa"),
         "autumn":       ("#9a3412", "#5c1d0a", "#fbbf24"),
         "lawyer_day":   ("#312e81", "#171447", "#fbbf24"),
-        "constitution": ("#1e3a8a", "#0f172a", "#fbbf24"),
-        "official":     ("#065f46", "#022c22", "#fbbf24"),
+        "constitution": ("#1B3B7A", "#0E1729", "#D4AF37"),
+        "official":     ("#1C2536", "#121824", "#D4AF37"),
     }
     bg_t, bg_b, rim_h = palettes.get(badge_key, ("#1e3a5f", "#0f172a", "#38bdf8"))
     rad_bg = max(6, round(24 * u))
@@ -4252,11 +4448,16 @@ def _render_holiday_badge_pil(badge_key: str, size: int = 38) -> Any:
         d.line([p(40, 75), p(70, 75)], fill=(254, 240, 138, 255), width=max(3, round(3.0 * u)))
 
     elif badge_key == "official":
-        # Ведомственный геральдический щит с золотой каймой и ромбом
-        pts = [p(50, 14), p(82, 26), p(78, 59), p(50, 86), p(22, 59), p(18, 26)]
-        d.polygon(pts, fill=(4, 120, 87, 255))
-        d.line(pts + [pts[0]], fill=(251, 191, 36, 255), width=max(5, round(4.6 * u)), joint="curve")
-        d.polygon(_diamond4_polygon(50 * u, 49 * u, 18.0 * u), fill=(251, 191, 36, 255), outline=(254, 243, 199, 255))
+        # Торжественная юридическая классика: золотая оливковая ветвь со светящимися оливками на полночно-синем щите
+        d.arc(b(18, 22, 82, 84), 175, 365, fill=(212, 175, 55, 255), width=max(5, round(4.6 * u)))
+        for lx, ly, ang in (
+            (25, 46, -42), (34, 30, -24), (50, 22, 0), (66, 30, 24), (75, 46, 42),
+            (31, 63, 28), (69, 63, -28),
+        ):
+            d.polygon(_olive_leaf_polygon(lx * u, ly * u, 13.5 * u, 4.8 * u, ang), fill=(120, 148, 96, 255), outline=(212, 175, 55, 255))
+        for ox, oy in ((38, 48), (50, 40), (62, 48), (50, 66)):
+            d.ellipse(b(ox - 8.2, oy - 9.4, ox + 8.2, oy + 9.4), fill=(212, 175, 55, 255), outline=(254, 240, 138, 255), width=max(3, round(2.6 * u)))
+            d.ellipse(b(ox - 3.6, oy - 4.8, ox - 0.4, oy - 1.6), fill=(255, 255, 255, 235))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -4299,6 +4500,7 @@ def get_theme_version_icon(theme_key: str, size: int = 18) -> Any:
 
 UI_ICON_TONES: dict[str, tuple[tuple[str, str, int], tuple[str, str, int]]] = {
     "white":  (("#ffffff", "#ffffff", 75),  ("#ffffff", "#ffffff", 75)),
+    "ink":    (("#121824", "#1C2536", 110), ("#121824", "#1C2536", 110)),
     "green":  (("#166534", "#9be0b8", 175), ("#86efac", "#236b4a", 165)),
     "olive":  (("#3f6212", "#c8de94", 175), ("#bef264", "#455c1d", 165)),
     "teal":   (("#0e7490", "#95dbe6", 175), ("#67e8f9", "#1d5d6e", 165)),
@@ -15340,7 +15542,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self._density_after_id: Optional[str] = None
         self._pick_after_id: Optional[str] = None
 
-        self.title("Темы оформления и дизайн-системы (20 тем — v5.0)")
+        self.title(f"Темы оформления и дизайн-системы (20 тем — v{APP_VERSION})")
         self.geometry("740x730")
         self.minsize(680, 650)
         self.resizable(False, False)
@@ -16620,6 +16822,36 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#64748b", "#8b98ae"),
         )
         self._lbl_header_subtitle.pack(anchor="w")
+
+        # Торжественный поздравительный бейдж в шапке (для тем с header_badge, например «12 декабря — День Конституции РФ»)
+        self._header_badge_icon_img = get_ui_icon("scales", "amber", 13)
+        self._header_badge_frame = ctk.CTkFrame(
+            title_text_col,
+            corner_radius=6,
+            border_width=1,
+            height=22,
+            fg_color=("#FBF5E4", "#1D2F52"),
+            border_color=("#C59B27", "#D4AF37"),
+            cursor="hand2",
+        )
+        self._header_badge_lbl = ctk.CTkLabel(
+            self._header_badge_frame,
+            text="  12 декабря — День Конституции РФ",
+            image=self._header_badge_icon_img,
+            compound="left",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="transparent",
+            text_color=("#7C1827", "#FDE68A"),
+            height=18,
+            cursor="hand2",
+        )
+        self._header_badge_lbl.pack(padx=(7, 8), pady=1)
+        self._header_badge_frame.bind("<Button-1>", lambda _e: self._open_theme_selector())
+        self._header_badge_lbl.bind("<Button-1>", lambda _e: self._open_theme_selector())
+        attach_tooltip(
+            self._header_badge_frame,
+            "Праздничная тема оформления LegalPlanner\nНажмите, чтобы настроить тему, плотность частиц или область декора",
+        )
 
         # Правая панель действий: гармоничные пастельно-тональные кнопки в едином цветовом коде с карточками реестра
         buttons_box = ctk.CTkFrame(action_bar, fg_color="transparent")
@@ -19889,21 +20121,58 @@ class LegalPlannerApp(ctk.CTk):
             self._fallback_emblem_lbl.configure(bg=palette["surface_bg"])
         if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
             self._sub_icon_img = get_theme_version_icon(self.active_theme_key, size=14)
+            sub_col = skin.get("subtitle_color") or (
+                skin["accent_border"]
+                if (not is_light_theme and self.active_theme_key not in ("dark", "light"))
+                else (skin["accent_primary"] if (is_light_theme and self.active_theme_key not in ("dark", "light")) else palette["muted_text"])
+            )
             self._lbl_header_subtitle.configure(
                 text=f"  {skin['header_subtitle']}",
                 image=self._sub_icon_img,
                 compound="left",
-                text_color=skin["accent_border"] if (not is_light_theme and self.active_theme_key not in ("dark", "light")) else (skin["accent_primary"] if (is_light_theme and self.active_theme_key not in ("dark", "light")) else palette["muted_text"]),
+                text_color=sub_col,
             )
 
-        # Динамические акценты главных CTA-кнопок («Новая» и «Сохранить изменения»)
+        hb = skin.get("header_badge")
+        if hasattr(self, "_header_badge_frame") and self._header_badge_frame.winfo_exists():
+            if hb:
+                if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
+                    self._lbl_header_subtitle.pack_forget()
+                self._header_badge_icon_img = get_ui_icon(
+                    str(hb.get("icon") or "scales"),
+                    str(hb.get("icon_tone") or "amber"),
+                    13,
+                )
+                self._header_badge_frame.configure(
+                    fg_color=hb["bg"],
+                    border_color=hb["border"],
+                    corner_radius=max(5, skin_radius),
+                )
+                self._header_badge_lbl.configure(
+                    text=f"  {hb['text']}",
+                    image=self._header_badge_icon_img,
+                    text_color=hb["fg"],
+                )
+                if not self._header_badge_frame.winfo_ismapped():
+                    self._header_badge_frame.pack(anchor="w", pady=(2, 0))
+            else:
+                self._header_badge_frame.pack_forget()
+                if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
+                    if not self._lbl_header_subtitle.winfo_ismapped():
+                        self._lbl_header_subtitle.pack(anchor="w")
+
+        # Динамические акценты главных CTA-кнопок («Новая» и «Сохранить изменения») + контраст иконок
+        is_ink_accent = str(skin.get("accent_text", "")).lower() == "#121824"
+        act_icon_tone = "ink" if is_ink_accent else "white"
         if hasattr(self, "btn_new_task") and self.btn_new_task.winfo_exists():
             cn = skin["cta_new"]
+            new_ic_tone = "ink" if str(cn[3]).lower() == "#121824" else "white"
             self.btn_new_task.configure(
                 fg_color=cn[0],
                 hover_color=cn[1],
                 border_color=cn[2],
                 text_color=cn[3],
+                image=get_ui_icon("plus", new_ic_tone, 15),
                 corner_radius=max(6, skin_radius - 3),
             )
         if hasattr(self, "btn_save_task") and self.btn_save_task.winfo_exists():
@@ -19912,8 +20181,15 @@ class LegalPlannerApp(ctk.CTk):
                 hover_color=skin["accent_hover"],
                 border_color=skin["accent_border"],
                 text_color=skin["accent_text"],
+                image=get_ui_icon("save", act_icon_tone, 15),
                 corner_radius=max(6, skin_radius - 3),
             )
+        if hasattr(self, "seg_view_mode") and self.seg_view_mode.winfo_exists():
+            self.seg_view_mode.set_button_icons("Активные", get_ui_icon("active", act_icon_tone, 14), get_ui_icon("active", "blue", 14))
+        if hasattr(self, "seg_registry_view") and self.seg_registry_view.winfo_exists():
+            self.seg_registry_view.set_button_icons("Карточки", get_ui_icon("cards", act_icon_tone, 14), get_ui_icon("cards", "blue", 14))
+        if hasattr(self, "tabview") and self.tabview.winfo_exists():
+            self.tabview.set_tab_icons(self.TAB_CARD, get_ui_icon("card", act_icon_tone, 17), get_ui_icon("card", "blue", 17))
 
         self._refresh_theme_button()
 

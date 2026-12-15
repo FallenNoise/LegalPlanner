@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.0"
+if not defined APP_VERSION set "APP_VERSION=5.1"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.1" goto :write_v51_msg
 if "%APP_VERSION%"=="5.0" goto :write_v50_msg
 if "%APP_VERSION%"=="4.9" goto :write_v49_msg
 if "%APP_VERSION%"=="4.8" goto :write_v48_msg
@@ -105,6 +106,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v51_msg
+echo Release v5.1: Overhauled "Torzhestvennaya Yuridicheskaya Klassika" and "Constitution Day RF" themes (delicate state/paper card shades, olive branch and tricolor-gold perimeter frames, header holiday badge)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.1:>> "%COMMIT_MSG_FILE%"
+echo - feat(themes): redesign official theme into "Торжественная юридическая классика" — Dark Mode (#121824 midnight blue, #1C2536 panels, #D4AF37 matte gold primary accent with #121824 high-contrast text/icons, #8C6D1F bronze borders, #F3F4F6/#9CA3AF text) and Light Mode (#F8F6F0 ivory, #FFFFFF surfaces, #6B1D2F deep wine accent, #C59B27 antique gold badges, #1F2937 anthracite text, #E2DCD0 warm sand borders)>> "%COMMIT_MSG_FILE%"
+echo - feat(themes): add 8 delicate paper-classical card shades (ivory, light parchment, pale olive, dusty wine, warm pearl, cream gold, soft sage, powder sand) and 8 midnight-classical dark card shades>> "%COMMIT_MSG_FILE%"
+echo - feat(effects,icons): replace official frame with graceful olive branch garland along top and left/right edges with softly glowing golden olives and drifting narrow olive leaf particles, plus new midnight-gold olive branch emblem and HiDPI medallion>> "%COMMIT_MSG_FILE%"
+echo - feat(themes,effects): redesign Constitution Day RF theme ("Торжественная государственная классика") with royal blue, Kremlin burgundy/crimson and matte leaf gold, 8 low-saturation official-state card shades, neat tricolor + matte gold framing along top and left/right edges, and celebratory header badge "12 декабря — День Конституции РФ" with vector scales icon>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.1, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v50_msg
