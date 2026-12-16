@@ -43,7 +43,9 @@ from database import (
     DEVELOPER_COPYRIGHT,
     DIRECTORY_BADGE_COLOR_MAP,
     DIRECTORY_BADGE_COLORS,
+    DOC_TYPES,
     GUIDE_FILENAME,
+    IMAGE_PREVIEW_EXTS,
     HIGHLIGHT_COLORS,
     PRIORITIES,
     PRIORITY_PROCEDURAL,
@@ -57,6 +59,7 @@ from database import (
     SyncCancelledError,
     abort_sync_cancel,
     add_business_days_ru,
+    is_pypdf_available,
     is_ru_non_working_day,
     format_file_size,
     get_base_dir,
@@ -4823,6 +4826,15 @@ def _render_duotone_icon_pil(
         d.line([p(60, 36), p(80, 36)], fill=fg, width=max(3, sw - 1))
         d.line([p(60, 52), p(80, 52)], fill=fg, width=max(3, sw - 1))
         d.line([p(60, 68), p(76, 68)], fill=fg, width=max(3, sw - 1))
+    elif kind == "library":
+        # Библиотека документов: три папки-тома на архивной полке
+        rrect(box(8, 14, 34, 82), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(38, 10, 64, 82), r_sm, fill=tn, outline=fg, width=sw)
+        d.polygon([p(68, 18), p(90, 14), p(94, 82), p(72, 82)], fill=tn)
+        d.line([p(68, 18), p(90, 14), p(94, 82), p(72, 82), p(68, 18)], fill=fg, width=sw, joint="curve")
+        d.line([p(4, 88), p(96, 88)], fill=fg, width=sw + 1)
+        d.line([p(15, 32), p(27, 32)], fill=fg, width=max(3, sw - 1))
+        d.line([p(45, 28), p(57, 28)], fill=fg, width=max(3, sw - 1))
     elif kind == "snowflake":
         # Снежинка: плотная контрастная 6-лучевая снежинка с ярким центром
         sw_h = max(5, round(S * 0.105))
@@ -12000,6 +12012,13 @@ DIRECTORY_TYPE_META: dict[str, dict[str, str]] = {
         "placeholder": "Например: ООО «СтройИнвест» / КН 23:43:0141005:279...",
         "style_key": "teal",
     },
+    "doc_type": {
+        "tab": "Виды документов",
+        "title": "Виды документов для раздела «Библиотека»",
+        "singular": "вид документа",
+        "placeholder": "Например: Заключение / Технический план / Соглашение...",
+        "style_key": "violet",
+    },
 }
 
 
@@ -12012,8 +12031,11 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         dir_type: str,
         initial_name: str = "",
         on_created: Optional[Callable[[str], None]] = None,
+        owner: Optional[tk.Misc] = None,
     ) -> None:
-        super().__init__(parent)
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
         self.parent_app = parent
         self.dir_type = dir_type
         self.on_created = on_created
@@ -12024,7 +12046,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         self.title(f"Добавить {meta['singular']}")
         self.geometry("460x255" if dir_type != "counterparty" else "480x195")
         self.resizable(False, False)
-        self.transient(parent)
+        self.transient(_own)
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -12164,15 +12186,18 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
         self,
         parent: "LegalPlannerApp",
         on_select: Callable[[str], None],
+        owner: Optional[tk.Misc] = None,
     ) -> None:
-        super().__init__(parent)
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
         self.parent_app = parent
         self.on_select = on_select
 
         self.title("Выбор из справочника «Контрагенты / Объекты»")
         self.geometry("580x440")
         self.minsize(480, 360)
-        self.transient(parent)
+        self.transient(_own)
         self.grab_set()
         apply_window_icon(self)
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -12323,6 +12348,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         "status": "Статусы",
         "priority": "Приоритеты",
         "counterparty": "Контрагенты / Объекты",
+        "doc_type": "Виды документов",
     }
     TAB_TO_TYPE: dict[str, str] = {v: k for k, v in TAB_NAMES.items()}
 
@@ -12503,16 +12529,18 @@ class DirectoriesDialog(ctk.CTkToplevel):
             corner_radius=9,
             gap=8,
             button_widths={
-                "Категории": 152,
-                "Статусы": 142,
-                "Приоритеты": 154,
-                "Контрагенты / Объекты": 218,
+                "Категории": 134,
+                "Статусы": 124,
+                "Приоритеты": 138,
+                "Контрагенты / Объекты": 196,
+                "Виды документов": 170,
             },
             style_keys={
                 "Категории": "blue",
                 "Статусы": "green",
                 "Приоритеты": "amber",
                 "Контрагенты / Объекты": "teal",
+                "Виды документов": "violet",
             },
             theme_mode=self.parent_app.appearance_mode,
             surface_bg=palette["surface_bg"],
@@ -12521,6 +12549,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
         self.dir_tabs.set_button_icons("Статусы", *get_ui_icon_pair("check_circle", "green", 15))
         self.dir_tabs.set_button_icons("Приоритеты", *get_ui_icon_pair("bell", "amber", 15))
         self.dir_tabs.set_button_icons("Контрагенты / Объекты", *get_ui_icon_pair("book", "teal", 15))
+        self.dir_tabs.set_button_icons("Виды документов", *get_ui_icon_pair("library", "violet", 15))
         self.dir_tabs.grid(row=0, column=0, sticky="w", padx=10, pady=8)
 
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -12926,10 +12955,11 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 ).pack(side="left", padx=(6, 0))
 
             trash_cnt = int(it.get("trash_tasks_count") or 0)
+            unit_lbl = "Документов" if self._cur_type == "doc_type" else "Задач"
             tasks_lbl = (
-                f"Задач: {it['tasks_count']} (+{trash_cnt} в корзине)"
+                f"{unit_lbl}: {it['tasks_count']} (+{trash_cnt} в корзине)"
                 if trash_cnt > 0
-                else f"Задач: {it['tasks_count']}"
+                else f"{unit_lbl}: {it['tasks_count']}"
             )
             usage_parts = [tasks_lbl]
             if self._cur_type in ("category", "priority"):
@@ -13080,12 +13110,19 @@ class DirectoriesDialog(ctk.CTkToplevel):
                     if tr_c > 0
                     else f"{item['tasks_count']} шт."
                 )
-                if not messagebox.askyesno(
-                    "Удаление контрагента / объекта",
-                    f"Удалить «{nm}» из справочника?\n"
-                    f"В существующих задачах ({cnt_txt}) текст поля останется без изменений.",
-                    parent=self,
-                ):
+                if self._cur_type == "doc_type":
+                    del_title = "Удаление вида документа"
+                    del_body = (
+                        f"Удалить вид документа «{nm}» из справочника?\n"
+                        f"У существующих документов ({cnt_txt}) указанный вид останется без изменений."
+                    )
+                else:
+                    del_title = "Удаление контрагента / объекта"
+                    del_body = (
+                        f"Удалить «{nm}» из справочника?\n"
+                        f"В существующих задачах ({cnt_txt}) текст поля останется без изменений."
+                    )
+                if not messagebox.askyesno(del_title, del_body, parent=self):
                     return
         else:
             if not messagebox.askyesno(
@@ -13480,6 +13517,2190 @@ class LinkTaskDialog(ctk.CTkToplevel):
 # =============================================================================
 # Визуальный «Календарь дел и промежуточных сроков» в пастельном дизайн-коде (v4.0)
 # =============================================================================
+
+
+
+# =============================================================================
+# Раздел «Библиотека документов» (v5.2): каталогизация, полнотекстовый поиск,
+# предпросмотр изображений/текста/PDF, общие документы, Досье и дубликаты
+# =============================================================================
+
+class _LibraryBulkMetaDialog(ctk.CTkToplevel):
+    """Модальное окно группового редактирования метаданных выбранных документов Библиотеки."""
+
+    def __init__(
+        self,
+        parent: "LibraryDialog",
+        app: "LegalPlannerApp",
+        selected_items: list[tuple[str, int]],
+        on_applied: Callable[[int], None],
+    ) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self.app = app
+        self._items = list(selected_items)
+        self._on_applied = on_applied
+
+        self.title(f"Групповая правка метаданных ({len(self._items)} док.)")
+        self.geometry("540x430")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"540x430+{max(20, px + (pw - 540) // 2)}+{max(20, py + (ph - 430) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+
+        card = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text=f"Групповое изменение метаданных ({len(self._items)} док.)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 2))
+
+        ctk.CTkLabel(
+            card,
+            text="Отметьте поля, которые нужно применить сразу ко всем выбранным документам:",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        # 1. Вид документа
+        self.var_apply_type = tk.BooleanVar(value=False)
+        r1 = ctk.CTkFrame(card, fg_color="transparent")
+        r1.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 8))
+        r1.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            r1, text="Вид документа:", variable=self.var_apply_type, width=150,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        doc_types = self.app.db.get_directory_names("doc_type")
+        self.var_doc_type = tk.StringVar(value=doc_types[0] if doc_types else "Прочее")
+        w_dt, _o_dt = create_bordered_option_menu(
+            r1, values=doc_types or list(DOC_TYPES), variable=self.var_doc_type,
+            theme_mode=self.app.appearance_mode, height=32,
+            command=lambda _v: self.var_apply_type.set(True),
+        )
+        w_dt.grid(row=0, column=1, sticky="ew")
+
+        # 2. Адресат / контрагент
+        self.var_apply_addr = tk.BooleanVar(value=False)
+        r2 = ctk.CTkFrame(card, fg_color="transparent")
+        r2.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+        r2.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            r2, text="Адресат:", variable=self.var_apply_addr, width=150,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.entry_addr = ctk.CTkEntry(
+            r2, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: Росимущество / ООО «Альфа»...",
+        )
+        self.entry_addr.grid(row=0, column=1, sticky="ew")
+        self.entry_addr.bind("<KeyRelease>", lambda _e: self.var_apply_addr.set(True), add="+")
+        self.app._bind_context_menu(self.entry_addr)
+
+        # 3. Добавить теги
+        self.var_apply_add_tags = tk.BooleanVar(value=False)
+        r3 = ctk.CTkFrame(card, fg_color="transparent")
+        r3.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 8))
+        r3.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            r3, text="Добавить теги:", variable=self.var_apply_add_tags, width=150,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.entry_add_tags = ctk.CTkEntry(
+            r3, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Через запятую: аренда, 2026, проверка",
+        )
+        self.entry_add_tags.grid(row=0, column=1, sticky="ew")
+        self.entry_add_tags.bind("<KeyRelease>", lambda _e: self.var_apply_add_tags.set(True), add="+")
+        self.app._bind_context_menu(self.entry_add_tags)
+
+        # 4. Убрать тег
+        self.var_apply_rem_tag = tk.BooleanVar(value=False)
+        r4 = ctk.CTkFrame(card, fg_color="transparent")
+        r4.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
+        r4.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            r4, text="Удалить тег:", variable=self.var_apply_rem_tag, width=150,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.entry_rem_tag = ctk.CTkEntry(
+            r4, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Один тег для снятия со всех отмеченных",
+        )
+        self.entry_rem_tag.grid(row=0, column=1, sticky="ew")
+        self.entry_rem_tag.bind("<KeyRelease>", lambda _e: self.var_apply_rem_tag.set(True), add="+")
+        self.app._bind_context_menu(self.entry_rem_tag)
+
+        # 5. Избранное
+        self.var_apply_fav = tk.BooleanVar(value=False)
+        r5 = ctk.CTkFrame(card, fg_color="transparent")
+        r5.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 14))
+        r5.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            r5, text="Избранное:", variable=self.var_apply_fav, width=150,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.var_fav_choice = tk.StringVar(value="Добавить в Избранное")
+        w_fv, _o_fv = create_bordered_option_menu(
+            r5,
+            values=["Добавить в Избранное", "Убрать из Избранного"],
+            variable=self.var_fav_choice,
+            theme_mode=self.app.appearance_mode,
+            height=32,
+            command=lambda _v: self.var_apply_fav.set(True),
+        )
+        w_fv.grid(row=0, column=1, sticky="ew")
+
+        btns = ctk.CTkFrame(card, fg_color="transparent")
+        btns.grid(row=7, column=0, sticky="ew", padx=14, pady=(4, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text=f"Применить к {len(self._items)} док.",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._apply,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=100,
+            height=36,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            text_color=("#334155", "#cbd5e1"),
+            hover_color=("#e2e8f0", "#334155"),
+            command=self._close,
+        ).grid(row=0, column=1)
+
+    def _apply(self) -> None:
+        dt_val = self.var_doc_type.get().strip() if self.var_apply_type.get() else None
+        addr_val = self.entry_addr.get().strip() if self.var_apply_addr.get() else None
+        add_t = self.entry_add_tags.get().strip() if self.var_apply_add_tags.get() else None
+        rem_t = self.entry_rem_tag.get().strip() if self.var_apply_rem_tag.get() else None
+        fav_val: Optional[bool] = None
+        if self.var_apply_fav.get():
+            fav_val = self.var_fav_choice.get().startswith("Добавить")
+
+        if dt_val is None and addr_val is None and not add_t and not rem_t and fav_val is None:
+            messagebox.showwarning("Ничего не выбрано", "Отметьте хотя бы одно поле для обновления.", parent=self)
+            return
+
+        cnt = self.app.db.bulk_update_library_documents_meta(
+            self._items,
+            doc_type=dt_val,
+            addressee=addr_val,
+            add_tags=add_t,
+            remove_tag=rem_t,
+            is_favorite=fav_val,
+        )
+        self._close()
+        self._on_applied(cnt)
+
+
+class _LibraryCopyToTaskDialog(ctk.CTkToplevel):
+    """Окно выбора задачи для копирования документа из Библиотеки (с сохранением метаданных)."""
+
+    def __init__(
+        self,
+        parent: "LibraryDialog",
+        app: "LegalPlannerApp",
+        doc: dict[str, Any],
+        on_copied: Callable[[int], None],
+    ) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self.app = app
+        self._doc = doc
+        self._on_copied = on_copied
+        self._all_tasks = app.db.get_tasks(hide_completed=False)
+
+        self.title("Прикрепить документ к задаче")
+        self.geometry("620x500")
+        self.minsize(520, 400)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._render_tasks()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"620x500+{max(20, px + (pw - 620) // 2)}+{max(20, py + (ph - 500) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+
+        card = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text=f"Скопировать в задачу: «{self._doc['filename']}»",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+            wraplength=560,
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 2))
+
+        ctk.CTkLabel(
+            card,
+            text="Файл будет скопирован в папку выбранной задачи с сохранением вида, адресата, тегов и аннотации.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        self.entry_q = ctk.CTkEntry(
+            card,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="Поиск целевой задачи по №, названию, контрагенту или категории...",
+        )
+        self.entry_q.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self.entry_q.bind("<KeyRelease>", lambda _e: self._render_tasks())
+        self.app._bind_context_menu(self.entry_q)
+
+        self.scroll = SmoothScrollableFrame(
+            card,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 10))
+        self.scroll.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            card,
+            text="Закрыть",
+            width=100,
+            height=32,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._close,
+        ).grid(row=4, column=0, sticky="e", padx=14, pady=(0, 10))
+
+    def _render_tasks(self) -> None:
+        for ch in self.scroll.winfo_children():
+            ch.destroy()
+        palette = self.app._get_palette()
+        q = self.entry_q.get().strip().casefold()
+        shown = 0
+        for t in self._all_tasks:
+            if self._doc["source"] == "task" and int(t["id"]) == int(self._doc["task_id"] or -1):
+                continue
+            hay = f"#{t['id']} {t['title']} {t.get('entity_ref', '')} {t.get('category', '')}".casefold()
+            if q and q not in hay:
+                continue
+            row = ctk.CTkFrame(
+                self.scroll,
+                corner_radius=8,
+                border_width=1,
+                fg_color=palette["item_bg"],
+                border_color=palette["item_border"],
+            )
+            row.grid(row=shown, column=0, sticky="ew", pady=(0, 5), padx=2)
+            row.grid_columnconfigure(0, weight=1)
+
+            info = ctk.CTkFrame(row, fg_color="transparent")
+            info.grid(row=0, column=0, sticky="ew", padx=10, pady=6)
+            ctk.CTkLabel(
+                info,
+                text=f"#{t['id']}  {t['title']}",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=palette["label_fg"],
+                anchor="w",
+                wraplength=410,
+                justify="left",
+            ).pack(anchor="w")
+            sub = f"{t['category']}  •  {t['status']}"
+            if t.get("entity_ref"):
+                sub += f"  •  {t['entity_ref']}"
+            ctk.CTkLabel(
+                info,
+                text=sub,
+                font=ctk.CTkFont(size=11),
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).pack(anchor="w")
+
+            ctk.CTkButton(
+                row,
+                text="Прикрепить",
+                image=get_ui_icon("attach", "white", 13),
+                compound="left",
+                width=112,
+                height=30,
+                corner_radius=7,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=("#2563eb", "#1d4ed8"),
+                hover_color=("#1d4ed8", "#1e40af"),
+                command=lambda tid=int(t["id"]): self._pick_task(tid),
+            ).grid(row=0, column=1, padx=(4, 10), pady=8)
+            shown += 1
+
+        if shown == 0:
+            ctk.CTkLabel(
+                self.scroll,
+                text="Подходящие задачи не найдены.",
+                text_color=palette["muted_text"],
+            ).grid(row=0, column=0, pady=24)
+
+    def _pick_task(self, target_task_id: int) -> None:
+        try:
+            self.app.db.copy_library_document_to_task(
+                self._doc["source"], self._doc["doc_id"], target_task_id
+            )
+            self._close()
+            self._on_copied(target_task_id)
+        except Exception as exc:
+            messagebox.showerror("Ошибка копирования", str(exc), parent=self)
+
+
+class _LibraryDossierDialog(ctk.CTkToplevel):
+    """Окно сборки «Досье» — экспорт выбранных документов в .zip или папку с печатной описью (HTML + Excel)."""
+
+    def __init__(
+        self,
+        parent: "LibraryDialog",
+        app: "LegalPlannerApp",
+        items: list[tuple[str, int]],
+        default_title: str = "Досье документов",
+    ) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self.app = app
+        self._items = list(items)
+
+        self.title(f"Сборка «Досье» ({len(self._items)} док.)")
+        self.geometry("520x310")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        palette = app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+
+        card = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text=f"Собрать пакет «Досье» ({len(self._items)} док.)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+
+        ctk.CTkLabel(
+            card,
+            text="Программа скопирует выбранные файлы с нумерацией (01_, 02_...) и автоматически сформирует внутри печатную Опись документов (HTML A4 + Excel .xlsx).",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=465,
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        ctk.CTkLabel(
+            card,
+            text="Заголовок досье (для описи):",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        self.entry_title = ctk.CTkEntry(card, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_title.insert(0, default_title)
+        self.entry_title.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 10))
+        app._bind_context_menu(self.entry_title)
+
+        self.var_mode = tk.StringVar(value="zip")
+        mode_row = ctk.CTkFrame(card, fg_color="transparent")
+        mode_row.grid(row=4, column=0, sticky="w", padx=14, pady=(0, 14))
+        ctk.CTkRadioButton(
+            mode_row, text="Единый архив (.zip) — удобно для отправки", variable=self.var_mode, value="zip",
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", pady=(0, 4))
+        ctk.CTkRadioButton(
+            mode_row, text="Обычная папка (файлы + опись HTML/Excel)", variable=self.var_mode, value="folder",
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w")
+
+        btns = ctk.CTkFrame(card, fg_color="transparent")
+        btns.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text="Собрать Досье...",
+            image=get_ui_icon("backup", "white", 15),
+            compound="left",
+            height=36,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#0f766e", "#0f766e"),
+            hover_color=("#115e59", "#115e59"),
+            command=self._run_export,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=96,
+            height=36,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._close,
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"520x310+{max(20, px + (pw - 520) // 2)}+{max(20, py + (ph - 310) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_title))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _run_export(self) -> None:
+        title = self.entry_title.get().strip() or "Досье документов"
+        mode = self.var_mode.get()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        if mode == "folder":
+            target = filedialog.askdirectory(parent=self, title="Выберите папку для сохранения досье")
+            if not target:
+                return
+            out_path = os.path.join(target, f"Досье_{stamp}")
+        else:
+            out_path = filedialog.asksaveasfilename(
+                parent=self,
+                title="Сохранить пакет Досье (.zip)",
+                initialfile=f"Досье_{stamp}.zip",
+                defaultextension=".zip",
+                filetypes=[("ZIP-архив (*.zip)", "*.zip")],
+            )
+            if not out_path:
+                return
+
+        try:
+            res = self.app.db.export_dossier(self._items, out_path, mode=mode, dossier_title=title)
+            skipped = res.get("skipped_missing") or []
+            note = f"\nПропущено отсутствующих на диске: {len(skipped)}." if skipped else ""
+            self.app._set_status(f"Собрано досье: {res['files_count']} док. -> {os.path.basename(res['path'])}")
+            open_now = messagebox.askyesno(
+                "Досье сформировано",
+                f"Пакет «{title}» успешно создан!\n"
+                f"Включено документов: {res['files_count']} (+ Опись HTML и Excel).{note}\n\n"
+                f"Путь: {res['path']}\n\nОткрыть расположение досье?",
+                parent=self,
+            )
+            self._close()
+            if open_now:
+                open_path_in_os(res["path"] if mode == "folder" else os.path.dirname(res["path"]))
+        except Exception as exc:
+            messagebox.showerror("Ошибка сборки досье", str(exc), parent=self)
+
+
+class LibraryDialog(ctk.CTkToplevel):
+    """
+    Полнофункциональное окно раздела «Библиотека документов» (v5.2):
+      - Собирает все вложения из всех активных задач + самостоятельные общие документы (attachments/library/);
+      - Каталогизация по полкам: Виды документов, Адресаты/Контрагенты, Категории задач, Теги, Форматы, Годы,
+        Избранное, Дубликаты (SHA-256) и Контроль отсутствующих файлов;
+      - Полнотекстовый поиск по названию, реквизитам и тексту внутри DOCX, PDF (pypdf), XLSX, ODT, RTF, TXT/HTML;
+      - Встроенный предпросмотр изображений (Pillow) и извлечённого текста с подсветкой совпадений;
+      - Сборка «Досье» (.zip / папка с печатной описью HTML + Excel), копирование в другую задачу,
+        групповое редактирование метаданных и умная автоклассификация;
+      - Возможность развернуть на весь экран (zoomed).
+    """
+
+    SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("Сначала новые", "added_desc"),
+        ("Сначала старые", "added_asc"),
+        ("Имя файла (А-Я)", "name_asc"),
+        ("Имя файла (Я-А)", "name_desc"),
+        ("По дате документа", "doc_date_desc"),
+        ("По размеру", "size_desc"),
+        ("По задаче #ID", "task_asc"),
+        ("Группировать дубликаты", "dup_group"),
+    )
+
+    SCOPE_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("Везде (название + текст)", "all"),
+        ("Только внутри текста", "content"),
+        ("Только названия и реквизиты", "meta"),
+    )
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self._is_maximized: bool = False
+        self._normal_geom: str = ""
+
+        # Состояние фильтров
+        self._shelf_mode: str = "all"  # all | task | library | favorites | duplicates | missing
+        self._filter_doc_type: str = ""
+        self._filter_addressee: str = ""
+        self._filter_category: str = ""
+        self._filter_tag: str = ""
+        self._filter_ext_group: str = ""
+        self._filter_year: str = ""
+
+        self._docs: list[dict[str, Any]] = []
+        self._selected_uid: Optional[str] = None
+        self._selected_doc: Optional[dict[str, Any]] = None
+        self._checked_uids: set[str] = set()
+        self._check_vars: dict[str, tk.BooleanVar] = {}
+        self._card_widgets: dict[str, ctk.CTkFrame] = {}
+        self._preview_photo_ref: Any = None
+        self._search_after_id: Optional[str] = None
+        self._lib_fonts: dict[str, ctk.CTkFont] = {
+            "ext": ctk.CTkFont(size=10, weight="bold"),
+            "fname": ctk.CTkFont(size=12, weight="bold"),
+            "size": ctk.CTkFont(size=10),
+            "meta": ctk.CTkFont(size=11),
+            "snip": ctk.CTkFont(size=11),
+            "cat_sec": ctk.CTkFont(size=10, weight="bold"),
+            "cat_item": ctk.CTkFont(size=11),
+            "cat_item_b": ctk.CTkFont(size=11, weight="bold"),
+        }
+
+        # Состояние фоновой индексации
+        self._indexing: bool = False
+        self._idx_cancel: threading.Event = threading.Event()
+        self._idx_lock = threading.Lock()
+        self._idx_pending: Optional[tuple[float, str]] = None
+        self._idx_result_q: queue.Queue[tuple[Optional[dict[str, int]], Optional[Exception]]] = queue.Queue()
+        self._idx_poll_id: Optional[str] = None
+
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        w = min(1360, max(1060, sw - 70))
+        h = min(820, max(640, sh - 90))
+        px = max(14, (sw - w) // 2)
+        py = max(14, (sh - h) // 2)
+        self._normal_geom = f"{w}x{h}+{px}+{py}"
+
+        self.title(f"Библиотека документов — Юридический планер v{APP_VERSION}")
+        self.geometry(self._normal_geom)
+        self.minsize(980, 580)
+        apply_window_icon(self)
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", self._on_escape)
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._reload_all(preserve_selection=False)
+        self.after(30, lambda: _safe_focus_dialog(self, self.entry_search))
+
+    def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
+        if self.focus_get() is self.entry_search._entry and self.entry_search.get().strip():
+            self._clear_search()
+            return
+        self._on_close()
+
+    def _on_close(self) -> None:
+        if self._indexing:
+            self._idx_cancel.set()
+        if self._idx_poll_id is not None:
+            try:
+                self.after_cancel(self._idx_poll_id)
+            except Exception:
+                pass
+        if getattr(self.parent_app, "_library_dialog", None) is self:
+            self.parent_app._library_dialog = None
+        if self.winfo_exists():
+            self.destroy()
+
+    def _toggle_maximize(self) -> None:
+        try:
+            if not self._is_maximized:
+                self._normal_geom = self.geometry()
+                if sys.platform == "win32":
+                    self.state("zoomed")
+                else:
+                    sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+                    self.geometry(f"{sw}x{sh}+0+0")
+                self._is_maximized = True
+                self.btn_maximize.configure(text="Обычный вид")
+            else:
+                if sys.platform == "win32":
+                    self.state("normal")
+                if self._normal_geom:
+                    self.geometry(self._normal_geom)
+                self._is_maximized = False
+                self.btn_maximize.configure(text="На весь экран")
+        except tk.TclError:
+            pass
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        skin = get_theme_skin(self.parent_app.active_theme_key)
+        rad = int(skin.get("corner_radius", 12))
+        self.configure(fg_color=palette["app_bg"])
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        # 1. Верхняя панель заголовка и основных действий
+        header = ctk.CTkFrame(
+            self,
+            corner_radius=rad,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        header.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        header.grid_columnconfigure(0, weight=1)
+
+        h_left = ctk.CTkFrame(header, fg_color="transparent")
+        h_left.grid(row=0, column=0, sticky="w", padx=12, pady=8)
+
+        ctk.CTkLabel(
+            h_left,
+            text="  Библиотека документов",
+            image=get_ui_icon("library", "teal", 22),
+            compound="left",
+            font=ctk.CTkFont(size=17, weight="bold"),
+            text_color=palette["label_fg"],
+        ).pack(anchor="w")
+
+        self.lbl_stats = ctk.CTkLabel(
+            h_left,
+            text="Загрузка каталога...",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+        )
+        self.lbl_stats.pack(anchor="w", pady=(1, 0))
+
+        h_btns = ctk.CTkFrame(header, fg_color="transparent")
+        h_btns.grid(row=0, column=1, sticky="e", padx=10, pady=8)
+
+        btn_add = ctk.CTkButton(
+            h_btns,
+            text="Добавить файл",
+            image=get_ui_icon("plus", "white", 15),
+            compound="left",
+            width=136,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            command=self._add_standalone_files,
+        )
+        btn_add.pack(side="left", padx=(0, 5))
+        attach_tooltip(btn_add, "Добавить общий документ в Библиотеку\nФайлы сохраняются в attachments/library/ без привязки к задаче (устав, реквизиты, доверенности)")
+
+        self.btn_index = ctk.CTkButton(
+            h_btns,
+            text="Индексировать",
+            image=get_ui_icon("search", "blue", 15),
+            compound="left",
+            width=134,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=lambda: self._start_indexing(force=False),
+        )
+        self.btn_index.pack(side="left", padx=(0, 5))
+        attach_tooltip(self.btn_index, "Индексировать текст документов (DOCX, PDF, XLSX, TXT, RTF, ODT)\nПозволяет искать слова внутри содержимого файлов и выявлять дубликаты по SHA-256")
+
+        btn_autocls = ctk.CTkButton(
+            h_btns,
+            text="Автоклассификация",
+            image=get_ui_icon("sparkles", "violet", 15),
+            compound="left",
+            width=156,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            command=self._run_auto_classify,
+        )
+        btn_autocls.pack(side="left", padx=(0, 5))
+        attach_tooltip(btn_autocls, "Умная автоклассификация\nАвтоматически определяет Вид документа по названию и тексту и заполняет пустого Адресата из задач")
+
+        self.btn_bulk = ctk.CTkButton(
+            h_btns,
+            text="Правка (0)",
+            image=get_ui_icon("edit", "amber", 14),
+            compound="left",
+            width=110,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            border_color=("#e2c89d", "#54422a"),
+            text_color=("#92400e", "#fbbf24"),
+            command=self._open_bulk_meta,
+        )
+        self.btn_bulk.pack(side="left", padx=(0, 5))
+        attach_tooltip(self.btn_bulk, "Групповое редактирование метаданных\nНазначить общий Вид, Адресата, Теги или Избранное сразу всем отмеченным файлам")
+
+        self.btn_dossier = ctk.CTkButton(
+            h_btns,
+            text="Досье (.zip)",
+            image=get_ui_icon("backup", "teal", 15),
+            compound="left",
+            width=118,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            command=self._open_dossier_dialog,
+        )
+        self.btn_dossier.pack(side="left", padx=(0, 5))
+        attach_tooltip(self.btn_dossier, "Собрать пакет «Досье» (.zip или папка)\nЭкспортирует отмеченные документы (или всю текущую выборку) с автоматической описью HTML и Excel")
+
+        self.btn_maximize = ctk.CTkButton(
+            h_btns,
+            text="На весь экран",
+            image=get_ui_icon("expand", "slate", 14),
+            compound="left",
+            width=126,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1f5f9", "#1e293b"),
+            hover_color=("#e2e8f0", "#334155"),
+            border_color=("#cbd5e1", "#475569"),
+            text_color=("#334155", "#e2e8f0"),
+            command=self._toggle_maximize,
+        )
+        self.btn_maximize.pack(side="left")
+        attach_tooltip(self.btn_maximize, "Развернуть Библиотеку на весь экран / вернуть обычный размер")
+
+        # Скрытая полоса прогресса фоновой индексации
+        self.idx_bar = ctk.CTkFrame(header, fg_color=palette["scroll_bg"], corner_radius=8)
+        self.idx_bar.grid_columnconfigure(0, weight=1)
+        self.lbl_idx_status = ctk.CTkLabel(
+            self.idx_bar, text="", font=ctk.CTkFont(size=11), text_color=palette["label_fg"], anchor="w"
+        )
+        self.lbl_idx_status.grid(row=0, column=0, sticky="ew", padx=(10, 8), pady=(4, 2))
+        self.btn_idx_stop = ctk.CTkButton(
+            self.idx_bar, text="Стоп", width=60, height=22, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#dc2626", "#991b1b"), hover_color=("#b91c1c", "#7f1d1d"),
+            command=lambda: self._idx_cancel.set(),
+        )
+        self.btn_idx_stop.grid(row=0, column=1, padx=(0, 8), pady=(4, 2))
+        self.prog_idx = ctk.CTkProgressBar(self.idx_bar, height=8)
+        self.prog_idx.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 5))
+        self.prog_idx.set(0.0)
+
+        # 2. Трёхколоночная рабочая область (PanedWindow)
+        self.paned = tk.PanedWindow(
+            self,
+            orient="horizontal",
+            sashwidth=6,
+            sashrelief="flat",
+            bg=palette["app_bg"],
+            bd=0,
+        )
+        self.paned.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+
+        # --- ЛЕВАЯ КОЛОНКА: Дерево каталогов («Полки») ---
+        left_wrap = ctk.CTkFrame(
+            self.paned,
+            corner_radius=rad,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        left_wrap.grid_columnconfigure(0, weight=1)
+        left_wrap.grid_rowconfigure(1, weight=1)
+
+        left_hdr = ctk.CTkFrame(left_wrap, fg_color="transparent")
+        left_hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        left_hdr.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            left_hdr,
+            text="Каталог (Полки)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        btn_reset_flt = ctk.CTkButton(
+            left_hdr,
+            text="Сброс",
+            image=get_ui_icon("reset", "slate", 12),
+            compound="left",
+            width=72,
+            height=24,
+            corner_radius=6,
+            font=ctk.CTkFont(size=11),
+            fg_color="transparent",
+            border_width=1,
+            border_color=palette["surface_border"],
+            text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"],
+            command=self._reset_all_filters,
+        )
+        btn_reset_flt.grid(row=0, column=1, sticky="e")
+
+        self.scroll_catalog = SmoothScrollableFrame(
+            left_wrap,
+            corner_radius=8,
+            fg_color=palette["scroll_bg"],
+        )
+        self.scroll_catalog.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_catalog.grid_columnconfigure(0, weight=1)
+
+        # --- ЦЕНТРАЛЬНАЯ КОЛОНКА: Поиск, сортировка и реестр файлов ---
+        mid_wrap = ctk.CTkFrame(
+            self.paned,
+            corner_radius=rad,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        mid_wrap.grid_columnconfigure(0, weight=1)
+        mid_wrap.grid_rowconfigure(2, weight=1)
+
+        # Строка поиска + область поиска
+        search_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        search_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        search_bar.grid_columnconfigure(0, weight=1)
+
+        self.entry_search = ctk.CTkEntry(
+            search_bar,
+            height=34,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="Поиск по названию, тексту внутри документа, адресату, №, тегам...",
+        )
+        self.entry_search.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.entry_search.bind("<KeyRelease>", self._schedule_search)
+        self.parent_app._bind_context_menu(self.entry_search)
+
+        self.btn_clear_q = ctk.CTkButton(
+            search_bar,
+            text="",
+            image=get_ui_icon("close", "slate", 13),
+            width=30,
+            height=34,
+            corner_radius=8,
+            fg_color="transparent",
+            border_width=1,
+            border_color=palette["surface_border"],
+            hover_color=("#fee2e2", "#3b1720"),
+            command=self._clear_search,
+        )
+        self.btn_clear_q.grid(row=0, column=1, padx=(0, 6))
+        attach_tooltip(self.btn_clear_q, "Очистить строку поиска (Esc)")
+
+        self.var_scope_label = tk.StringVar(value=self.SCOPE_OPTIONS[0][0])
+        w_sc, _o_sc = create_bordered_option_menu(
+            search_bar,
+            values=[lbl for lbl, _k in self.SCOPE_OPTIONS],
+            variable=self.var_scope_label,
+            theme_mode=self.parent_app.appearance_mode,
+            width=192,
+            height=34,
+            command=lambda _v: self._reload_list_only(),
+        )
+        w_sc.grid(row=0, column=2)
+
+        # Панель сортировки, массового выделения и активного фильтра
+        ctrl_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        ctrl_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        ctrl_bar.grid_columnconfigure(2, weight=1)
+
+        self.lbl_list_title = ctk.CTkLabel(
+            ctrl_bar,
+            text="Документы (0)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        )
+        self.lbl_list_title.grid(row=0, column=0, sticky="w", padx=(0, 8))
+
+        btn_sel_all = ctk.CTkButton(
+            ctrl_bar, text="Все", width=44, height=26, corner_radius=6,
+            font=ctk.CTkFont(size=11), fg_color="transparent", border_width=1,
+            border_color=palette["surface_border"], text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"], command=lambda: self._toggle_select_all(True),
+        )
+        btn_sel_all.grid(row=0, column=1, padx=(0, 4))
+
+        btn_sel_none = ctk.CTkButton(
+            ctrl_bar, text="Снять", width=56, height=26, corner_radius=6,
+            font=ctk.CTkFont(size=11), fg_color="transparent", border_width=1,
+            border_color=palette["surface_border"], text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"], command=lambda: self._toggle_select_all(False),
+        )
+        btn_sel_none.grid(row=0, column=2, sticky="w")
+
+        self.var_sort_label = tk.StringVar(value=self.SORT_OPTIONS[0][0])
+        w_srt, _o_srt = create_bordered_option_menu(
+            ctrl_bar,
+            values=[lbl for lbl, _k in self.SORT_OPTIONS],
+            variable=self.var_sort_label,
+            theme_mode=self.parent_app.appearance_mode,
+            width=180,
+            height=28,
+            command=lambda _v: self._reload_list_only(),
+        )
+        w_srt.grid(row=0, column=3, sticky="e")
+
+        self.scroll_docs = SmoothScrollableFrame(
+            mid_wrap,
+            corner_radius=8,
+            fg_color=palette["scroll_bg"],
+        )
+        self.scroll_docs.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_docs.grid_columnconfigure(0, weight=1)
+
+        # --- ПРАВАЯ КОЛОНКА: Карточка метаданных и встроенный предпросмотр ---
+        right_wrap = ctk.CTkFrame(
+            self.paned,
+            corner_radius=rad,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        right_wrap.grid_columnconfigure(0, weight=1)
+        right_wrap.grid_rowconfigure(3, weight=1)
+
+        # Шапка выбранного файла и действия
+        self.lbl_doc_name = ctk.CTkLabel(
+            right_wrap,
+            text="Выберите документ в списке",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.lbl_doc_name.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+
+        self.lbl_doc_sub = ctk.CTkLabel(
+            right_wrap,
+            text="Здесь отображаются метаданные, привязка к задаче и встроенный предпросмотр содержимого.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.lbl_doc_sub.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        doc_acts = ctk.CTkFrame(right_wrap, fg_color="transparent")
+        doc_acts.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        self.btn_open_file = ctk.CTkButton(
+            doc_acts, text="Открыть", image=get_ui_icon("eye", "white", 14), compound="left",
+            width=94, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
+            state="disabled", command=self._open_selected_file,
+        )
+        self.btn_open_file.pack(side="left", padx=(0, 4))
+
+        self.btn_open_folder = ctk.CTkButton(
+            doc_acts, text="Папка", image=get_ui_icon("folder", "slate", 14), compound="left",
+            width=78, height=30, corner_radius=7, font=ctk.CTkFont(size=11),
+            fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
+            border_width=1, border_color=palette["surface_border"], text_color=palette["label_fg"],
+            state="disabled", command=self._open_selected_folder,
+        )
+        self.btn_open_folder.pack(side="left", padx=(0, 4))
+
+        self.btn_go_task = ctk.CTkButton(
+            doc_acts, text="К задаче", image=get_ui_icon("link", "indigo", 14), compound="left",
+            width=94, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#eceffd", "#1d2238"), hover_color=("#dce2fb", "#272e4c"),
+            border_width=1, border_color=("#b4bfe8", "#3c4673"), text_color=("#3730a3", "#a5b4fc"),
+            state="disabled", command=self._goto_selected_task,
+        )
+        self.btn_go_task.pack(side="left", padx=(0, 4))
+
+        self.btn_copy_to_task = ctk.CTkButton(
+            doc_acts, text="В задачу", image=get_ui_icon("copy", "green", 14), compound="left",
+            width=92, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e7f5ed", "#162923"), hover_color=("#d2edde", "#1e3a30"),
+            border_width=1, border_color=("#9ecfb6", "#2d5246"), text_color=("#166534", "#86efac"),
+            state="disabled", command=self._copy_selected_to_task,
+        )
+        self.btn_copy_to_task.pack(side="left", padx=(0, 4))
+
+        self.btn_del_doc = ctk.CTkButton(
+            doc_acts, text="", image=get_ui_icon("trash", "red", 14),
+            width=32, height=30, corner_radius=7,
+            fg_color=("#fef2f2", "#3b1720"), hover_color=("#fee2e2", "#7f1d1d"),
+            border_width=1, border_color=("#fecaca", "#7f1d1d"),
+            state="disabled", command=self._delete_selected_doc,
+        )
+        self.btn_del_doc.pack(side="right")
+        attach_tooltip(self.btn_del_doc, "Удалить документ из Библиотеки и с диска")
+
+        # Вкладки правой панели: «Предпросмотр» и «Реквизиты и каталог»
+        self.right_tabs = DistinctTabView(
+            right_wrap,
+            corner_radius=max(6, rad - 2),
+            border_width=1,
+            border_color=palette["surface_border"],
+            fg_color=palette["scroll_bg"],
+            theme_mode=self.parent_app.appearance_mode,
+            surface_bg=palette["surface_bg"],
+            tab_height=34,
+            tab_font=ctk.CTkFont(size=12, weight="bold"),
+            gap=6,
+        )
+        self.right_tabs.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        tab_prev = self.right_tabs.add("Предпросмотр", style_key="blue")
+        tab_meta = self.right_tabs.add("Каталог и реквизиты", style_key="amber")
+        self.right_tabs.set_tab_icons("Предпросмотр", *get_ui_icon_pair("eye", "blue", 15))
+        self.right_tabs.set_tab_icons("Каталог и реквизиты", *get_ui_icon_pair("edit", "amber", 15))
+
+        self._build_preview_tab(tab_prev, palette)
+        self._build_meta_tab(tab_meta, palette)
+
+        self.paned.add(left_wrap, minsize=210, width=245)
+        self.paned.add(mid_wrap, minsize=380, width=520)
+        self.paned.add(right_wrap, minsize=360, width=460)
+
+    def _build_preview_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        p_top = ctk.CTkFrame(tab, fg_color="transparent")
+        p_top.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 4))
+        p_top.grid_columnconfigure(0, weight=1)
+
+        self.lbl_preview_info = ctk.CTkLabel(
+            p_top, text="", font=ctk.CTkFont(size=11), text_color=palette["muted_text"], anchor="w"
+        )
+        self.lbl_preview_info.grid(row=0, column=0, sticky="w")
+
+        self.btn_reindex_one = ctk.CTkButton(
+            p_top, text="Обновить текст", image=get_ui_icon("refresh", "slate", 12), compound="left",
+            width=116, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+            fg_color="transparent", border_width=1, border_color=palette["surface_border"],
+            text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
+            state="disabled", command=self._reindex_selected,
+        )
+        self.btn_reindex_one.grid(row=0, column=1, padx=(4, 4))
+
+        self.btn_copy_preview = ctk.CTkButton(
+            p_top, text="Копировать", image=get_ui_icon("copy", "slate", 12), compound="left",
+            width=96, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+            fg_color="transparent", border_width=1, border_color=palette["surface_border"],
+            text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
+            state="disabled", command=self._copy_preview_text,
+        )
+        self.btn_copy_preview.grid(row=0, column=2)
+
+        # Контейнер предпросмотра (переключается между картинкой и текстом)
+        self.preview_holder = ctk.CTkFrame(tab, fg_color=palette["input_bg"], corner_radius=8, border_width=1, border_color=palette["input_border"])
+        self.preview_holder.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 6))
+        self.preview_holder.grid_columnconfigure(0, weight=1)
+        self.preview_holder.grid_rowconfigure(0, weight=1)
+
+        self.preview_img_lbl = ctk.CTkLabel(self.preview_holder, text="", fg_color="transparent")
+
+        self.preview_text_box = ctk.CTkTextbox(
+            self.preview_holder,
+            wrap="word",
+            corner_radius=7,
+            border_width=0,
+            fg_color=palette["input_bg"],
+            text_color=palette["label_fg"],
+            font=ctk.CTkFont(size=12),
+        )
+        self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
+        self.preview_text_box.configure(state="disabled")
+        self.parent_app._bind_context_menu(self.preview_text_box)
+
+    def _build_meta_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        sc = SmoothScrollableFrame(tab, fg_color="transparent")
+        sc.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+        sc.grid_columnconfigure(0, weight=1)
+
+        def _lbl(row_i: int, text: str) -> None:
+            ctk.CTkLabel(
+                sc, text=text, font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=palette["muted_text"], anchor="w",
+            ).grid(row=row_i, column=0, sticky="w", padx=6, pady=(6, 2))
+
+        _lbl(0, "Вид документа:")
+        dt_row = ctk.CTkFrame(sc, fg_color="transparent")
+        dt_row.grid(row=1, column=0, sticky="ew", padx=6)
+        dt_row.grid_columnconfigure(0, weight=1)
+        dt_vals = ["(не указан)"] + self.parent_app.db.get_directory_names("doc_type")
+        self.var_meta_doc_type = tk.StringVar(value=dt_vals[0])
+        self._w_meta_dt, self.opt_meta_doc_type = create_bordered_option_menu(
+            dt_row, values=dt_vals, variable=self.var_meta_doc_type,
+            theme_mode=self.parent_app.appearance_mode, height=32,
+        )
+        self._w_meta_dt.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        btn_add_dt = ctk.CTkButton(
+            dt_row, text="", image=get_ui_icon("plus", "violet", 14), width=32, height=32,
+            corner_radius=8, border_width=1, border_color=("#c3afe2", "#473a66"),
+            fg_color=("#f1ebfa", "#241d36"), hover_color=("#e4d8f7", "#31274a"),
+            command=self._quick_add_doc_type,
+        )
+        btn_add_dt.grid(row=0, column=1)
+        attach_tooltip(btn_add_dt, "Добавить новый Вид документа в справочник")
+
+        _lbl(2, "Адресат / Контрагент:")
+        addr_row = ctk.CTkFrame(sc, fg_color="transparent")
+        addr_row.grid(row=3, column=0, sticky="ew", padx=6)
+        addr_row.grid_columnconfigure(0, weight=1)
+        self.entry_meta_addr = ctk.CTkEntry(addr_row, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_meta_addr.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_meta_addr)
+        btn_pick_cp = ctk.CTkButton(
+            addr_row, text="", image=get_ui_icon("book", "teal", 14), width=32, height=32,
+            corner_radius=8, border_width=1, border_color=("#9acbd2", "#2b505d"),
+            fg_color=("#e5f4f6", "#15282f"), hover_color=("#d0ebef", "#1d3740"),
+            command=self._pick_addressee_from_dir,
+        )
+        btn_pick_cp.grid(row=0, column=1)
+        attach_tooltip(btn_pick_cp, "Выбрать контрагента / адресата из справочника")
+
+        _lbl(4, "Реквизиты документа (Номер и Дата ДД.ММ.ГГГГ):")
+        req_row = ctk.CTkFrame(sc, fg_color="transparent")
+        req_row.grid(row=5, column=0, sticky="ew", padx=6)
+        req_row.grid_columnconfigure(0, weight=1)
+        req_row.grid_columnconfigure(1, weight=1)
+        self.entry_meta_num = ctk.CTkEntry(
+            req_row, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="№ документа"
+        )
+        self.entry_meta_num.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_meta_num)
+
+        date_box = ctk.CTkFrame(req_row, fg_color="transparent")
+        date_box.grid(row=0, column=1, sticky="ew")
+        date_box.grid_columnconfigure(0, weight=1)
+        self.entry_meta_date = ctk.CTkEntry(
+            date_box, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="ДД.ММ.ГГГГ"
+        )
+        self.entry_meta_date.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_meta_date)
+        btn_cal = ctk.CTkButton(
+            date_box, text="", image=get_ui_icon("calendar", "blue", 14), width=32, height=32,
+            corner_radius=8, border_width=1, border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            command=self._pick_meta_date,
+        )
+        btn_cal.grid(row=0, column=1)
+
+        _lbl(6, "Теги (через запятую):")
+        self.entry_meta_tags = ctk.CTkEntry(
+            sc, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: аренда, перепланировка, 2026",
+        )
+        self.entry_meta_tags.grid(row=7, column=0, sticky="ew", padx=6)
+        self.parent_app._bind_context_menu(self.entry_meta_tags)
+
+        _lbl(8, "Краткое содержание / заметка:")
+        self.txt_meta_summary = ctk.CTkTextbox(
+            sc, height=90, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
+        )
+        self.txt_meta_summary.grid(row=9, column=0, sticky="ew", padx=6, pady=(0, 8))
+        self.parent_app._bind_context_menu(self.txt_meta_summary)
+
+        self.var_meta_fav = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            sc, text="Добавить в Избранное (быстрый доступ)", variable=self.var_meta_fav,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=10, column=0, sticky="w", padx=6, pady=(0, 10))
+
+        self.btn_save_meta = ctk.CTkButton(
+            sc,
+            text="Сохранить метаданные документа",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
+            height=36,
+            corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            state="disabled",
+            command=self._save_selected_meta,
+        )
+        self.btn_save_meta.grid(row=11, column=0, sticky="ew", padx=6, pady=(0, 8))
+
+    # -------------------------------------------------------------------------
+    # Загрузка каталога («Полок») и реестра документов
+    # -------------------------------------------------------------------------
+
+    def _reload_all(self, preserve_selection: bool = True) -> None:
+        self._render_catalog()
+        self._reload_list_only(preserve_selection=preserve_selection)
+
+    def _render_catalog(self) -> None:
+        for ch in self.scroll_catalog.winfo_children():
+            ch.destroy()
+
+        palette = self.parent_app._get_palette()
+        facets = self.parent_app.db.get_library_facets()
+
+        pdf_note = "" if is_pypdf_available() else " • PDF-текст: установите pypdf"
+        unidx_note = f" • Не проиндексировано: {facets['unindexed']}" if facets["unindexed"] > 0 else ""
+        self.lbl_stats.configure(
+            text=(
+                f"Всего: {facets['total']} ({facets['total_size_label']})   •   "
+                f"Из задач: {facets['from_tasks']}   •   Общие: {facets['standalone']}"
+                f"{unidx_note}{pdf_note}"
+            )
+        )
+
+        row_i = 0
+
+        def _add_section(title: str) -> None:
+            nonlocal row_i
+            ctk.CTkLabel(
+                self.scroll_catalog,
+                text=title.upper(),
+                font=self._lib_fonts["cat_sec"],
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=row_i, column=0, sticky="ew", padx=6, pady=(10 if row_i > 0 else 2, 3))
+            row_i += 1
+
+        def _add_item(label: str, count: int, active: bool, cmd: Callable[[], None], tone: str = "normal") -> None:
+            nonlocal row_i
+            if active:
+                fg = ("#2563eb", "#1d4ed8")
+                hov = ("#1d4ed8", "#1e40af")
+                tc = ("#ffffff", "#ffffff")
+            elif tone == "warn":
+                fg = ("#fef3c7", "#3b2c12")
+                hov = ("#fde68a", "#4f3a18")
+                tc = ("#92400e", "#fde68a")
+            elif tone == "danger":
+                fg = ("#fee2e2", "#3b1720")
+                hov = ("#fecaca", "#591e2b")
+                tc = ("#991b1b", "#fecdd3")
+            else:
+                fg = "transparent"
+                hov = palette["card_hover_bg"]
+                tc = palette["label_fg"]
+
+            disp = label if len(label) <= 24 else (label[:22] + "...")
+            btn = ctk.CTkButton(
+                self.scroll_catalog,
+                text=f" {disp}  ({count})",
+                height=26,
+                corner_radius=6,
+                anchor="w",
+                font=self._lib_fonts["cat_item_b"] if active else self._lib_fonts["cat_item"],
+                fg_color=fg,
+                hover_color=hov,
+                text_color=tc,
+                command=cmd,
+            )
+            btn.grid(row=row_i, column=0, sticky="ew", padx=3, pady=1)
+            if len(label) > 24:
+                attach_tooltip(btn, f"{label} ({count})")
+            row_i += 1
+
+        no_sub = not any(
+            (self._filter_doc_type, self._filter_addressee, self._filter_category,
+             self._filter_tag, self._filter_ext_group, self._filter_year)
+        )
+        _add_section("Основные полки")
+        _add_item("Все документы", facets["total"], self._shelf_mode == "all" and no_sub, lambda: self._select_shelf("all"))
+        _add_item("Из задач", facets["from_tasks"], self._shelf_mode == "task" and no_sub, lambda: self._select_shelf("task"))
+        _add_item("Общие (без задачи)", facets["standalone"], self._shelf_mode == "library" and no_sub, lambda: self._select_shelf("library"))
+        _add_item("Избранное", facets["favorites"], self._shelf_mode == "favorites" and no_sub, lambda: self._select_shelf("favorites"))
+        if facets["duplicates"] > 0 or self._shelf_mode == "duplicates":
+            _add_item(
+                "Дубликаты", facets["duplicates"], self._shelf_mode == "duplicates" and no_sub,
+                lambda: self._select_shelf("duplicates"), tone="warn",
+            )
+        if facets["missing"] > 0 or self._shelf_mode == "missing":
+            _add_item(
+                "Отсутствуют на диске", facets["missing"], self._shelf_mode == "missing" and no_sub,
+                lambda: self._select_shelf("missing"), tone="danger",
+            )
+
+        if facets["by_doc_type"]:
+            _add_section("По видам документов")
+            for name, cnt in facets["by_doc_type"]:
+                _add_item(name, cnt, self._filter_doc_type == name, lambda v=name: self._toggle_facet("doc_type", v))
+
+        if facets["by_addressee"]:
+            _add_section("По адресатам")
+            for name, cnt in facets["by_addressee"][:14]:
+                _add_item(name, cnt, self._filter_addressee == name, lambda v=name: self._toggle_facet("addressee", v))
+
+        if facets["by_category"]:
+            _add_section("По категориям дел")
+            for name, cnt in facets["by_category"]:
+                _add_item(name, cnt, self._filter_category == name, lambda v=name: self._toggle_facet("category", v))
+
+        if facets["by_ext_group"]:
+            _add_section("По форматам")
+            for name, cnt in facets["by_ext_group"]:
+                _add_item(name, cnt, self._filter_ext_group == name, lambda v=name: self._toggle_facet("ext_group", v))
+
+        if facets["by_tag"]:
+            _add_section("По тегам")
+            for name, cnt in facets["by_tag"][:15]:
+                _add_item(f"#{name}", cnt, self._filter_tag == name, lambda v=name: self._toggle_facet("tag", v))
+
+        if facets["by_year"]:
+            _add_section("По годам")
+            for name, cnt in facets["by_year"]:
+                _add_item(name, cnt, self._filter_year == name, lambda v=name: self._toggle_facet("year", v))
+
+        self.scroll_catalog.sync_layout(reset_scroll=False)
+
+    def _select_shelf(self, mode: str) -> None:
+        self._shelf_mode = mode
+        self._filter_doc_type = ""
+        self._filter_addressee = ""
+        self._filter_category = ""
+        self._filter_tag = ""
+        self._filter_ext_group = ""
+        self._filter_year = ""
+        if mode == "duplicates":
+            self.var_sort_label.set("Группировать дубликаты")
+        self._reload_all()
+
+    def _toggle_facet(self, kind: str, value: str) -> None:
+        attr = f"_filter_{kind}"
+        cur = getattr(self, attr, "")
+        setattr(self, attr, "" if cur == value else value)
+        self._reload_all()
+
+    def _reset_all_filters(self) -> None:
+        self._shelf_mode = "all"
+        self._filter_doc_type = ""
+        self._filter_addressee = ""
+        self._filter_category = ""
+        self._filter_tag = ""
+        self._filter_ext_group = ""
+        self._filter_year = ""
+        self.entry_search.delete(0, "end")
+        self.var_scope_label.set(self.SCOPE_OPTIONS[0][0])
+        self.var_sort_label.set(self.SORT_OPTIONS[0][0])
+        self._reload_all()
+
+    def _schedule_search(self, _event: Optional[tk.Event] = None) -> None:
+        if self._search_after_id is not None:
+            try:
+                self.after_cancel(self._search_after_id)
+            except Exception:
+                pass
+        self._search_after_id = self.after(180, lambda: self._reload_list_only(preserve_selection=True))
+
+    def _clear_search(self) -> None:
+        self.entry_search.delete(0, "end")
+        self._reload_list_only(preserve_selection=True)
+
+    def _reload_list_only(self, preserve_selection: bool = True) -> None:
+        self._search_after_id = None
+        scope_map = dict(self.SCOPE_OPTIONS)
+        sort_map = dict(self.SORT_OPTIONS)
+        scope = scope_map.get(self.var_scope_label.get(), "all")
+        sort_by = sort_map.get(self.var_sort_label.get(), "added_desc")
+        q = self.entry_search.get().strip()
+
+        source_flt = "all"
+        if self._shelf_mode == "task":
+            source_flt = "task"
+        elif self._shelf_mode == "library":
+            source_flt = "library"
+
+        self._docs = self.parent_app.db.get_library_documents(
+            search_query=q,
+            search_scope=scope,
+            doc_type=self._filter_doc_type,
+            addressee=self._filter_addressee,
+            task_category=self._filter_category,
+            tag=self._filter_tag,
+            ext_group=self._filter_ext_group,
+            year=self._filter_year,
+            source_filter=source_flt,
+            only_favorites=(self._shelf_mode == "favorites"),
+            only_duplicates=(self._shelf_mode == "duplicates"),
+            only_missing=(self._shelf_mode == "missing"),
+            sort_by=sort_by,
+        )
+
+        # Чистим отмеченные uids, которых нет в новом списке
+        visible_uids = {d["uid"] for d in self._docs}
+        self._checked_uids.intersection_update(visible_uids)
+        self._update_bulk_buttons()
+
+        active_tags = [
+            x for x in (
+                self._filter_doc_type, self._filter_addressee, self._filter_category,
+                f"#{self._filter_tag}" if self._filter_tag else "",
+                self._filter_ext_group, self._filter_year,
+            ) if x
+        ]
+        suffix = f"  •  {' / '.join(active_tags)}" if active_tags else ""
+        self.lbl_list_title.configure(text=f"Найдено: {len(self._docs)}{suffix}")
+
+        self._render_docs_list()
+
+        if preserve_selection and self._selected_uid and self._selected_uid in visible_uids:
+            target = next((d for d in self._docs if d["uid"] == self._selected_uid), None)
+            if target is not None:
+                self._select_doc(target)
+                return
+        if self._docs:
+            self._select_doc(self._docs[0])
+        else:
+            self._clear_selected_doc()
+
+    def _render_docs_list(self) -> None:
+        for ch in self.scroll_docs.winfo_children():
+            ch.destroy()
+        self._check_vars.clear()
+        self._card_widgets.clear()
+
+        palette = self.parent_app._get_palette()
+        is_light = self.parent_app.appearance_mode == "Light"
+
+        if not self._docs:
+            ctk.CTkLabel(
+                self.scroll_docs,
+                text="Документы по выбранным фильтрам не найдены.\nДобавьте общие документы кнопкой «Добавить файл» или прикрепите файлы к задачам.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=40, padx=16)
+            return
+
+        ext_colors = {
+            "PDF": ("#fee2e2", "#b91c1c") if is_light else ("#451924", "#fda4af"),
+            "Word": ("#dbeafe", "#1e40af") if is_light else ("#172947", "#93c5fd"),
+            "Excel": ("#dcfce7", "#15803d") if is_light else ("#143326", "#86efac"),
+            "Изображения": ("#ede9fe", "#5b21b6") if is_light else ("#2c1e4a", "#d8b4fe"),
+            "Архивы": ("#fef3c7", "#92400e") if is_light else ("#3b2a12", "#fde68a"),
+        }
+
+        f_ext = self._lib_fonts["ext"]
+        f_fname = self._lib_fonts["fname"]
+        f_size = self._lib_fonts["size"]
+        f_meta = self._lib_fonts["meta"]
+        f_snip = self._lib_fonts["snip"]
+        ic_star_on = get_ui_icon("star", "amber", 15)
+        ic_star_off = get_ui_icon("star", "muted", 15)
+
+        for idx, doc in enumerate(self._docs):
+            uid = doc["uid"]
+            is_sel = uid == self._selected_uid
+            bg_c = palette["card_active_bg"] if is_sel else palette["item_bg"]
+            bd_c = palette["card_active_border"] if is_sel else palette["item_border"]
+
+            card = ctk.CTkFrame(
+                self.scroll_docs,
+                corner_radius=8,
+                border_width=2 if is_sel else 1,
+                fg_color=bg_c,
+                border_color=bd_c,
+            )
+            card.grid(row=idx, column=0, sticky="ew", pady=(0, 5), padx=2)
+            card.grid_columnconfigure(1, weight=1)
+            self._card_widgets[uid] = card
+
+            cvar = tk.BooleanVar(value=(uid in self._checked_uids))
+            self._check_vars[uid] = cvar
+            ctk.CTkCheckBox(
+                card, text="", variable=cvar, width=22, checkbox_width=17, checkbox_height=17,
+                border_width=2, border_color=("#64748b", "#64748b"),
+                command=lambda u=uid, v=cvar: self._on_check_doc(u, v),
+            ).grid(row=0, column=0, rowspan=2, padx=(8, 4), pady=8, sticky="n")
+
+            body = ctk.CTkFrame(card, fg_color="transparent")
+            body.grid(row=0, column=1, sticky="ew", padx=(2, 4), pady=(6, 5))
+            body.grid_columnconfigure(0, weight=1)
+
+            # Верхняя строка: формат + полное имя файла с переносом (не выталкивает правый край!)
+            top_r = ctk.CTkFrame(body, fg_color="transparent")
+            top_r.grid(row=0, column=0, sticky="ew")
+            top_r.grid_columnconfigure(1, weight=1)
+
+            ext_txt = (doc["ext"].lstrip(".").upper() or "FILE")[:5]
+            ebg, efg = ext_colors.get(doc["ext_group"], (("#e2e8f0", "#334155") if is_light else ("#263247", "#cbd5e1")))
+            lbl_ext = ctk.CTkLabel(
+                top_r, text=f" {ext_txt} ", font=f_ext,
+                fg_color=ebg, text_color=efg, corner_radius=4, height=18,
+            )
+            lbl_ext.grid(row=0, column=0, padx=(0, 6), sticky="nw", pady=(2, 0))
+
+            lbl_fn = ctk.CTkLabel(
+                top_r, text=doc["filename"], font=f_fname,
+                text_color=palette["label_fg"], anchor="w", justify="left", wraplength=330,
+            )
+            lbl_fn.grid(row=0, column=1, sticky="ew")
+
+            # Вторая строка: размер, дата и чипы каталога (Вид, Адресат, Источник/Задача, Дубликат, Нет на диске)
+            meta_parts: list[str] = [f"{doc['file_size_label']} • {doc['added_date_ru']}"]
+            if doc["doc_type"]:
+                meta_parts.append(doc["doc_type"])
+            if doc["addressee"]:
+                meta_parts.append(f"Адресат: {doc['addressee']}")
+            if doc["doc_number"] or doc["doc_date_ru"]:
+                req_s = " от ".join([p for p in (f"№ {doc['doc_number']}" if doc["doc_number"] else "", doc["doc_date_ru"]) if p])
+                meta_parts.append(req_s)
+            src_lbl = f"Задача #{doc['task_id']}" if doc["task_id"] else "Общий (Библиотека)"
+            meta_parts.append(src_lbl)
+            if doc["tags"]:
+                meta_parts.append(f"Теги: {doc['tags']}")
+            if doc["is_duplicate"]:
+                meta_parts.append(f"Дубликат (x{doc['duplicate_count']})")
+            if not doc["exists"]:
+                meta_parts.append("Файл не найден на диске")
+
+            lbl_m = ctk.CTkLabel(
+                body,
+                text="  |  ".join(meta_parts),
+                font=f_meta,
+                text_color=("#b91c1c" if not doc["exists"] else ("#b45309" if doc["is_duplicate"] else palette["muted_text"])),
+                anchor="w",
+                justify="left",
+                wraplength=390,
+            )
+            lbl_m.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+
+            # Сниппет найденного фрагмента внутри текста документа (в рамке CTkFrame — без нестандартных kwargs)
+            click_targets: list[Any] = [card, body, top_r, lbl_ext, lbl_fn, lbl_m]
+            if doc["snippet"]:
+                snip_box = ctk.CTkFrame(
+                    body,
+                    fg_color=("#fef9c3", "#362b12"),
+                    corner_radius=5,
+                )
+                snip_box.grid(row=2, column=0, sticky="ew", pady=(4, 2))
+                snip_box.grid_columnconfigure(0, weight=1)
+                snip_lbl = ctk.CTkLabel(
+                    snip_box,
+                    text=f"В тексте: {doc['snippet']}",
+                    font=f_snip,
+                    fg_color="transparent",
+                    text_color=("#713f12", "#fde68a"),
+                    anchor="w",
+                    justify="left",
+                    wraplength=380,
+                )
+                snip_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
+                click_targets.extend([snip_box, snip_lbl])
+
+            # Кнопка избранного справа
+            fav_btn = ctk.CTkButton(
+                card,
+                text="",
+                image=ic_star_on if doc["is_favorite"] else ic_star_off,
+                width=28,
+                height=28,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=palette["card_hover_bg"],
+                command=lambda d=doc: self._toggle_fav(d),
+            )
+            fav_btn.grid(row=0, column=2, padx=(0, 6), pady=6, sticky="n")
+            attach_tooltip(fav_btn, "Убрать из Избранного" if doc["is_favorite"] else "Добавить в Избранное")
+
+            for w_click in click_targets:
+                w_click.bind("<Button-1>", lambda _e, d=doc: self._select_doc(d))
+                w_click.bind("<Double-Button-1>", lambda _e, d=doc: self._open_doc_file(d))
+
+        self.scroll_docs.sync_layout(reset_scroll=True)
+
+    def _on_check_doc(self, uid: str, var: tk.BooleanVar) -> None:
+        if var.get():
+            self._checked_uids.add(uid)
+        else:
+            self._checked_uids.discard(uid)
+        self._update_bulk_buttons()
+
+    def _toggle_select_all(self, flag: bool) -> None:
+        self._checked_uids.clear()
+        for uid, var in self._check_vars.items():
+            var.set(flag)
+            if flag:
+                self._checked_uids.add(uid)
+        self._update_bulk_buttons()
+
+    def _update_bulk_buttons(self) -> None:
+        n = len(self._checked_uids)
+        self.btn_bulk.configure(text=f"Правка ({n})")
+        self.btn_dossier.configure(text=f"Досье ({n})" if n > 0 else "Досье (.zip)")
+
+    def _toggle_fav(self, doc: dict[str, Any]) -> None:
+        self.parent_app.db.toggle_library_document_favorite(doc["source"], doc["doc_id"])
+        self._reload_all(preserve_selection=True)
+
+    # -------------------------------------------------------------------------
+    # Выбор документа, предпросмотр и редактирование метаданных
+    # -------------------------------------------------------------------------
+
+    def _select_doc(self, doc: dict[str, Any]) -> None:
+        prev_uid = self._selected_uid
+        self._selected_uid = doc["uid"]
+        self._selected_doc = doc
+        palette = self.parent_app._get_palette()
+
+        if prev_uid and prev_uid in self._card_widgets and self._card_widgets[prev_uid].winfo_exists():
+            self._card_widgets[prev_uid].configure(
+                fg_color=palette["item_bg"], border_color=palette["item_border"], border_width=1
+            )
+        if doc["uid"] in self._card_widgets and self._card_widgets[doc["uid"]].winfo_exists():
+            self._card_widgets[doc["uid"]].configure(
+                fg_color=palette["card_active_bg"], border_color=palette["card_active_border"], border_width=2
+            )
+
+        self.lbl_doc_name.configure(text=doc["filename"])
+        src_line = (
+            f"Задача #{doc['task_id']}: {doc['task_title']}"
+            if doc["task_id"] is not None
+            else "Самостоятельный документ Библиотеки (attachments/library/)"
+        )
+        self.lbl_doc_sub.configure(
+            text=f"{src_line}\nДобавлен: {doc['added_at']}   •   Размер: {doc['file_size_label']}   •   Формат: {doc['ext_group']}"
+        )
+
+        self.btn_open_file.configure(state="normal" if doc["exists"] else "disabled")
+        self.btn_open_folder.configure(state="normal" if os.path.isdir(os.path.dirname(doc["abs_path"])) else "disabled")
+        self.btn_go_task.configure(state="normal" if doc["task_id"] is not None else "disabled")
+        self.btn_copy_to_task.configure(state="normal" if doc["exists"] else "disabled")
+        self.btn_del_doc.configure(state="normal")
+        self.btn_save_meta.configure(state="normal")
+        self.btn_reindex_one.configure(state="normal" if doc["exists"] else "disabled")
+
+        # Заполнение формы метаданных
+        dt_vals = ["(не указан)"] + self.parent_app.db.get_directory_names("doc_type")
+        if doc["doc_type"] and doc["doc_type"] not in dt_vals:
+            dt_vals.append(doc["doc_type"])
+        self.opt_meta_doc_type.configure(values=dt_vals)
+        self.var_meta_doc_type.set(doc["doc_type"] if doc["doc_type"] else "(не указан)")
+
+        self.entry_meta_addr.delete(0, "end")
+        if doc["addressee"]:
+            self.entry_meta_addr.insert(0, doc["addressee"])
+        self.entry_meta_num.delete(0, "end")
+        if doc["doc_number"]:
+            self.entry_meta_num.insert(0, doc["doc_number"])
+        self.entry_meta_date.delete(0, "end")
+        if doc["doc_date_ru"]:
+            self.entry_meta_date.insert(0, doc["doc_date_ru"])
+        self.entry_meta_tags.delete(0, "end")
+        if doc["tags"]:
+            self.entry_meta_tags.insert(0, doc["tags"])
+        self.txt_meta_summary.delete("1.0", "end")
+        if doc["summary"]:
+            self.txt_meta_summary.insert("1.0", doc["summary"])
+        self.var_meta_fav.set(bool(doc["is_favorite"]))
+
+        self._render_preview(doc)
+
+    def _clear_selected_doc(self) -> None:
+        self._selected_uid = None
+        self._selected_doc = None
+        self.lbl_doc_name.configure(text="Документ не выбран")
+        self.lbl_doc_sub.configure(text="Выберите файл слева или добавьте новый документ в Библиотеку.")
+        for b in (self.btn_open_file, self.btn_open_folder, self.btn_go_task, self.btn_copy_to_task,
+                  self.btn_del_doc, self.btn_save_meta, self.btn_reindex_one, self.btn_copy_preview):
+            b.configure(state="disabled")
+        self.preview_img_lbl.grid_forget()
+        self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
+        self.preview_text_box.configure(state="normal")
+        self.preview_text_box.delete("1.0", "end")
+        self.preview_text_box.configure(state="disabled")
+        self.lbl_preview_info.configure(text="")
+
+    def _render_preview(self, doc: dict[str, Any]) -> None:
+        self._preview_photo_ref = None
+        if not doc["exists"]:
+            self.preview_img_lbl.grid_forget()
+            self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
+            self._set_preview_text(
+                f"Файл отсутствует на диске:\n{doc['abs_path']}\n\nВозможно, он был удалён или перемещён вручную вне программы.",
+                highlight_query="",
+            )
+            self.lbl_preview_info.configure(text="Файл не найден")
+            self.btn_copy_preview.configure(state="disabled")
+            return
+
+        # 1. Визуальный предпросмотр изображений через Pillow
+        if doc["ext"] in IMAGE_PREVIEW_EXTS and _PILImage is not None:
+            try:
+                pil_img = _PILImage.open(doc["abs_path"])
+                orig_w, orig_h = pil_img.size
+                pil_copy = pil_img.convert("RGBA")
+                pil_copy.thumbnail((420, 420))
+                dw, dh = pil_copy.size
+                ctk_img = ctk.CTkImage(light_image=pil_copy, dark_image=pil_copy, size=(dw, dh))
+                self._preview_photo_ref = ctk_img
+                self.preview_text_box.grid_forget()
+                self.preview_img_lbl.configure(image=ctk_img, text="")
+                self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+                self.lbl_preview_info.configure(text=f"Изображение {orig_w}x{orig_h} px ({doc['file_size_label']})")
+                self.btn_copy_preview.configure(state="disabled")
+                return
+            except Exception:
+                pass
+
+        # 2. Текстовый предпросмотр (DOCX, PDF через pypdf, XLSX, ODT, RTF, TXT, HTML и др.)
+        self.preview_img_lbl.grid_forget()
+        self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
+
+        if not doc["is_indexed"]:
+            # Ленивая автоиндексация при первом просмотре старого документа
+            self.parent_app.db.index_document(doc["source"], doc["doc_id"], force=False)
+            fresh = self.parent_app.db.get_library_document(doc["source"], doc["doc_id"])
+            if fresh is not None:
+                doc = fresh
+                self._selected_doc = fresh
+                for i_d, old_d in enumerate(self._docs):
+                    if old_d["uid"] == fresh["uid"]:
+                        self._docs[i_d] = fresh
+                        break
+
+        raw_text = doc.get("content_text") or ""
+        q = self.entry_search.get().strip()
+        if raw_text.strip():
+            preview_limit = 45000
+            shown_txt = raw_text[:preview_limit]
+            if len(raw_text) > preview_limit:
+                shown_txt += f"\n\n... [показаны первые {preview_limit:,} из {len(raw_text):,} символов; для полного чтения нажмите «Открыть»]"
+            hits = self._set_preview_text(shown_txt, highlight_query=q)
+            hit_info = f" • Совпадений: {hits}" if (q and hits > 0) else ""
+            self.lbl_preview_info.configure(text=f"Текстовый предпросмотр ({len(raw_text):,} симв.){hit_info}")
+            self.btn_copy_preview.configure(state="normal")
+        else:
+            if doc["ext"] == ".pdf" and not is_pypdf_available():
+                msg = (
+                    "Для извлечения текста и предпросмотра PDF требуется библиотека pypdf.\n"
+                    "Установите её командой: pip install pypdf (или пересоберите .exe через build_exe.bat v5.2).\n\n"
+                    "Нажмите «Открыть», чтобы просмотреть PDF в системной программе."
+                )
+            elif doc["ext"] == ".pdf":
+                msg = (
+                    "В данном PDF-файле отсутствует встроенный текстовый слой (вероятно, это графический скан).\n"
+                    "Вы можете добавить краткое содержание и теги на вкладке «Каталог и реквизиты» для быстрого поиска,\n"
+                    "либо нажать «Открыть» для просмотра оригинала."
+                )
+            else:
+                msg = (
+                    f"Формат {doc['ext'] or 'файла'} не поддерживает текстовый предпросмотр.\n"
+                    "Нажмите «Открыть», чтобы открыть файл в программе по умолчанию Windows."
+                )
+            self._set_preview_text(msg, highlight_query="")
+            self.lbl_preview_info.configure(text="Нет текстового слоя")
+            self.btn_copy_preview.configure(state="disabled")
+
+    def _set_preview_text(self, text: str, highlight_query: str = "") -> int:
+        tb = self.preview_text_box
+        inner = tb._textbox
+        tb.configure(state="normal")
+        tb.delete("1.0", "end")
+        tb.insert("1.0", text)
+        inner.tag_remove("lib_hit", "1.0", "end")
+        hits = 0
+        if highlight_query:
+            is_light = self.parent_app.appearance_mode == "Light"
+            inner.tag_configure(
+                "lib_hit",
+                background="#fde047" if is_light else "#ca8a04",
+                foreground="#0f172a" if is_light else "#ffffff",
+            )
+            start_idx = "1.0"
+            first_match: Optional[str] = None
+            while True:
+                pos = inner.search(highlight_query, start_idx, stopindex="end", nocase=True)
+                if not pos:
+                    break
+                end_pos = f"{pos}+{len(highlight_query)}c"
+                inner.tag_add("lib_hit", pos, end_pos)
+                if first_match is None:
+                    first_match = pos
+                hits += 1
+                start_idx = end_pos
+                if hits >= 200:
+                    break
+            if first_match is not None:
+                inner.see(first_match)
+        tb.configure(state="disabled")
+        return hits
+
+    def _copy_preview_text(self) -> None:
+        txt = self.preview_text_box.get("1.0", "end-1c").strip()
+        if not txt:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(txt)
+        self.parent_app._set_status("Текст предпросмотра скопирован в буфер обмена.")
+
+    def _reindex_selected(self) -> None:
+        if not self._selected_doc:
+            return
+        res = self.parent_app.db.index_document(self._selected_doc["source"], self._selected_doc["doc_id"], force=True)
+        self._reload_all(preserve_selection=True)
+        self.parent_app._set_status(f"Документ переиндексирован (статус: {res.get('status')}, символов: {res.get('chars')}).")
+
+    def _save_selected_meta(self) -> None:
+        if not self._selected_doc:
+            return
+        dt_raw = self.var_meta_doc_type.get().strip()
+        doc_type = "" if dt_raw == "(не указан)" else dt_raw
+        doc_date_raw = self.entry_meta_date.get().strip()
+        if doc_date_raw:
+            try:
+                parse_date_to_iso(doc_date_raw)
+            except ValueError as exc:
+                messagebox.showwarning("Некорректная дата", str(exc), parent=self)
+                self.entry_meta_date.focus_set()
+                return
+        saved_filename = str(self._selected_doc["filename"])
+        self.parent_app.db.update_library_document_meta(
+            self._selected_doc["source"],
+            self._selected_doc["doc_id"],
+            doc_type=doc_type,
+            addressee=self.entry_meta_addr.get().strip(),
+            doc_number=self.entry_meta_num.get().strip(),
+            doc_date=doc_date_raw,
+            summary=self.txt_meta_summary.get("1.0", "end-1c").strip(),
+            tags=self.entry_meta_tags.get().strip(),
+            is_favorite=bool(self.var_meta_fav.get()),
+        )
+        self._reload_all(preserve_selection=True)
+        self.parent_app._set_status(f"Метаданные документа «{saved_filename}» сохранены.")
+
+    def _quick_add_doc_type(self) -> None:
+        def _on_created(new_name: str) -> None:
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
+            dt_vals = ["(не указан)"] + self.parent_app.db.get_directory_names("doc_type")
+            self.opt_meta_doc_type.configure(values=dt_vals)
+            self.var_meta_doc_type.set(new_name)
+        QuickAddDirectoryItemDialog(self.parent_app, "doc_type", on_created=_on_created, owner=self)
+
+    def _pick_addressee_from_dir(self) -> None:
+        def _picked(val: str) -> None:
+            self.entry_meta_addr.delete(0, "end")
+            self.entry_meta_addr.insert(0, val)
+        CounterpartyPickerDialog(self.parent_app, on_select=_picked, owner=self)
+
+    def _pick_meta_date(self) -> None:
+        def _on_sel(val: str) -> None:
+            self.entry_meta_date.delete(0, "end")
+            if val:
+                self.entry_meta_date.insert(0, val)
+        DatePickerDialog(self, self.entry_meta_date.get().strip(), _on_sel)
+
+    # -------------------------------------------------------------------------
+    # Действия с файлами, индексация, автоклассификация, Досье и переход к задаче
+    # -------------------------------------------------------------------------
+
+    def _open_doc_file(self, doc: dict[str, Any]) -> None:
+        if doc["exists"]:
+            open_path_in_os(doc["abs_path"])
+        else:
+            messagebox.showerror("Файл не найден", f"Файл отсутствует на диске:\n{doc['abs_path']}", parent=self)
+
+    def _open_selected_file(self) -> None:
+        if self._selected_doc:
+            self._open_doc_file(self._selected_doc)
+
+    def _open_selected_folder(self) -> None:
+        if self._selected_doc:
+            open_path_in_os(os.path.dirname(self._selected_doc["abs_path"]))
+
+    def _goto_selected_task(self) -> None:
+        if not self._selected_doc or self._selected_doc["task_id"] is None:
+            return
+        tid = int(self._selected_doc["task_id"])
+        self.parent_app._navigate_to_task(tid, target_tab=self.parent_app.TAB_DOCS)
+        self.parent_app.lift()
+        self.parent_app.focus_force()
+
+    def _copy_selected_to_task(self) -> None:
+        if not self._selected_doc:
+            return
+        copied_filename = str(self._selected_doc["filename"])
+        def _after_copy(target_tid: int) -> None:
+            self._reload_all(preserve_selection=True)
+            self.parent_app._refresh_all(keep_selection_id=self.parent_app.current_task_id)
+            if self.parent_app.current_task_id == target_tid:
+                self.parent_app._load_task_into_detail(target_tid)
+            self.parent_app._set_status(f"Документ скопирован в задачу #{target_tid}.")
+            messagebox.showinfo(
+                "Документ прикреплён",
+                f"Документ «{copied_filename}» успешно скопирован в задачу #{target_tid}.",
+                parent=self,
+            )
+        _LibraryCopyToTaskDialog(self, self.parent_app, self._selected_doc, on_copied=_after_copy)
+
+    def _delete_selected_doc(self) -> None:
+        if not self._selected_doc:
+            return
+        doc = self._selected_doc
+        src_hint = (
+            f"из задачи #{doc['task_id']} и с диска"
+            if doc["source"] == "task"
+            else "из Библиотеки (attachments/library/) и с диска"
+        )
+        ok = messagebox.askyesno(
+            "Удаление документа",
+            f"Удалить файл «{doc['filename']}» {src_hint}?",
+            icon="warning",
+            parent=self,
+        )
+        if not ok:
+            return
+        self.parent_app.db.delete_library_document(doc["source"], doc["doc_id"])
+        if doc["source"] == "task":
+            self.parent_app._refresh_all(keep_selection_id=self.parent_app.current_task_id)
+            if self.parent_app.current_task_id == doc["task_id"]:
+                self.parent_app._load_task_into_detail(doc["task_id"])
+        self._reload_all(preserve_selection=False)
+        self.parent_app._set_status(f"Документ «{doc['filename']}» удалён.")
+
+    def _add_standalone_files(self) -> None:
+        paths = filedialog.askopenfilenames(
+            parent=self,
+            title="Выберите файлы для добавления в Библиотеку (без привязки к задаче)",
+        )
+        if not paths:
+            return
+        added = 0
+        last_uid: Optional[str] = None
+        for p in paths:
+            try:
+                res = self.parent_app.db.add_library_document(p)
+                added += 1
+                last_uid = res.get("uid")
+            except Exception as exc:
+                messagebox.showerror("Ошибка добавления файла", f"{os.path.basename(p)}:\n{exc}", parent=self)
+        if added > 0:
+            self._selected_uid = last_uid
+            self._reload_all(preserve_selection=True)
+            self.parent_app._set_status(f"В Библиотеку добавлено файлов: {added} (attachments/library/).")
+
+    def _run_auto_classify(self) -> None:
+        res = self.parent_app.db.auto_classify_library_documents(only_empty=True)
+        self._reload_all(preserve_selection=True)
+        messagebox.showinfo(
+            "Автоклассификация завершена",
+            f"Проверено документов: {res['total']}\n"
+            f"Назначен вид документа: {res['classified']}\n"
+            f"Заполнен адресат из задач: {res['addressee_filled']}",
+            parent=self,
+        )
+
+    def _open_bulk_meta(self) -> None:
+        items = self._get_checked_pairs()
+        if not items:
+            messagebox.showinfo(
+                "Отметьте документы",
+                "Поставьте галочки слева от документов, которым нужно массово назначить вид, адресата или теги.",
+                parent=self,
+            )
+            return
+        def _after_bulk(cnt: int) -> None:
+            self._reload_all(preserve_selection=True)
+            self.parent_app._set_status(f"Групповое обновление: изменено документов — {cnt}.")
+        _LibraryBulkMetaDialog(self, self.parent_app, items, on_applied=_after_bulk)
+
+    def _open_dossier_dialog(self) -> None:
+        items = self._get_checked_pairs()
+        if not items:
+            items = [(d["source"], d["doc_id"]) for d in self._docs if d["exists"]]
+        if not items:
+            messagebox.showinfo("Нет документов", "В текущей выборке нет доступных файлов для сборки досье.", parent=self)
+            return
+        title_parts = [p for p in (self._filter_addressee, self._filter_doc_type, self._filter_category, self._filter_tag) if p]
+        def_title = " — ".join(title_parts) if title_parts else "Досье документов"
+        _LibraryDossierDialog(self, self.parent_app, items, default_title=def_title)
+
+    def _get_checked_pairs(self) -> list[tuple[str, int]]:
+        pairs: list[tuple[str, int]] = []
+        for d in self._docs:
+            if d["uid"] in self._checked_uids:
+                pairs.append((d["source"], d["doc_id"]))
+        return pairs
+
+    def _start_indexing(self, force: bool = False) -> None:
+        if self._indexing:
+            return
+        self._indexing = True
+        self._idx_cancel.clear()
+        self.btn_index.configure(state="disabled")
+        self.idx_bar.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
+        self.lbl_idx_status.configure(text="Запуск индексации документов...")
+        self.prog_idx.set(0.0)
+
+        def _worker() -> None:
+            try:
+                def _on_prog(ratio: float, msg: str) -> None:
+                    with self._idx_lock:
+                        self._idx_pending = (ratio, msg)
+                stats = self.parent_app.db.index_all_library_documents(
+                    force=force,
+                    progress_callback=_on_prog,
+                    cancel_event=self._idx_cancel,
+                )
+                self._idx_result_q.put((stats, None))
+            except Exception as exc:
+                self._idx_result_q.put((None, exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self._idx_poll_id = self.after(60, self._poll_indexing)
+
+    def _poll_indexing(self) -> None:
+        self._idx_poll_id = None
+        if not self.winfo_exists():
+            return
+        with self._idx_lock:
+            pend = self._idx_pending
+            self._idx_pending = None
+        if pend is not None:
+            self.prog_idx.set(max(0.0, min(1.0, pend[0])))
+            self.lbl_idx_status.configure(text=pend[1])
+
+        try:
+            stats, err = self._idx_result_q.get_nowait()
+        except queue.Empty:
+            self._idx_poll_id = self.after(60, self._poll_indexing)
+            return
+
+        self._indexing = False
+        self.btn_index.configure(state="normal")
+        self.idx_bar.grid_forget()
+        self._reload_all(preserve_selection=True)
+
+        if err is not None:
+            if isinstance(err, SyncCancelledError):
+                self.parent_app._set_status("Индексация Библиотеки остановлена пользователем.")
+            else:
+                messagebox.showerror("Ошибка индексации", str(err), parent=self)
+            return
+        if stats is not None:
+            extra = (
+                "\nВнимание: библиотека pypdf не установлена — текст PDF не извлекался."
+                if stats.get("no_pypdf", 0) > 0
+                else ""
+            )
+            self.parent_app._set_status(
+                f"Индексация завершена: новых {stats['indexed']}, с текстом {stats['with_text']}, актуальных в кеше {stats['cached']}."
+            )
+            messagebox.showinfo(
+                "Индексация Библиотеки завершена",
+                f"Всего документов: {stats['total']}\n"
+                f"Проиндексировано сейчас: {stats['indexed']} (с текстом: {stats['with_text']})\n"
+                f"Уже были актуальны в кеше: {stats['cached']}\n"
+                f"Отсутствуют на диске: {stats['missing']}{extra}",
+                parent=self,
+            )
+
 
 class CalendarOverviewDialog(ctk.CTkToplevel):
     """
@@ -16901,6 +19122,29 @@ class LegalPlannerApp(ctk.CTk):
         attach_tooltip(
             btn_templates,
             "Библиотека и редактор шаблонов\nСоздание типовых дел с готовыми этапами, расчётом сроков РФ и импортом/экспортом .json",
+        )
+
+        # 1а-2. Библиотека документов (v5.2) — бирюзово-сапфировая пастель
+        btn_library = ctk.CTkButton(
+            buttons_box,
+            text="Библиотека",
+            image=get_ui_icon("library", "teal", 15),
+            compound="left",
+            width=106,
+            height=35,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            command=self._open_library_dialog,
+        )
+        btn_library.pack(side="left", padx=(0, 4))
+        attach_tooltip(
+            btn_library,
+            "Библиотека документов (единый архив)\nВсе вложения задач + общие документы, полнотекстовый поиск (DOCX/PDF/XLSX), предпросмотр, каталоги и сборка Досье",
         )
 
         # 1б. Справочники планера — индиго-пастель (v4.3)
@@ -24251,6 +26495,19 @@ class LegalPlannerApp(ctk.CTk):
     def _open_directories_dialog(self, initial_type: str = "category") -> None:
         DirectoriesDialog(self, initial_type=initial_type)
 
+    def _open_library_dialog(self) -> None:
+        existing = getattr(self, "_library_dialog", None)
+        if existing is not None and existing.winfo_exists():
+            try:
+                existing.deiconify()
+                existing.lift()
+                existing.focus_force()
+                existing._reload_all(preserve_selection=True)
+                return
+            except tk.TclError:
+                pass
+        self._library_dialog = LibraryDialog(self)
+
     def _open_quick_add_directory(self, dir_type: str) -> None:
         def _on_added(new_val: str) -> None:
             if dir_type == "category":
@@ -24345,6 +26602,12 @@ class LegalPlannerApp(ctk.CTk):
 
         self._refresh_card_collapsed_summary()
         self._refresh_all(keep_selection_id=self.current_task_id, keep_scroll=True)
+        lib_dlg = getattr(self, "_library_dialog", None)
+        if lib_dlg is not None and lib_dlg.winfo_exists():
+            try:
+                lib_dlg._reload_all(preserve_selection=True)
+            except tk.TclError:
+                pass
 
     def _open_database_settings(self) -> None:
         dlg = getattr(self, "_active_sync_dialog", None)

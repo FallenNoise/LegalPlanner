@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -37,7 +38,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.1"
+APP_VERSION: str = "5.2"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -96,7 +97,21 @@ DIRECTORY_BADGE_COLOR_MAP: dict[str, dict[str, str]] = {
     item["key"]: item for item in DIRECTORY_BADGE_COLORS
 }
 
-DIRECTORY_TYPES: tuple[str, ...] = ("category", "status", "priority", "counterparty")
+DOC_TYPES: tuple[str, ...] = (
+    "Договор / Доп. соглашение",
+    "Письмо / Запрос",
+    "Претензия / Иск",
+    "Судебный акт",
+    "Акт / Протокол / Предписание",
+    "ЕГРН / БТИ / Кадастр",
+    "Приказ / ЛНА",
+    "Отчёт / Расчёт",
+    "Доверенность / Уставные",
+    "Скан / Схема / Фото",
+    "Прочее",
+)
+
+DIRECTORY_TYPES: tuple[str, ...] = ("category", "status", "priority", "counterparty", "doc_type")
 
 # Системные значения, к которым привязаны счётчики дашборда, «Выполненные», «Брифинг» и «Концентрация»
 SYSTEM_PROTECTED_DIRECTORIES: dict[str, frozenset[str]] = {
@@ -104,6 +119,7 @@ SYSTEM_PROTECTED_DIRECTORIES: dict[str, frozenset[str]] = {
     "status": frozenset({STATUS_IN_PROGRESS, STATUS_COMPLETED, STATUS_APPROVAL, "Ожидание ответа"}),
     "priority": frozenset({PRIORITY_PROCEDURAL}),
     "counterparty": frozenset(),
+    "doc_type": frozenset(),
 }
 
 DEFAULT_DIRECTORY_COLORS: dict[str, dict[str, str]] = {
@@ -130,6 +146,19 @@ DEFAULT_DIRECTORY_COLORS: dict[str, dict[str, str]] = {
         "Критический (Процессуальный срок)": "violet",
     },
     "counterparty": {},
+    "doc_type": {
+        "Договор / Доп. соглашение": "blue",
+        "Письмо / Запрос": "teal",
+        "Претензия / Иск": "rose",
+        "Судебный акт": "violet",
+        "Акт / Протокол / Предписание": "peach",
+        "ЕГРН / БТИ / Кадастр": "green",
+        "Приказ / ЛНА": "indigo",
+        "Отчёт / Расчёт": "amber",
+        "Доверенность / Уставные": "blue",
+        "Скан / Схема / Фото": "slate",
+        "Прочее": "slate",
+    },
 }
 
 DATE_FORMAT_RU = "%d.%m.%Y"
@@ -253,6 +282,292 @@ def format_file_size(num_bytes: int) -> str:
     if size < 1024 * 1024 * 1024:
         return f"{size / (1024 * 1024):.2f} МБ"
     return f"{size / (1024 * 1024 * 1024):.2f} ГБ"
+
+
+# =============================================================================
+# Извлечение текста, классификация и индексация документов для «Библиотеки» (v5.2)
+# =============================================================================
+
+LIBRARY_EXT_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("Word", frozenset({".docx", ".doc", ".odt", ".rtf"})),
+    ("PDF", frozenset({".pdf"})),
+    ("Excel", frozenset({".xlsx", ".xls", ".xlsm", ".ods", ".csv"})),
+    ("Изображения", frozenset({".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"})),
+    ("Архивы", frozenset({".zip", ".rar", ".7z", ".tar", ".gz"})),
+    ("Текст", frozenset({".txt", ".md", ".html", ".htm", ".xml", ".json", ".log", ".ini", ".sql", ".py"})),
+)
+
+IMAGE_PREVIEW_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"})
+
+_TEXT_PLAIN_EXTS: frozenset[str] = frozenset(
+    {".txt", ".csv", ".md", ".json", ".xml", ".html", ".htm", ".log", ".ini", ".cfg", ".py", ".sql"}
+)
+
+_DOC_TYPE_RULES: tuple[tuple[str, str], ...] = (
+    ("ЕГРН / БТИ / Кадастр", r"егрн|бти|кадастр|выписк|поэтажн|техпаспорт|техническ\w*\s+паспорт|межев|экспликац|земельн\w*\s+участ"),
+    ("Судебный акт", r"решени\w*\s+суд|определени\w*\s+суд|постановлени\w*\s+суд|исполнительн\w*\s+лист|судебн\w*\s+приказ|арбитражн\w*\s+суд"),
+    ("Претензия / Иск", r"претенз|исков|иск\b|отзыв\s+на\s+иск|апелляцион|кассацион|жалоб|ходатайств|возражен"),
+    ("Отчёт / Расчёт", r"отчет|отчёт|расчет|расчёт|смет|сводк|реестр|таблиц|калькуляц|оценк\w*\s+рыночн"),
+    ("Доверенность / Уставные", r"доверенност|устав\b|егрюл|инн\b|огрн\b|реквизит|карточк\w*\s+предприят|свидетельств\w*\s+о\s+регистр"),
+    ("Письмо / Запрос", r"письм|запрос|ответ\b|уведомлен|обращен|сопроводительн|исх\.?\s*№|вх\.?\s*№"),
+    ("Приказ / ЛНА", r"приказ|распоряжен|положен\w*\s+о|регламент|инструкц|порядок\b|локальн\w*\s+акт"),
+    ("Акт / Протокол / Предписание", r"\bакт\b|протокол|предписан|проверк|осмотр|прием\w*-?передач|приём\w*-?передач|сверк"),
+    ("Договор / Доп. соглашение", r"договор|доп\.?\s*соглаш|дополнительн\w*\s+соглаш|контракт|оферт|соглашени\w*\s+о\s+расторж"),
+)
+
+
+def classify_file_ext_group(filename: str) -> str:
+    """Определяет группу формата файла для каталога «Библиотеки»."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    for group_name, exts in LIBRARY_EXT_GROUPS:
+        if ext in exts:
+            return group_name
+    return "Прочее"
+
+
+def is_pypdf_available() -> bool:
+    """Возвращает True, если установлена библиотека pypdf для индексации и предпросмотра PDF."""
+    try:
+        import pypdf  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _strip_rtf_to_text(raw_bytes: bytes) -> str:
+    """Извлекает читаемый текст (включая кириллицу CP1251 \'hh) из RTF без сторонних библиотек."""
+    try:
+        text = raw_bytes.decode("latin-1", errors="ignore")
+    except Exception:
+        return ""
+
+    def _decode_hex_run(m: re.Match[str]) -> str:
+        hex_pairs = re.findall(r"\\'([0-9a-fA-F]{2})", m.group(0))
+        try:
+            return bytes(int(h, 16) for h in hex_pairs).decode("cp1251", errors="ignore")
+        except Exception:
+            return ""
+
+    text = re.sub(r"(?:\\'[0-9a-fA-F]{2})+", _decode_hex_run, text)
+
+    def _decode_u(m: re.Match[str]) -> str:
+        try:
+            code = int(m.group(1))
+            if code < 0:
+                code += 65536
+            return chr(code)
+        except Exception:
+            return ""
+
+    text = re.sub(r"\\u(-?\d+)\??", _decode_u, text)
+    text = re.sub(r"\\par\b|\\line\b", "\n", text)
+    text = re.sub(r"\\tab\b", "\t", text)
+    text = re.sub(r"\{\\\*\\[^{}]*\}", "", text)
+    text = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", text)
+    text = text.replace("{", "").replace("}", "")
+    lines = [" ".join(ln.split()) for ln in text.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _extract_docx_text(file_path: str, max_chars: int) -> str:
+    """Извлекает текст из абзацев, таблиц и колонтитулов .docx через стандартный zipfile + XML."""
+    parts: list[str] = []
+    total = 0
+    with zipfile.ZipFile(file_path, "r") as zf:
+        xml_names = [
+            n for n in zf.namelist()
+            if n == "word/document.xml"
+            or (n.startswith("word/header") and n.endswith(".xml"))
+            or (n.startswith("word/footer") and n.endswith(".xml"))
+        ]
+        xml_names.sort(key=lambda x: (0 if x == "word/document.xml" else 1, x))
+        for name in xml_names:
+            try:
+                root = ET.fromstring(zf.read(name))
+            except Exception:
+                continue
+            for elem in root.iter():
+                tag = elem.tag.split("}")[-1]
+                if tag == "p":
+                    p_texts = [
+                        t.text for t in elem.iter()
+                        if t.tag.split("}")[-1] == "t" and t.text
+                    ]
+                    if p_texts:
+                        line = "".join(p_texts).strip()
+                        if line:
+                            parts.append(line)
+                            total += len(line) + 1
+                            if total >= max_chars:
+                                return "\n".join(parts)[:max_chars]
+    return "\n".join(parts)[:max_chars]
+
+
+def _extract_odt_text(file_path: str, max_chars: int) -> str:
+    """Извлекает текст из .odt (OpenDocument Text) через zipfile + XML."""
+    parts: list[str] = []
+    total = 0
+    with zipfile.ZipFile(file_path, "r") as zf:
+        if "content.xml" not in zf.namelist():
+            return ""
+        root = ET.fromstring(zf.read("content.xml"))
+        for elem in root.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag in ("p", "h"):
+                txt = "".join(elem.itertext()).strip()
+                if txt:
+                    parts.append(txt)
+                    total += len(txt) + 1
+                    if total >= max_chars:
+                        break
+    return "\n".join(parts)[:max_chars]
+
+
+def _extract_xlsx_text(file_path: str, max_chars: int) -> str:
+    """Извлекает текст и таблицы из .xlsx/.xlsm через openpyxl (read_only=True)."""
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        return ""
+    parts: list[str] = []
+    total = 0
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            hdr = f"=== Лист: {sheet_name} ==="
+            parts.append(hdr)
+            total += len(hdr) + 1
+            for row in ws.iter_rows(values_only=True):
+                vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                if not vals:
+                    continue
+                line = " | ".join(vals)
+                parts.append(line)
+                total += len(line) + 1
+                if total >= max_chars:
+                    return "\n".join(parts)[:max_chars]
+    finally:
+        wb.close()
+    return "\n".join(parts)[:max_chars]
+
+
+def _extract_pdf_text(file_path: str, max_chars: int) -> tuple[str, str]:
+    """Извлекает текст из PDF через pypdf. Возвращает (text, status)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return "", "no_pypdf"
+
+    reader = PdfReader(file_path)
+    if getattr(reader, "is_encrypted", False):
+        try:
+            reader.decrypt("")
+        except Exception:
+            return "", "encrypted"
+
+    parts: list[str] = []
+    total = 0
+    for idx, page in enumerate(reader.pages, start=1):
+        try:
+            page_txt = (page.extract_text() or "").strip()
+        except Exception:
+            page_txt = ""
+        if page_txt:
+            header = f"--- Страница {idx} ---" if len(reader.pages) > 1 else ""
+            chunk = f"{header}\n{page_txt}" if header else page_txt
+            parts.append(chunk)
+            total += len(chunk) + 2
+            if total >= max_chars:
+                break
+    text = "\n\n".join(parts)[:max_chars].strip()
+    return (text, "ok") if text else ("", "no_text")
+
+
+def extract_document_text(file_path: str, max_chars: int = 250_000) -> tuple[str, str]:
+    """
+    Универсально извлекает текст из документа для полнотекстового поиска и предпросмотра.
+    Поддерживает: .pdf (pypdf), .docx, .odt, .xlsx/.xlsm, .rtf, .txt/.csv/.md/.html/.xml/.json.
+    """
+    if not file_path or not os.path.isfile(file_path):
+        return "", "missing"
+
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in IMAGE_PREVIEW_EXTS or ext in (".zip", ".rar", ".7z", ".exe", ".dll", ".mp3", ".mp4"):
+        return "", "binary"
+
+    try:
+        if ext == ".pdf":
+            return _extract_pdf_text(file_path, max_chars)
+        if ext == ".docx":
+            txt = _extract_docx_text(file_path, max_chars).strip()
+            return (txt, "ok") if txt else ("", "no_text")
+        if ext == ".odt":
+            txt = _extract_odt_text(file_path, max_chars).strip()
+            return (txt, "ok") if txt else ("", "no_text")
+        if ext in (".xlsx", ".xlsm"):
+            txt = _extract_xlsx_text(file_path, max_chars).strip()
+            return (txt, "ok") if txt else ("", "no_text")
+        if ext == ".rtf":
+            with open(file_path, "rb") as f:
+                raw = f.read(4 * 1024 * 1024)
+            txt = _strip_rtf_to_text(raw)[:max_chars].strip()
+            return (txt, "ok") if txt else ("", "no_text")
+        if ext in _TEXT_PLAIN_EXTS:
+            with open(file_path, "rb") as f:
+                raw = f.read(2 * 1024 * 1024)
+            decoded = ""
+            for enc in ("utf-8-sig", "utf-8", "cp1251", "latin-1"):
+                try:
+                    decoded = raw.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if ext in (".html", ".htm"):
+                decoded = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", decoded, flags=re.S | re.I)
+                decoded = html.unescape(re.sub(r"<[^>]+>", " ", decoded))
+                decoded = "\n".join(" ".join(ln.split()) for ln in decoded.splitlines() if ln.strip())
+            txt = decoded[:max_chars].strip()
+            return (txt, "ok") if txt else ("", "no_text")
+        return "", "binary"
+    except Exception:
+        return "", "error"
+
+
+def guess_doc_type(
+    filename: str,
+    text_sample: str = "",
+    task_category: str = "",
+) -> str:
+    """
+    Умная автоклассификация документа по имени файла, первым 2000 символам текста
+    и (резервно) категории родительской задачи.
+    """
+    ext = os.path.splitext(filename or "")[1].lower()
+    hay_name = (filename or "").casefold()
+    hay_text = (text_sample or "")[:2000].casefold()
+
+    for doc_type, pattern in _DOC_TYPE_RULES:
+        if re.search(pattern, hay_name):
+            return doc_type
+    if hay_text:
+        for doc_type, pattern in _DOC_TYPE_RULES:
+            if re.search(pattern, hay_text):
+                return doc_type
+
+    if ext in IMAGE_PREVIEW_EXTS:
+        return "Скан / Схема / Фото"
+
+    cat_low = (task_category or "").casefold()
+    if "договор" in cat_low or "аренд" in cat_low:
+        return "Договор / Доп. соглашение"
+    if "суд" in cat_low or "претенз" in cat_low:
+        return "Претензия / Иск"
+    if "недвиж" in cat_low or "реестр" in cat_low:
+        return "ЕГРН / БТИ / Кадастр"
+    if "запрос" in cat_low:
+        return "Письмо / Запрос"
+    return "Прочее"
 
 
 
@@ -2338,7 +2653,58 @@ class DatabaseManager:
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_templates_seeded', '1')"
                 )
 
-            # v4.3: редактируемые справочники планера (Категории, Статусы, Приоритеты, Контрагенты/Объекты)
+            # v5.2: метаданные и полнотекстовый индекс вложений + самостоятельные документы «Библиотеки»
+            att_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(attachments)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("doc_type", "TEXT NOT NULL DEFAULT ''"),
+                ("addressee", "TEXT NOT NULL DEFAULT ''"),
+                ("doc_number", "TEXT NOT NULL DEFAULT ''"),
+                ("doc_date", "TEXT NOT NULL DEFAULT ''"),
+                ("summary", "TEXT NOT NULL DEFAULT ''"),
+                ("tags", "TEXT NOT NULL DEFAULT ''"),
+                ("is_favorite", "INTEGER NOT NULL DEFAULT 0"),
+                ("file_size", "INTEGER NOT NULL DEFAULT 0"),
+                ("sha256", "TEXT NOT NULL DEFAULT ''"),
+                ("content_text", "TEXT NOT NULL DEFAULT ''"),
+                ("indexed_mtime", "REAL NOT NULL DEFAULT 0.0"),
+                ("indexed_size", "INTEGER NOT NULL DEFAULT -1"),
+            ):
+                if col_name not in att_cols:
+                    conn.execute(f"ALTER TABLE attachments ADD COLUMN {col_name} {col_ddl}")
+
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS library_documents (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename      TEXT NOT NULL,
+                    rel_path      TEXT NOT NULL,
+                    added_at      TEXT NOT NULL,
+                    doc_type      TEXT NOT NULL DEFAULT '',
+                    addressee     TEXT NOT NULL DEFAULT '',
+                    doc_number    TEXT NOT NULL DEFAULT '',
+                    doc_date      TEXT NOT NULL DEFAULT '',
+                    summary       TEXT NOT NULL DEFAULT '',
+                    tags          TEXT NOT NULL DEFAULT '',
+                    is_favorite   INTEGER NOT NULL DEFAULT 0,
+                    file_size     INTEGER NOT NULL DEFAULT 0,
+                    sha256        TEXT NOT NULL DEFAULT '',
+                    content_text  TEXT NOT NULL DEFAULT '',
+                    indexed_mtime REAL NOT NULL DEFAULT 0.0,
+                    indexed_size  INTEGER NOT NULL DEFAULT -1,
+                    updated_at    TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_attach_doc_type ON attachments(doc_type);
+                CREATE INDEX IF NOT EXISTS idx_attach_sha256   ON attachments(sha256);
+                CREATE INDEX IF NOT EXISTS idx_libdoc_type     ON library_documents(doc_type);
+                CREATE INDEX IF NOT EXISTS idx_libdoc_sha256   ON library_documents(sha256);
+                """
+            )
+
+            # v4.3 / v5.2: редактируемые справочники планера (Категории, Статусы, Приоритеты, Контрагенты, Виды документов)
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS directories (
@@ -3857,17 +4223,36 @@ class DatabaseManager:
 
             a_rows = conn.execute(
                 """
-                SELECT a.task_id, a.filename, a.added_at, t.title AS task_title, t.status
+                SELECT a.task_id, a.filename, a.added_at,
+                       COALESCE(a.doc_type, '') AS doc_type,
+                       COALESCE(a.addressee, '') AS addressee,
+                       COALESCE(a.summary, '') AS summary,
+                       COALESCE(a.tags, '') AS tags,
+                       COALESCE(a.content_text, '') AS content_text,
+                       t.title AS task_title, t.status
                 FROM attachments a
                 INNER JOIN tasks t ON t.id = a.task_id
                 WHERE COALESCE(t.deleted_at, '') = ''
-                  AND PY_LOWER(a.filename) LIKE ? ESCAPE '\\'
+                  AND (
+                      PY_LOWER(a.filename) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(a.doc_type, '')) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(a.addressee, '')) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(a.summary, '')) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(a.tags, '')) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(a.content_text, '')) LIKE ? ESCAPE '\\'
+                  )
                 ORDER BY a.id DESC
                 LIMIT ?
                 """,
-                (like_pat, limit),
+                (like_pat, like_pat, like_pat, like_pat, like_pat, like_pat, limit),
             ).fetchall()
             for r in a_rows:
+                if needle_low in _py_lower(r["filename"]):
+                    snip = f"{r['filename']} (добавлен {r['added_at']})"
+                elif needle_low in _py_lower(r["content_text"]):
+                    snip = f"{r['filename']} • {self._make_search_snippet(r['content_text'], needle_low)}"
+                else:
+                    snip = f"{r['filename']} ({r['doc_type'] or 'Документ'})"
                 results.append(
                     {
                         "kind": "doc",
@@ -3875,7 +4260,7 @@ class DatabaseManager:
                         "task_id": int(r["task_id"]),
                         "task_title": r["task_title"],
                         "status": r["status"],
-                        "snippet": f"{r['filename']} (добавлен {r['added_at']})",
+                        "snippet": snip,
                         "target_tab": "Документы",
                     }
                 )
@@ -4626,11 +5011,15 @@ class DatabaseManager:
         dir_seeded = conn.execute(
             "SELECT value FROM settings WHERE key = 'directories_seeded'"
         ).fetchone()
+        doc_types_seeded = conn.execute(
+            "SELECT value FROM settings WHERE key = 'doc_types_seeded'"
+        ).fetchone()
 
         defaults_by_type: dict[str, tuple[str, ...]] = {
             "category": CATEGORIES,
             "status": STATUSES,
             "priority": PRIORITIES,
+            "doc_type": DOC_TYPES,
         }
 
         for dtype, base_items in defaults_by_type.items():
@@ -4643,7 +5032,12 @@ class DatabaseManager:
             protected = SYSTEM_PROTECTED_DIRECTORIES.get(dtype, frozenset())
             color_defaults = DEFAULT_DIRECTORY_COLORS.get(dtype, {})
 
-            if dir_seeded is None or len(existing_rows) == 0:
+            need_seed = (
+                (doc_types_seeded is None or len(existing_rows) == 0)
+                if dtype == "doc_type"
+                else (dir_seeded is None or len(existing_rows) == 0)
+            )
+            if need_seed:
                 for item_name in base_items:
                     if item_name.casefold() not in existing_cf:
                         conn.execute(
@@ -4682,13 +5076,20 @@ class DatabaseManager:
                         next_pos += 1
 
             db_values: list[str] = []
-            for (val,) in conn.execute(f"SELECT DISTINCT {dtype} FROM tasks WHERE COALESCE({dtype}, '') != ''").fetchall():
-                db_values.append(str(val).strip())
-            if dtype in ("category", "priority"):
-                for (val,) in conn.execute(
-                    f"SELECT DISTINCT {dtype} FROM task_templates WHERE COALESCE({dtype}, '') != ''"
-                ).fetchall():
+            if dtype == "doc_type":
+                for tbl_n in ("attachments", "library_documents"):
+                    for (val,) in conn.execute(
+                        f"SELECT DISTINCT doc_type FROM {tbl_n} WHERE COALESCE(doc_type, '') != ''"
+                    ).fetchall():
+                        db_values.append(str(val).strip())
+            else:
+                for (val,) in conn.execute(f"SELECT DISTINCT {dtype} FROM tasks WHERE COALESCE({dtype}, '') != ''").fetchall():
                     db_values.append(str(val).strip())
+                if dtype in ("category", "priority"):
+                    for (val,) in conn.execute(
+                        f"SELECT DISTINCT {dtype} FROM task_templates WHERE COALESCE({dtype}, '') != ''"
+                    ).fetchall():
+                        db_values.append(str(val).strip())
 
             for v in db_values:
                 if v and v.casefold() not in existing_cf:
@@ -4733,6 +5134,10 @@ class DatabaseManager:
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('directories_seeded', '1')"
             )
+        if doc_types_seeded is None:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('doc_types_seeded', '1')"
+            )
 
     @staticmethod
     def _validate_directory_type(dir_type: str) -> str:
@@ -4769,33 +5174,54 @@ class DatabaseManager:
             tasks_counts: dict[str, int] = {}
             trash_counts: dict[str, int] = {}
             tpl_counts: dict[str, int] = {}
-            col_map = {
-                "category": "category",
-                "status": "status",
-                "priority": "priority",
-                "counterparty": "entity_ref",
-            }
-            col_name = col_map[dt]
-            extra_where = f"WHERE COALESCE({col_name}, '') != ''" if dt == "counterparty" else ""
-            for r in conn.execute(
-                f"""
-                SELECT {col_name} AS k,
-                       SUM(CASE WHEN COALESCE(deleted_at, '') = '' THEN 1 ELSE 0 END) AS active_c,
-                       SUM(CASE WHEN COALESCE(deleted_at, '') != '' THEN 1 ELSE 0 END) AS trash_c
-                FROM tasks
-                {extra_where}
-                GROUP BY {col_name}
-                """
-            ).fetchall():
-                key_s = str(r["k"])
-                tasks_counts[key_s] = int(r["active_c"] or 0)
-                trash_counts[key_s] = int(r["trash_c"] or 0)
-
-            if dt in ("category", "priority"):
+            if dt == "doc_type":
                 for r in conn.execute(
-                    f"SELECT {col_name} AS k, COUNT(*) AS c FROM task_templates GROUP BY {col_name}"
+                    """
+                    SELECT a.doc_type AS k,
+                           SUM(CASE WHEN COALESCE(t.deleted_at, '') = '' THEN 1 ELSE 0 END) AS active_c,
+                           SUM(CASE WHEN COALESCE(t.deleted_at, '') != '' THEN 1 ELSE 0 END) AS trash_c
+                    FROM attachments a
+                    INNER JOIN tasks t ON t.id = a.task_id
+                    WHERE COALESCE(a.doc_type, '') != ''
+                    GROUP BY a.doc_type
+                    """
                 ).fetchall():
-                    tpl_counts[str(r["k"])] = int(r["c"])
+                    key_s = str(r["k"])
+                    tasks_counts[key_s] = int(r["active_c"] or 0)
+                    trash_counts[key_s] = int(r["trash_c"] or 0)
+                for r in conn.execute(
+                    "SELECT doc_type AS k, COUNT(*) AS c FROM library_documents WHERE COALESCE(doc_type, '') != '' GROUP BY doc_type"
+                ).fetchall():
+                    key_s = str(r["k"])
+                    tasks_counts[key_s] = tasks_counts.get(key_s, 0) + int(r["c"] or 0)
+            else:
+                col_map = {
+                    "category": "category",
+                    "status": "status",
+                    "priority": "priority",
+                    "counterparty": "entity_ref",
+                }
+                col_name = col_map[dt]
+                extra_where = f"WHERE COALESCE({col_name}, '') != ''" if dt == "counterparty" else ""
+                for r in conn.execute(
+                    f"""
+                    SELECT {col_name} AS k,
+                           SUM(CASE WHEN COALESCE(deleted_at, '') = '' THEN 1 ELSE 0 END) AS active_c,
+                           SUM(CASE WHEN COALESCE(deleted_at, '') != '' THEN 1 ELSE 0 END) AS trash_c
+                    FROM tasks
+                    {extra_where}
+                    GROUP BY {col_name}
+                    """
+                ).fetchall():
+                    key_s = str(r["k"])
+                    tasks_counts[key_s] = int(r["active_c"] or 0)
+                    trash_counts[key_s] = int(r["trash_c"] or 0)
+
+                if dt in ("category", "priority"):
+                    for r in conn.execute(
+                        f"SELECT {col_name} AS k, COUNT(*) AS c FROM task_templates GROUP BY {col_name}"
+                    ).fetchall():
+                        tpl_counts[str(r["k"])] = int(r["c"])
 
         q = (search_query or "").strip().casefold()
         protected = SYSTEM_PROTECTED_DIRECTORIES.get(dt, frozenset())
@@ -4831,6 +5257,8 @@ class DatabaseManager:
             return list(STATUSES)
         if dt == "priority":
             return list(PRIORITIES)
+        if dt == "doc_type":
+            return list(DOC_TYPES)
         return []
 
     def get_directory_color_map(self, dir_type: str) -> dict[str, str]:
@@ -4860,7 +5288,7 @@ class DatabaseManager:
         clean_name = " ".join((name or "").split()).strip()
         if not clean_name:
             raise ValueError("Наименование записи справочника не может быть пустым.")
-        if dt in ("category", "status", "priority") and clean_name.casefold() == "все":
+        if dt in ("category", "status", "priority", "doc_type") and clean_name.casefold() == "все":
             raise ValueError("Слово «Все» зарезервировано для фильтра реестра.")
 
         ck = (color_key or "").strip()
@@ -4923,7 +5351,7 @@ class DatabaseManager:
                     "Его нельзя переименовать, но можно изменить цвет бейджа или порядок в списке."
                 )
 
-            if dt in ("category", "status", "priority") and clean_new.casefold() == "все":
+            if dt in ("category", "status", "priority", "doc_type") and clean_new.casefold() == "все":
                 raise ValueError("Слово «Все» зарезервировано для фильтра реестра.")
 
             if clean_new.casefold() != old_name.casefold():
@@ -4962,6 +5390,10 @@ class DatabaseManager:
                 elif dt == "counterparty":
                     c1 = conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (clean_new, old_name))
                     updated_tasks = int(c1.rowcount)
+                elif dt == "doc_type":
+                    c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
+                    c2 = conn.execute("UPDATE library_documents SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
+                    updated_tasks = int(c1.rowcount) + int(c2.rowcount)
 
         return {
             "id": int(item_id),
@@ -5042,6 +5474,11 @@ class DatabaseManager:
                 tpl_cnt = int(conn.execute("SELECT COUNT(*) FROM task_templates WHERE priority = ?", (name,)).fetchone()[0])
             elif dt == "counterparty":
                 t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE entity_ref = ?", (name,)).fetchone()[0])
+            elif dt == "doc_type":
+                t_cnt = (
+                    int(conn.execute("SELECT COUNT(*) FROM attachments WHERE doc_type = ?", (name,)).fetchone()[0])
+                    + int(conn.execute("SELECT COUNT(*) FROM library_documents WHERE doc_type = ?", (name,)).fetchone()[0])
+                )
 
             reassigned_tasks = 0
             reassigned_templates = 0
@@ -5066,6 +5503,11 @@ class DatabaseManager:
                     reassigned_tasks = int(
                         conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (repl, name)).rowcount
                     )
+                elif dt == "doc_type" and replacement_name is not None:
+                    repl = replacement_name.strip()
+                    c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (repl, name))
+                    c2 = conn.execute("UPDATE library_documents SET doc_type = ? WHERE doc_type = ?", (repl, name))
+                    reassigned_tasks = int(c1.rowcount) + int(c2.rowcount)
 
             conn.execute("DELETE FROM directories WHERE id = ?", (int(item_id),))
             self._normalize_directory_positions(conn, dt)
@@ -5079,11 +5521,12 @@ class DatabaseManager:
 
     def restore_default_directories(self, dir_type: Optional[str] = None) -> int:
         """Добавляет недостающие базовые значения справочников без удаления пользовательских записей."""
-        types_to_check = (self._validate_directory_type(dir_type),) if dir_type else ("category", "status", "priority")
+        types_to_check = (self._validate_directory_type(dir_type),) if dir_type else ("category", "status", "priority", "doc_type")
         defaults_by_type: dict[str, tuple[str, ...]] = {
             "category": CATEGORIES,
             "status": STATUSES,
             "priority": PRIORITIES,
+            "doc_type": DOC_TYPES,
         }
         added = 0
         ts_now = now_ru_str()
@@ -5169,7 +5612,7 @@ class DatabaseManager:
                     ck = ""
                 if not nm or nm.casefold() in existing_cf:
                     continue
-                if dt in ("category", "status", "priority") and nm.casefold() == "все":
+                if dt in ("category", "status", "priority", "doc_type") and nm.casefold() == "все":
                     continue
                 try:
                     self.add_directory_item(dt, nm, color_key=ck)
@@ -5324,10 +5767,32 @@ class DatabaseManager:
 
         rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
         added_at = now_ru_str()
+        extracted_txt_b, _stb = extract_document_text(dest_path)
+        try:
+            f_size_b = int(os.path.getsize(dest_path))
+            f_mtime_b = float(os.path.getmtime(dest_path))
+            f_sha_b = _sha256_file(dest_path)
+        except OSError:
+            f_size_b, f_mtime_b, f_sha_b = 0, 0.0, ""
         with self._connect() as conn:
+            t_meta_b = conn.execute("SELECT category, entity_ref FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            t_cat_b = str(t_meta_b["category"] or "") if t_meta_b else ""
+            t_ent_b = str(t_meta_b["entity_ref"] or "").strip() if t_meta_b else ""
+            auto_dt_b = guess_doc_type(candidate_name, extracted_txt_b, t_cat_b)
             cur = conn.execute(
-                "INSERT INTO attachments (task_id, filename, rel_path, added_at) VALUES (?, ?, ?, ?)",
-                (task_id, candidate_name, rel_path, added_at),
+                """
+                INSERT INTO attachments (
+                    task_id, filename, rel_path, added_at,
+                    doc_type, addressee, file_size, sha256,
+                    content_text, indexed_mtime, indexed_size
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id, candidate_name, rel_path, added_at,
+                    auto_dt_b, t_ent_b, f_size_b, f_sha_b,
+                    extracted_txt_b, f_mtime_b, f_size_b,
+                ),
             )
             att_id = int(cur.lastrowid)
             conn.execute(
@@ -5416,13 +5881,37 @@ class DatabaseManager:
         rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
         added_at = now_ru_str()
 
+        extracted_txt, _st = extract_document_text(dest_path)
+        try:
+            f_size = int(os.path.getsize(dest_path))
+            f_mtime = float(os.path.getmtime(dest_path))
+            f_sha = _sha256_file(dest_path)
+        except OSError:
+            f_size, f_mtime, f_sha = 0, 0.0, ""
+
         with self._connect() as conn:
+            t_meta = conn.execute(
+                "SELECT category, entity_ref FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            t_cat = str(t_meta["category"] or "") if t_meta else ""
+            t_ent = str(t_meta["entity_ref"] or "").strip() if t_meta else ""
+            auto_doc_type = guess_doc_type(candidate_name, extracted_txt, t_cat)
+
             cursor = conn.execute(
                 """
-                INSERT INTO attachments (task_id, filename, rel_path, added_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO attachments (
+                    task_id, filename, rel_path, added_at,
+                    doc_type, addressee, file_size, sha256,
+                    content_text, indexed_mtime, indexed_size
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (task_id, candidate_name, rel_path, added_at),
+                (
+                    task_id, candidate_name, rel_path, added_at,
+                    auto_doc_type, t_ent, f_size, f_sha,
+                    extracted_txt, f_mtime, f_size,
+                ),
             )
             att_id = int(cursor.lastrowid)
             conn.execute(
@@ -5441,6 +5930,10 @@ class DatabaseManager:
             "rel_path": rel_path,
             "abs_path": dest_path,
             "added_at": added_at,
+            "doc_type": auto_doc_type,
+            "addressee": t_ent,
+            "file_size": f_size,
+            "sha256": f_sha,
             "exists": True,
         }
 
@@ -5475,6 +5968,961 @@ class DatabaseManager:
             except OSError:
                 pass
         return True
+
+    # -------------------------------------------------------------------------
+    # Раздел «Библиотека» — единое хранилище, индексация, каталогизация и Досье (v5.2)
+    # -------------------------------------------------------------------------
+
+    def get_library_attachments_dir(self, ensure_exists: bool = True) -> str:
+        """Возвращает папку самостоятельных документов Библиотеки (attachments/library/)."""
+        folder = os.path.join(self.attachments_dir, "library")
+        if ensure_exists:
+            os.makedirs(folder, exist_ok=True)
+        return folder
+
+    @staticmethod
+    def _normalize_tags_str(raw_tags: Optional[str]) -> str:
+        """Приводит строку тегов к аккуратному виду без дубликатов: «аренда, бти, 2026»."""
+        if not raw_tags:
+            return ""
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for part in re.split(r"[,;\n]+", str(raw_tags)):
+            t = " ".join(part.split()).strip().lstrip("#")
+            if not t:
+                continue
+            cf = t.casefold()
+            if cf not in seen:
+                seen.add(cf)
+                cleaned.append(t)
+        return ", ".join(cleaned)
+
+    def add_library_document(
+        self,
+        source_file_path: str,
+        doc_type: str = "",
+        addressee: str = "",
+        doc_number: str = "",
+        doc_date: str = "",
+        summary: str = "",
+        tags: str = "",
+        is_favorite: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Добавляет самостоятельный документ (без привязки к задаче: устав, реквизиты,
+        доверенности, типовые формы) в папку attachments/library/ с индексацией текста.
+        """
+        if not source_file_path or not os.path.isfile(source_file_path):
+            raise FileNotFoundError(f"Файл не найден: {source_file_path}")
+
+        iso_doc_date = parse_date_to_iso(doc_date) if (doc_date or "").strip() else ""
+        dest_dir = self.get_library_attachments_dir(ensure_exists=True)
+        original_name = os.path.basename(source_file_path)
+        stem, ext = os.path.splitext(original_name)
+        candidate_name = original_name
+        dest_path = os.path.join(dest_dir, candidate_name)
+        if os.path.exists(dest_path):
+            ts_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+            candidate_name = f"{stem}_{ts_suffix}{ext}"
+            dest_path = os.path.join(dest_dir, candidate_name)
+            counter = 1
+            while os.path.exists(dest_path):
+                candidate_name = f"{stem}_{ts_suffix}_{counter}{ext}"
+                dest_path = os.path.join(dest_dir, candidate_name)
+                counter += 1
+
+        shutil.copy2(source_file_path, dest_path)
+        rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
+        added_at = now_ru_str()
+        updated_at = now_ru_sec_str()
+
+        extracted_txt, _st = extract_document_text(dest_path)
+        try:
+            f_size = int(os.path.getsize(dest_path))
+            f_mtime = float(os.path.getmtime(dest_path))
+            f_sha = _sha256_file(dest_path)
+        except OSError:
+            f_size, f_mtime, f_sha = 0, 0.0, ""
+
+        clean_type = (doc_type or "").strip() or guess_doc_type(candidate_name, extracted_txt)
+        clean_addr = " ".join((addressee or "").split()).strip()
+        clean_num = " ".join((doc_number or "").split()).strip()
+        clean_sum = (summary or "").strip()
+        clean_tags = self._normalize_tags_str(tags)
+        fav_flag = 1 if is_favorite else 0
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO library_documents (
+                    filename, rel_path, added_at, doc_type, addressee,
+                    doc_number, doc_date, summary, tags, is_favorite,
+                    file_size, sha256, content_text, indexed_mtime, indexed_size, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    candidate_name, rel_path, added_at, clean_type, clean_addr,
+                    clean_num, iso_doc_date, clean_sum, clean_tags, fav_flag,
+                    f_size, f_sha, extracted_txt, f_mtime, f_size, updated_at,
+                ),
+            )
+            lib_id = int(cur.lastrowid)
+
+        return self.get_library_document("library", lib_id) or {
+            "uid": f"lib:{lib_id}",
+            "source": "library",
+            "doc_id": lib_id,
+            "filename": candidate_name,
+            "rel_path": rel_path,
+            "abs_path": dest_path,
+            "exists": True,
+        }
+
+    def _hydrate_library_row(
+        self,
+        row_dict: dict[str, Any],
+        source: str,
+        sha_counts: Optional[dict[str, int]] = None,
+        needle_low: str = "",
+    ) -> dict[str, Any]:
+        doc_id = int(row_dict["id"])
+        abs_path = self.resolve_attachment_path(row_dict["rel_path"])
+        exists = os.path.isfile(abs_path)
+        f_size = int(row_dict.get("file_size") or 0)
+        if exists and f_size <= 0:
+            try:
+                f_size = int(os.path.getsize(abs_path))
+            except OSError:
+                f_size = 0
+
+        sha = str(row_dict.get("sha256") or "").strip()
+        dup_cnt = int((sha_counts or {}).get(sha, 0)) if sha else 0
+        doc_date_iso = str(row_dict.get("doc_date") or "").strip()
+        added_at = str(row_dict.get("added_at") or "").strip()
+        added_iso = extract_date_iso(added_at)
+        year_str = (doc_date_iso[:4] if len(doc_date_iso) >= 4 else (added_iso[:4] if len(added_iso) >= 4 else ""))
+
+        eff_addressee = str(row_dict.get("addressee") or "").strip()
+        if not eff_addressee and source == "task":
+            eff_addressee = str(row_dict.get("task_entity_ref") or "").strip()
+
+        content_text = str(row_dict.get("content_text") or "")
+        snippet = ""
+        match_in_text = False
+        if needle_low and content_text and needle_low in content_text.casefold():
+            match_in_text = True
+            snippet = self._make_search_snippet(content_text, needle_low, max_len=150)
+
+        ext = os.path.splitext(row_dict["filename"])[1].lower()
+        indexed_sz = int(row_dict.get("indexed_size") if row_dict.get("indexed_size") is not None else -1)
+
+        return {
+            "uid": f"{'lib' if source == 'library' else 'att'}:{doc_id}",
+            "source": source,
+            "doc_id": doc_id,
+            "task_id": int(row_dict["task_id"]) if source == "task" and row_dict.get("task_id") is not None else None,
+            "task_title": str(row_dict.get("task_title") or "") if source == "task" else "",
+            "task_category": str(row_dict.get("task_category") or "") if source == "task" else "Общие документы",
+            "task_status": str(row_dict.get("task_status") or "") if source == "task" else "",
+            "task_entity_ref": str(row_dict.get("task_entity_ref") or "") if source == "task" else "",
+            "filename": str(row_dict["filename"]),
+            "ext": ext,
+            "ext_group": classify_file_ext_group(row_dict["filename"]),
+            "rel_path": str(row_dict["rel_path"]),
+            "abs_path": abs_path,
+            "exists": exists,
+            "added_at": added_at,
+            "added_at_sort": extract_datetime_sort_key(added_at),
+            "added_date_ru": format_iso_to_ru(added_iso),
+            "doc_type": str(row_dict.get("doc_type") or "").strip(),
+            "addressee": eff_addressee,
+            "raw_addressee": str(row_dict.get("addressee") or "").strip(),
+            "doc_number": str(row_dict.get("doc_number") or "").strip(),
+            "doc_date": doc_date_iso,
+            "doc_date_ru": format_iso_to_ru(doc_date_iso),
+            "year": year_str,
+            "summary": str(row_dict.get("summary") or "").strip(),
+            "tags": str(row_dict.get("tags") or "").strip(),
+            "tags_list": [t.strip() for t in str(row_dict.get("tags") or "").split(",") if t.strip()],
+            "is_favorite": bool(row_dict.get("is_favorite") or 0),
+            "file_size": f_size,
+            "file_size_label": format_file_size(f_size) if f_size > 0 else ("0 Б" if exists else "—"),
+            "sha256": sha,
+            "is_duplicate": dup_cnt > 1,
+            "duplicate_count": dup_cnt,
+            "is_indexed": indexed_sz >= 0,
+            "has_text": bool(content_text.strip()),
+            "text_length": len(content_text),
+            "content_text": content_text,
+            "match_in_text": match_in_text,
+            "snippet": snippet,
+        }
+
+    def _fetch_all_library_raw_rows(self, conn: sqlite3.Connection) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, int]]:
+        att_rows = conn.execute(
+            """
+            SELECT a.*,
+                   t.title AS task_title,
+                   t.category AS task_category,
+                   t.status AS task_status,
+                   t.entity_ref AS task_entity_ref
+            FROM attachments a
+            INNER JOIN tasks t ON t.id = a.task_id
+            WHERE COALESCE(t.deleted_at, '') = ''
+            """
+        ).fetchall()
+        lib_rows = conn.execute("SELECT * FROM library_documents").fetchall()
+
+        combined: list[tuple[str, dict[str, Any]]] = []
+        sha_counts: dict[str, int] = {}
+        for r in att_rows:
+            d = dict(r)
+            combined.append(("task", d))
+            sh = str(d.get("sha256") or "").strip()
+            if sh:
+                sha_counts[sh] = sha_counts.get(sh, 0) + 1
+        for r in lib_rows:
+            d = dict(r)
+            combined.append(("library", d))
+            sh = str(d.get("sha256") or "").strip()
+            if sh:
+                sha_counts[sh] = sha_counts.get(sh, 0) + 1
+        return combined, sha_counts
+
+    def get_library_document(self, source: str, doc_id: int) -> Optional[dict[str, Any]]:
+        """Возвращает полную карточку одного документа Библиотеки (source='task'|'library')."""
+        src_norm = "library" if str(source).strip().lower() in ("library", "lib") else "task"
+        with self._connect() as conn:
+            combined, sha_counts = self._fetch_all_library_raw_rows(conn)
+            for s, d in combined:
+                if s == src_norm and int(d["id"]) == int(doc_id):
+                    return self._hydrate_library_row(d, s, sha_counts=sha_counts)
+        return None
+
+    def get_library_documents(
+        self,
+        search_query: str = "",
+        search_scope: str = "all",
+        doc_type: str = "",
+        addressee: str = "",
+        task_category: str = "",
+        tag: str = "",
+        ext_group: str = "",
+        year: str = "",
+        source_filter: str = "all",
+        only_favorites: bool = False,
+        only_duplicates: bool = False,
+        only_missing: bool = False,
+        sort_by: str = "added_desc",
+    ) -> list[dict[str, Any]]:
+        """
+        Возвращает отфильтрованный и отсортированный список всех документов Библиотеки
+        (вложения всех активных задач + самостоятельные документы из attachments/library/).
+        """
+        needle_low = (search_query or "").strip().casefold()
+        scope = (search_scope or "all").strip().lower()
+
+        with self._connect() as conn:
+            combined, sha_counts = self._fetch_all_library_raw_rows(conn)
+
+        items: list[dict[str, Any]] = []
+        for s, raw_d in combined:
+            if source_filter == "task" and s != "task":
+                continue
+            if source_filter == "library" and s != "library":
+                continue
+
+            item = self._hydrate_library_row(raw_d, s, sha_counts=sha_counts, needle_low=needle_low)
+
+            if only_favorites and not item["is_favorite"]:
+                continue
+            if only_duplicates and not item["is_duplicate"]:
+                continue
+            if only_missing and item["exists"]:
+                continue
+
+            if doc_type and doc_type != "Все":
+                if doc_type == "Без вида":
+                    if item["doc_type"]:
+                        continue
+                elif item["doc_type"] != doc_type:
+                    continue
+
+            if addressee and addressee != "Все":
+                if addressee == "Без адресата":
+                    if item["addressee"]:
+                        continue
+                elif item["addressee"].casefold() != addressee.casefold():
+                    continue
+
+            if task_category and task_category != "Все":
+                if item["task_category"] != task_category:
+                    continue
+
+            if tag and tag != "Все":
+                if tag.casefold() not in {t.casefold() for t in item["tags_list"]}:
+                    continue
+
+            if ext_group and ext_group != "Все":
+                if item["ext_group"] != ext_group:
+                    continue
+
+            if year and year != "Все":
+                if item["year"] != str(year):
+                    continue
+
+            if needle_low:
+                meta_hay = " ".join(
+                    [
+                        item["filename"],
+                        item["doc_type"],
+                        item["addressee"],
+                        item["doc_number"],
+                        item["doc_date_ru"],
+                        item["summary"],
+                        item["tags"],
+                        item["task_title"],
+                        item["task_category"],
+                        f"#{item['task_id']}" if item["task_id"] else "",
+                    ]
+                ).casefold()
+                in_meta = needle_low in meta_hay
+                in_content = bool(item["match_in_text"])
+                if scope == "meta" and not in_meta:
+                    continue
+                if scope == "content" and not in_content:
+                    continue
+                if scope == "all" and not (in_meta or in_content):
+                    continue
+
+            items.append(item)
+
+        if sort_by == "added_asc":
+            items.sort(key=lambda x: (x["added_at_sort"], x["filename"].casefold()))
+        elif sort_by == "name_asc":
+            items.sort(key=lambda x: (x["filename"].casefold(), x["added_at_sort"]))
+        elif sort_by == "name_desc":
+            items.sort(key=lambda x: (x["filename"].casefold(), x["added_at_sort"]), reverse=True)
+        elif sort_by == "doc_date_desc":
+            items.sort(key=lambda x: (x["doc_date"] or "0000-00-00", x["added_at_sort"]), reverse=True)
+        elif sort_by == "size_desc":
+            items.sort(key=lambda x: (x["file_size"], x["added_at_sort"]), reverse=True)
+        elif sort_by == "task_asc":
+            items.sort(key=lambda x: (0 if x["task_id"] is not None else 1, x["task_id"] or 0, x["filename"].casefold()))
+        elif sort_by == "dup_group":
+            items.sort(key=lambda x: (0 if x["is_duplicate"] else 1, x["sha256"] or "~", x["added_at_sort"]))
+        else:
+            items.sort(key=lambda x: (x["added_at_sort"], x["doc_id"]), reverse=True)
+
+        return items
+
+    def get_library_facets(self) -> dict[str, Any]:
+        """Подсчитывает живые счётчики каталогов («полок») Библиотеки для левой панели навигации."""
+        all_docs = self.get_library_documents()
+        by_doc_type: dict[str, int] = {}
+        by_addressee: dict[str, int] = {}
+        by_category: dict[str, int] = {}
+        by_tag: dict[str, int] = {}
+        by_ext_group: dict[str, int] = {}
+        by_year: dict[str, int] = {}
+
+        from_tasks = 0
+        standalone = 0
+        favorites = 0
+        duplicates = 0
+        missing = 0
+        unindexed = 0
+        total_size = 0
+
+        for it in all_docs:
+            total_size += int(it["file_size"] or 0)
+            if it["source"] == "task":
+                from_tasks += 1
+            else:
+                standalone += 1
+            if it["is_favorite"]:
+                favorites += 1
+            if it["is_duplicate"]:
+                duplicates += 1
+            if not it["exists"]:
+                missing += 1
+            if it["exists"] and not it["is_indexed"]:
+                unindexed += 1
+
+            dt_key = it["doc_type"] or "Без вида"
+            by_doc_type[dt_key] = by_doc_type.get(dt_key, 0) + 1
+
+            addr_key = it["addressee"] or "Без адресата"
+            by_addressee[addr_key] = by_addressee.get(addr_key, 0) + 1
+
+            cat_key = it["task_category"] or "Общие документы"
+            by_category[cat_key] = by_category.get(cat_key, 0) + 1
+
+            eg_key = it["ext_group"] or "Прочее"
+            by_ext_group[eg_key] = by_ext_group.get(eg_key, 0) + 1
+
+            if it["year"]:
+                by_year[it["year"]] = by_year.get(it["year"], 0) + 1
+
+            for tg in it["tags_list"]:
+                by_tag[tg] = by_tag.get(tg, 0) + 1
+
+        return {
+            "total": len(all_docs),
+            "from_tasks": from_tasks,
+            "standalone": standalone,
+            "favorites": favorites,
+            "duplicates": duplicates,
+            "missing": missing,
+            "unindexed": unindexed,
+            "total_size": total_size,
+            "total_size_label": format_file_size(total_size),
+            "by_doc_type": sorted(by_doc_type.items(), key=lambda kv: (-kv[1], kv[0].casefold())),
+            "by_addressee": sorted(by_addressee.items(), key=lambda kv: (-kv[1], kv[0].casefold())),
+            "by_category": sorted(by_category.items(), key=lambda kv: (-kv[1], kv[0].casefold())),
+            "by_tag": sorted(by_tag.items(), key=lambda kv: (-kv[1], kv[0].casefold())),
+            "by_ext_group": sorted(by_ext_group.items(), key=lambda kv: (-kv[1], kv[0].casefold())),
+            "by_year": sorted(by_year.items(), key=lambda kv: kv[0], reverse=True),
+        }
+
+    def index_document(self, source: str, doc_id: int, force: bool = False) -> dict[str, Any]:
+        """Индексирует один документ (вычисляет SHA-256, размер и извлекает текст для поиска/предпросмотра)."""
+        src_norm = "library" if str(source).strip().lower() in ("library", "lib") else "task"
+        tbl = "library_documents" if src_norm == "library" else "attachments"
+
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT id, filename, rel_path, file_size, sha256, indexed_mtime, indexed_size, doc_type FROM {tbl} WHERE id = ?",
+                (int(doc_id),),
+            ).fetchone()
+            if row is None:
+                return {"status": "not_found", "chars": 0}
+            abs_path = self.resolve_attachment_path(row["rel_path"])
+            if not os.path.isfile(abs_path):
+                return {"status": "missing", "chars": 0}
+
+            try:
+                st = os.stat(abs_path)
+                cur_size = int(st.st_size)
+                cur_mtime = float(st.st_mtime)
+            except OSError:
+                return {"status": "error", "chars": 0}
+
+            if (
+                not force
+                and int(row["indexed_size"]) == cur_size
+                and abs(float(row["indexed_mtime"] or 0.0) - cur_mtime) < 1.0
+                and str(row["sha256"] or "").strip()
+            ):
+                return {"status": "cached", "chars": 0}
+
+            text, ex_status = extract_document_text(abs_path)
+            sha = _sha256_file(abs_path)
+            new_doc_type = str(row["doc_type"] or "").strip()
+            if not new_doc_type:
+                t_cat = ""
+                if src_norm == "task":
+                    tr = conn.execute(
+                        "SELECT t.category FROM tasks t INNER JOIN attachments a ON a.task_id = t.id WHERE a.id = ?",
+                        (int(doc_id),),
+                    ).fetchone()
+                    if tr:
+                        t_cat = str(tr["category"] or "")
+                new_doc_type = guess_doc_type(row["filename"], text, t_cat)
+
+            conn.execute(
+                f"""
+                UPDATE {tbl}
+                SET file_size = ?, sha256 = ?, content_text = ?,
+                    indexed_mtime = ?, indexed_size = ?, doc_type = ?
+                WHERE id = ?
+                """,
+                (cur_size, sha, text, cur_mtime, cur_size, new_doc_type, int(doc_id)),
+            )
+            return {"status": ex_status, "chars": len(text), "sha256": sha}
+
+    def index_all_library_documents(
+        self,
+        force: bool = False,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> dict[str, int]:
+        """Индексирует все документы Библиотеки (задач + общие) с прогрессом и поддержкой отмены."""
+        with self._connect() as conn:
+            combined, _sha = self._fetch_all_library_raw_rows(conn)
+
+        total = len(combined)
+        stats = {
+            "total": total,
+            "indexed": 0,
+            "cached": 0,
+            "with_text": 0,
+            "missing": 0,
+            "no_pypdf": 0,
+            "errors": 0,
+        }
+        if total == 0:
+            if progress_callback:
+                progress_callback(1.0, "В библиотеке пока нет документов.")
+            return stats
+
+        for idx, (src, row_d) in enumerate(combined, start=1):
+            _check_sync_cancel(cancel_event)
+            fname = str(row_d.get("filename") or "")
+            if progress_callback:
+                progress_callback((idx - 1) / max(1, total), f"Индексация ({idx}/{total}): {fname}")
+            res = self.index_document(src, int(row_d["id"]), force=force)
+            st = res.get("status", "")
+            if st == "cached":
+                stats["cached"] += 1
+            elif st == "missing":
+                stats["missing"] += 1
+            elif st == "no_pypdf":
+                stats["no_pypdf"] += 1
+                stats["indexed"] += 1
+            elif st == "error":
+                stats["errors"] += 1
+            else:
+                stats["indexed"] += 1
+                if int(res.get("chars") or 0) > 0:
+                    stats["with_text"] += 1
+
+        if progress_callback:
+            progress_callback(1.0, f"Индексация завершена: обработано {total} файл(ов).")
+        return stats
+
+    def update_library_document_meta(
+        self,
+        source: str,
+        doc_id: int,
+        doc_type: Optional[str] = None,
+        addressee: Optional[str] = None,
+        doc_number: Optional[str] = None,
+        doc_date: Optional[str] = None,
+        summary: Optional[str] = None,
+        tags: Optional[str] = None,
+        is_favorite: Optional[bool] = None,
+    ) -> bool:
+        """Обновляет каталожные метаданные документа Библиотеки (вид, адресат, №/дата, теги, заметка, избранное)."""
+        src_norm = "library" if str(source).strip().lower() in ("library", "lib") else "task"
+        tbl = "library_documents" if src_norm == "library" else "attachments"
+
+        sets: list[str] = []
+        params: list[Any] = []
+        if doc_type is not None:
+            sets.append("doc_type = ?")
+            params.append(" ".join(doc_type.split()).strip())
+        if addressee is not None:
+            sets.append("addressee = ?")
+            params.append(" ".join(addressee.split()).strip())
+        if doc_number is not None:
+            sets.append("doc_number = ?")
+            params.append(" ".join(doc_number.split()).strip())
+        if doc_date is not None:
+            iso_d = parse_date_to_iso(doc_date) if doc_date.strip() else ""
+            sets.append("doc_date = ?")
+            params.append(iso_d)
+        if summary is not None:
+            sets.append("summary = ?")
+            params.append(summary.strip())
+        if tags is not None:
+            sets.append("tags = ?")
+            params.append(self._normalize_tags_str(tags))
+        if is_favorite is not None:
+            sets.append("is_favorite = ?")
+            params.append(1 if is_favorite else 0)
+        if not sets:
+            return False
+        if src_norm == "library":
+            sets.append("updated_at = ?")
+            params.append(now_ru_sec_str())
+
+        params.append(int(doc_id))
+        with self._connect() as conn:
+            cur = conn.execute(f"UPDATE {tbl} SET {', '.join(sets)} WHERE id = ?", params)
+            return cur.rowcount > 0
+
+    def toggle_library_document_favorite(self, source: str, doc_id: int) -> Optional[bool]:
+        """Переключает статус «Избранное» у документа Библиотеки."""
+        doc = self.get_library_document(source, doc_id)
+        if doc is None:
+            return None
+        new_fav = not bool(doc["is_favorite"])
+        self.update_library_document_meta(source, doc_id, is_favorite=new_fav)
+        return new_fav
+
+    def bulk_update_library_documents_meta(
+        self,
+        items: list[tuple[str, int]],
+        doc_type: Optional[str] = None,
+        addressee: Optional[str] = None,
+        add_tags: Optional[str] = None,
+        remove_tag: Optional[str] = None,
+        is_favorite: Optional[bool] = None,
+    ) -> int:
+        """Массово обновляет вид, адресата, теги или избранное для выбранных документов Библиотеки."""
+        updated = 0
+        add_list = [t.strip() for t in self._normalize_tags_str(add_tags).split(",") if t.strip()] if add_tags else []
+        rem_cf = (remove_tag or "").strip().lstrip("#").casefold()
+
+        for src, did in items:
+            doc = self.get_library_document(src, did)
+            if doc is None:
+                continue
+            new_tags_val: Optional[str] = None
+            if add_list or rem_cf:
+                cur_tags = list(doc["tags_list"])
+                if rem_cf:
+                    cur_tags = [t for t in cur_tags if t.casefold() != rem_cf]
+                cur_tags.extend(add_list)
+                new_tags_val = self._normalize_tags_str(", ".join(cur_tags))
+
+            ok = self.update_library_document_meta(
+                src,
+                did,
+                doc_type=doc_type,
+                addressee=addressee,
+                tags=new_tags_val,
+                is_favorite=is_favorite,
+            )
+            if ok:
+                updated += 1
+        return updated
+
+    def delete_library_document(self, source: str, doc_id: int) -> bool:
+        """Удаляет документ Библиотеки (для вложения задачи делегирует в delete_attachment)."""
+        src_norm = "library" if str(source).strip().lower() in ("library", "lib") else "task"
+        if src_norm == "task":
+            return self.delete_attachment(int(doc_id))
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT rel_path FROM library_documents WHERE id = ?",
+                (int(doc_id),),
+            ).fetchone()
+            if row is None:
+                return False
+            abs_path = self.resolve_attachment_path(row["rel_path"])
+            conn.execute("DELETE FROM library_documents WHERE id = ?", (int(doc_id),))
+
+        if os.path.isfile(abs_path):
+            try:
+                os.remove(abs_path)
+            except OSError:
+                pass
+        return True
+
+    def copy_library_document_to_task(
+        self,
+        source: str,
+        doc_id: int,
+        target_task_id: int,
+    ) -> dict[str, Any]:
+        """
+        Копирует документ из Библиотеки (общий или из другой задачи) в указанную задачу
+        с сохранением вида документа, адресата, реквизитов, тегов и аннотации.
+        """
+        doc = self.get_library_document(source, doc_id)
+        if doc is None:
+            raise ValueError("Выбранный документ не найден в Библиотеке.")
+        if not doc["exists"]:
+            raise FileNotFoundError(f"Файл отсутствует на диске:\n{doc['abs_path']}")
+        target_task = self.get_task_by_id(int(target_task_id))
+        if target_task is None:
+            raise ValueError(f"Целевая задача #{target_task_id} не найдена.")
+
+        new_att = self.add_attachment(int(target_task_id), doc["abs_path"])
+        self.update_library_document_meta(
+            "task",
+            int(new_att["id"]),
+            doc_type=doc["doc_type"] or new_att.get("doc_type") or "",
+            addressee=doc["addressee"] or target_task.get("entity_ref") or "",
+            doc_number=doc["doc_number"],
+            doc_date=doc["doc_date"],
+            summary=doc["summary"],
+            tags=doc["tags"],
+        )
+        return new_att
+
+    def auto_classify_library_documents(self, only_empty: bool = True) -> dict[str, int]:
+        """
+        Автоматически классифицирует документы Библиотеки (назначает Вид документа по имени,
+        тексту и категории задачи, а также подтягивает пустой Адресат из задачи).
+        """
+        docs = self.get_library_documents()
+        classified = 0
+        addr_filled = 0
+        for it in docs:
+            cur_dt = (it["doc_type"] or "").strip()
+            need_dt = ((not cur_dt) or (cur_dt == "Прочее")) if only_empty else True
+            new_dt: Optional[str] = None
+            if need_dt:
+                guessed = guess_doc_type(it["filename"], it["content_text"], it["task_category"])
+                if guessed and guessed != cur_dt:
+                    new_dt = guessed
+            new_addr: Optional[str] = None
+            if it["source"] == "task" and not it["raw_addressee"] and it["task_entity_ref"]:
+                new_addr = it["task_entity_ref"]
+            if new_dt is not None or new_addr is not None:
+                self.update_library_document_meta(
+                    it["source"],
+                    it["doc_id"],
+                    doc_type=new_dt,
+                    addressee=new_addr,
+                )
+                if new_dt is not None:
+                    classified += 1
+                if new_addr is not None:
+                    addr_filled += 1
+        return {"classified": classified, "addressee_filled": addr_filled, "total": len(docs)}
+
+    def _build_dossier_inventory_html(
+        self,
+        entries: list[dict[str, Any]],
+        dossier_title: str,
+    ) -> str:
+        generated_at = now_ru_str()
+        total_sz = sum(int(e["doc"]["file_size"] or 0) for e in entries)
+        rows_html: list[str] = []
+        for idx, entry in enumerate(entries, start=1):
+            d = entry["doc"]
+            src_str = f"Задача #{d['task_id']}: {d['task_title']}" if d["task_id"] else "Библиотека (общий)"
+            req_parts = [p for p in (f"№ {d['doc_number']}" if d["doc_number"] else "", d["doc_date_ru"]) if p]
+            rows_html.append(
+                f"<tr>"
+                f"<td style='text-align:center;font-weight:700'>{idx}</td>"
+                f"<td><strong>{html.escape(entry['export_name'])}</strong>"
+                + (f"<div class='sub'>{html.escape(d['summary'])}</div>" if d["summary"] else "")
+                + "</td>"
+                f"<td>{html.escape(d['doc_type'] or '—')}</td>"
+                f"<td>{html.escape(d['addressee'] or '—')}</td>"
+                f"<td>{html.escape(' от '.join(req_parts) if req_parts else '—')}</td>"
+                f"<td>{html.escape(src_str)}</td>"
+                f"<td style='text-align:right;white-space:nowrap'>{html.escape(d['file_size_label'])}</td>"
+                f"</tr>"
+            )
+        return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>{html.escape(dossier_title)} — Опись документов</title>
+<style>
+@page {{ size: A4 landscape; margin: 12mm; }}
+body {{ font-family: "Segoe UI", Arial, sans-serif; font-size: 12px; color: #0f172a; margin: 0; padding: 18px; background: #f8fafc; }}
+.sheet {{ max-width: 1320px; margin: 0 auto; background: #fff; border: 1px solid #dbe2ea; border-radius: 10px; padding: 20px 24px; }}
+.hdr {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #121824; padding-bottom: 10px; margin-bottom: 14px; }}
+h1 {{ margin: 0 0 4px 0; font-size: 19px; color: #121824; }}
+.meta {{ color: #475569; font-size: 11.5px; }}
+.btn {{ background: #1d4ed8; color: #fff; border: none; border-radius: 7px; padding: 8px 14px; font-weight: 600; cursor: pointer; }}
+table {{ width: 100%; border-collapse: collapse; }}
+th {{ background: #1C2536; color: #F8F6F0; padding: 8px 9px; text-align: left; border: 1px solid #121824; font-size: 11px; }}
+td {{ padding: 7px 9px; border: 1px solid #dbe2ea; vertical-align: top; }}
+tbody tr:nth-child(even) {{ background: #f8fafc; }}
+.sub {{ color: #475569; font-size: 11px; margin-top: 3px; }}
+.foot {{ margin-top: 14px; font-size: 10.5px; color: #64748b; display: flex; justify-content: space-between; }}
+@media print {{ body {{ background: #fff; padding: 0; }} .sheet {{ border: none; padding: 0; }} .btn {{ display: none; }} }}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="hdr">
+    <div>
+      <h1>Опись документов — {html.escape(dossier_title)}</h1>
+      <div class="meta">Сформировано: {html.escape(generated_at)} &nbsp;|&nbsp; Документов: {len(entries)} &nbsp;|&nbsp; Общий объём: {html.escape(format_file_size(total_sz))}</div>
+    </div>
+    <button class="btn" onclick="window.print()">Печать / PDF</button>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:38px">№</th>
+        <th>Имя файла и аннотация</th>
+        <th style="width:160px">Вид документа</th>
+        <th style="width:180px">Адресат / Контрагент</th>
+        <th style="width:140px">Реквизиты</th>
+        <th style="width:220px">Источник / Задача</th>
+        <th style="width:85px">Размер</th>
+      </tr>
+    </thead>
+    <tbody>
+      {"".join(rows_html)}
+    </tbody>
+  </table>
+  <div class="foot">
+    <span>Юридический планер v{html.escape(APP_VERSION)} — Раздел «Библиотека»</span>
+    <span>&copy; {html.escape(DEVELOPER_COPYRIGHT)}</span>
+  </div>
+</div>
+</body>
+</html>"""
+
+    def _build_dossier_inventory_xlsx(
+        self,
+        entries: list[dict[str, Any]],
+        dossier_title: str,
+        xlsx_path: str,
+    ) -> bool:
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        except ImportError:
+            return False
+
+        _xlsx_illegal_re = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
+
+        def _clean_cell_str(text: Any) -> str:
+            s = str(text if text is not None else "")
+            s = s.replace("\x0b", " ").replace("\x0c", " ")
+            return _xlsx_illegal_re.sub("", s)
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Опись документов"
+        ws.merge_cells("A1:H1")
+        ws["A1"] = _clean_cell_str(f"ОПИСЬ ДОКУМЕНТОВ — {dossier_title.upper()}")
+        ws["A1"].data_type = "s"
+        ws["A1"].font = Font(name="Segoe UI", size=13, bold=True, color="FFFFFF")
+        ws["A1"].fill = PatternFill("solid", fgColor="1C2536")
+        ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[1].height = 28
+
+        ws.merge_cells("A2:H2")
+        ws["A2"] = f"Юридический планер v{APP_VERSION} • Сформировано: {now_ru_str()} • Документов: {len(entries)}"
+        ws["A2"].data_type = "s"
+        ws["A2"].font = Font(name="Segoe UI", size=9.5, bold=True, color="1E3A5F")
+        ws["A2"].fill = PatternFill("solid", fgColor="E8F1FC")
+        ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[2].height = 20
+
+        headers = [
+            ("№", 6), ("Файл в досье", 36), ("Вид документа", 24),
+            ("Адресат / Контрагент", 26), ("№ и дата документа", 20),
+            ("Теги / Заметка", 28), ("Источник / Задача", 30), ("Размер", 12),
+        ]
+        thin = Side(border_style="thin", color="C5D3E6")
+        bd = Border(left=thin, right=thin, top=thin, bottom=thin)
+        ws.row_dimensions[4].height = 24
+        for c_i, (h_txt, w_val) in enumerate(headers, start=1):
+            cell = ws.cell(row=4, column=c_i, value=h_txt)
+            cell.font = Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1E3A5F")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = bd
+            ws.column_dimensions[chr(64 + c_i)].width = w_val
+
+        for idx, entry in enumerate(entries, start=1):
+            r = 4 + idx
+            d = entry["doc"]
+            src_str = f"Задача #{d['task_id']}: {d['task_title']}" if d["task_id"] else "Библиотека (общий)"
+            req_s = " от ".join([p for p in (f"№ {d['doc_number']}" if d["doc_number"] else "", d["doc_date_ru"]) if p]) or "—"
+            note_s = " | ".join([p for p in (d["tags"], d["summary"]) if p]) or "—"
+            row_vals = [
+                idx, entry["export_name"], d["doc_type"] or "—",
+                d["addressee"] or "—", req_s, note_s, src_str, d["file_size_label"],
+            ]
+            bg = "F8FAFC" if (idx % 2 == 0) else "FFFFFF"
+            for c_i, v in enumerate(row_vals, start=1):
+                safe_v = _clean_cell_str(v) if isinstance(v, str) else v
+                c = ws.cell(row=r, column=c_i, value=safe_v)
+                if isinstance(safe_v, str):
+                    c.data_type = "s"
+                c.font = Font(name="Segoe UI", size=9.5, color="0F172A")
+                c.fill = PatternFill("solid", fgColor=bg)
+                c.border = bd
+                c.alignment = Alignment(
+                    horizontal="center" if c_i in (1, 8) else "left",
+                    vertical="center",
+                    wrap_text=True,
+                )
+            ws.row_dimensions[r].height = 24
+
+        ws.freeze_panes = "A5"
+        wb.save(xlsx_path)
+        return True
+
+    def export_dossier(
+        self,
+        items: list[tuple[str, int]],
+        output_path: str,
+        mode: str = "zip",
+        dossier_title: str = "Досье документов",
+    ) -> dict[str, Any]:
+        """
+        Собирает выбранные документы в единый пакет «Досье» (.zip архив или папку)
+        с автоматической печатной описью (Опись_документов.html и Опись_документов.xlsx).
+        """
+        if not items:
+            raise ValueError("Выберите хотя бы один документ для сборки досье.")
+
+        entries: list[dict[str, Any]] = []
+        used_names: set[str] = set()
+        skipped_missing: list[str] = []
+
+        for src, did in items:
+            doc = self.get_library_document(src, did)
+            if doc is None:
+                continue
+            if not doc["exists"]:
+                skipped_missing.append(doc["filename"])
+                continue
+            prefix = f"{len(entries) + 1:02d}_"
+            base_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", doc["filename"]).strip(" .") or f"doc_{did}"
+            candidate = prefix + base_name
+            stem, ext = os.path.splitext(candidate)
+            cnt = 1
+            while candidate.casefold() in used_names:
+                candidate = f"{stem}_{cnt}{ext}"
+                cnt += 1
+            used_names.add(candidate.casefold())
+            entries.append({"doc": doc, "export_name": candidate})
+
+        if not entries:
+            raise ValueError("Ни один из выбранных файлов не найден на диске.")
+
+        inv_html = self._build_dossier_inventory_html(entries, dossier_title)
+        abs_out = os.path.abspath(output_path)
+
+        if mode == "folder":
+            os.makedirs(abs_out, exist_ok=True)
+            for e in entries:
+                shutil.copy2(e["doc"]["abs_path"], os.path.join(abs_out, e["export_name"]))
+            html_out = os.path.join(abs_out, "Опись_документов.html")
+            with open(html_out, "w", encoding="utf-8") as hf:
+                hf.write(inv_html)
+            xlsx_out = os.path.join(abs_out, "Опись_документов.xlsx")
+            self._build_dossier_inventory_xlsx(entries, dossier_title, xlsx_out)
+            return {
+                "path": abs_out,
+                "files_count": len(entries),
+                "skipped_missing": skipped_missing,
+                "inventory_html": html_out,
+            }
+
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp_d:
+            html_tmp = os.path.join(tmp_d, "Опись_документов.html")
+            with open(html_tmp, "w", encoding="utf-8") as hf:
+                hf.write(inv_html)
+            xlsx_tmp = os.path.join(tmp_d, "Опись_документов.xlsx")
+            has_xlsx = self._build_dossier_inventory_xlsx(entries, dossier_title, xlsx_tmp)
+
+            with zipfile.ZipFile(abs_out, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(html_tmp, arcname="Опись_документов.html", compress_type=zipfile.ZIP_DEFLATED)
+                if has_xlsx and os.path.isfile(xlsx_tmp):
+                    zf.write(xlsx_tmp, arcname="Опись_документов.xlsx", compress_type=zipfile.ZIP_DEFLATED)
+                for e in entries:
+                    zf.write(
+                        e["doc"]["abs_path"],
+                        arcname=f"Документы/{e['export_name']}",
+                        compress_type=_zip_compress_type_for_file(e["doc"]["abs_path"]),
+                    )
+        return {
+            "path": abs_out,
+            "files_count": len(entries),
+            "skipped_missing": skipped_missing,
+            "inventory_html": "",
+        }
 
     # -------------------------------------------------------------------------
     # Журнал хода работы (logs)
@@ -5597,6 +7045,13 @@ class DatabaseManager:
             "Обновлено",
         ]
 
+        _csv_ctrl_re = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
+
+        def _clean_csv_val(val: Any) -> Any:
+            if not isinstance(val, str):
+                return val
+            return _csv_ctrl_re.sub("", val.replace("\x0b", "\n").replace("\x0c", "\n"))
+
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         with open(output_path, mode="w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f, delimiter=";", quoting=csv.QUOTE_MINIMAL)
@@ -5615,22 +7070,25 @@ class DatabaseManager:
 
                 writer.writerow(
                     [
-                        item["id"],
-                        item["priority"],
-                        item.get("deadline_ru", ""),
-                        days_val,
-                        item["category"],
-                        item["title"],
-                        item.get("entity_ref", ""),
-                        item["status"],
-                        format_subtasks_progress_text(
-                            item.get("subtasks_done", 0),
-                            item.get("subtasks_total", 0),
-                        ),
-                        item.get("attachments_count", 0),
-                        strip_rich_markup(item.get("description") or "").replace("\r\n", "\n"),
-                        item.get("created_at", ""),
-                        item.get("updated_at_display") or item.get("updated_at", ""),
+                        _clean_csv_val(v)
+                        for v in (
+                            item["id"],
+                            item["priority"],
+                            item.get("deadline_ru", ""),
+                            days_val,
+                            item["category"],
+                            item["title"],
+                            item.get("entity_ref", ""),
+                            item["status"],
+                            format_subtasks_progress_text(
+                                item.get("subtasks_done", 0),
+                                item.get("subtasks_total", 0),
+                            ),
+                            item.get("attachments_count", 0),
+                            strip_rich_markup(item.get("description") or "").replace("\r\n", "\n"),
+                            item.get("created_at", ""),
+                            item.get("updated_at_display") or item.get("updated_at", ""),
+                        )
                     ]
                 )
 

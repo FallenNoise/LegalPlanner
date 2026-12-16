@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.1"
+if not defined APP_VERSION set "APP_VERSION=5.2"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.2" goto :write_v52_msg
 if "%APP_VERSION%"=="5.1" goto :write_v51_msg
 if "%APP_VERSION%"=="5.0" goto :write_v50_msg
 if "%APP_VERSION%"=="4.9" goto :write_v49_msg
@@ -106,6 +107,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v52_msg
+echo Release v5.2: New "Библиотека документов" section (unified archive, full-text search across DOCX/PDF/XLSX/RTF/ODT/TXT, inline preview, standalone documents, Dossier export and duplicate detection)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.2:>> "%COMMIT_MSG_FILE%"
+echo - feat(library,db): add unified Library backend (library_documents table in attachments/library/, safe auto-migration of attachments metadata and full-text index columns, SHA-256 duplicate detection, doc_type directory integration, full-text extraction for DOCX/PDF via pypdf/XLSX/ODT/RTF/TXT/HTML, smart auto-classification, bulk metadata edit, copy-to-task and Dossier export to .zip/folder with HTML + Excel inventory)>> "%COMMIT_MSG_FILE%"
+echo - feat(library,ui): add full-featured 3-column LibraryDialog window with fullscreen toggle, live catalog shelves (doc type, addressee, category, format, tags, year, favorites, duplicates, missing), scoped full-text search with snippets, inline image (Pillow) and highlighted text/PDF preview, bulk meta editor, copy-to-task picker, Dossier builder and 5th "Виды документов" tab in DirectoriesDialog>> "%COMMIT_MSG_FILE%"
+echo - feat(icons): add crisp HiDPI Duotone "library" icon (63 vector icons total)>> "%COMMIT_MSG_FILE%"
+echo - chore(build,release): add pypdf to requirements.txt and build_exe.bat (--collect-all pypdf), bump APP_VERSION to 5.2, update publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v51_msg
