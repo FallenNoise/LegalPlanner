@@ -4948,6 +4948,15 @@ def _render_duotone_icon_pil(
         d.ellipse(box(8, 8, 92, 92), fill=tn, outline=fg, width=sw)
         d.line([p(50, 26), p(50, 58)], fill=fg, width=sw + 2)
         d.ellipse(box(43, 68, 57, 82), fill=fg)
+    elif kind == "diff":
+        # Сравнение двух редакций документа (Diff): два листа рядом с + и -
+        rrect(box(6, 12, 46, 88), r_sm, fill=tn, outline=fg, width=sw)
+        rrect(box(54, 12, 94, 88), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(16, 42), p(36, 42)], fill=fg, width=sw)
+        d.line([p(16, 62), p(34, 62)], fill=fg, width=max(3, sw - 1))
+        d.line([p(64, 42), p(84, 42)], fill=fg, width=sw)
+        d.line([p(74, 32), p(74, 52)], fill=fg, width=sw)
+        d.line([p(64, 64), p(84, 64)], fill=fg, width=max(3, sw - 1))
     elif kind == "dot":
         # Индикаторная цветная точка (для легенды и статусов)
         d.ellipse(box(14, 14, 86, 86), fill=tn, outline=fg, width=sw)
@@ -14091,17 +14100,156 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
             messagebox.showerror("Ошибка сборки досье", str(exc), parent=self)
 
 
+class _LibraryRenameDialog(ctk.CTkToplevel):
+    """Модальное окно переименования файла прямо из Библиотеки (на диске, в БД и с записью в журнал задачи)."""
+
+    def __init__(
+        self,
+        parent: "LibraryDialog",
+        app: "LegalPlannerApp",
+        doc: dict[str, Any],
+        on_renamed: Callable[[dict[str, Any]], None],
+    ) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self.app = app
+        self._doc = doc
+        self._on_renamed = on_renamed
+
+        self.title("Переименование файла документа")
+        self.geometry("540x245")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        palette = app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+
+        card = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text="Переименовать документ на диске и в базе",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 3))
+
+        src_hint = (
+            f"Задача #{doc['task_id']} — запись о переименовании будет добавлена в журнал хода работы."
+            if doc["task_id"] is not None
+            else "Самостоятельный документ Библиотеки (attachments/library/)."
+        )
+        ctk.CTkLabel(
+            card,
+            text=f"Текущее имя: {doc['filename']}\n{src_hint}",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        ctk.CTkLabel(
+            card,
+            text="Новое имя файла (если расширение не указано — сохранится исходное):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+
+        self.entry_name = ctk.CTkEntry(card, height=34, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_name.insert(0, doc["filename"])
+        self.entry_name.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 12))
+        self.entry_name.bind("<Return>", lambda _e: self._apply())
+        app._bind_context_menu(self.entry_name)
+
+        btns = ctk.CTkFrame(card, fg_color="transparent")
+        btns.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            btns,
+            text="Переименовать",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
+            height=34,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._apply,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=96,
+            height=34,
+            fg_color="transparent",
+            border_width=1,
+            border_color=("#94a3b8", "#475569"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._close,
+        ).grid(row=0, column=1)
+
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"540x245+{max(20, px + (pw - 540) // 2)}+{max(20, py + (ph - 245) // 2)}")
+        self.after(25, self._focus_stem)
+
+    def _focus_stem(self) -> None:
+        _safe_focus_dialog(self, self.entry_name)
+        try:
+            stem = os.path.splitext(self._doc["filename"])[0]
+            self.entry_name.select_range(0, len(stem))
+            self.entry_name.icursor(len(stem))
+        except Exception:
+            pass
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _apply(self) -> None:
+        new_name = self.entry_name.get().strip()
+        if not new_name:
+            messagebox.showwarning("Пустое имя", "Введите новое имя файла.", parent=self)
+            self.entry_name.focus_set()
+            return
+        try:
+            updated = self.app.db.rename_library_document(
+                self._doc["source"], self._doc["doc_id"], new_name
+            )
+            self._close()
+            self._on_renamed(updated)
+        except Exception as exc:
+            messagebox.showerror("Ошибка переименования", str(exc), parent=self)
+
+
 class LibraryDialog(ctk.CTkToplevel):
     """
-    Полнофункциональное окно раздела «Библиотека документов» (v5.2):
+    Полнофункциональное окно раздела «Библиотека документов» (v5.3):
       - Собирает все вложения из всех активных задач + самостоятельные общие документы (attachments/library/);
-      - Каталогизация по полкам: Виды документов, Адресаты/Контрагенты, Категории задач, Теги, Форматы, Годы,
-        Избранное, Дубликаты (SHA-256) и Контроль отсутствующих файлов;
-      - Полнотекстовый поиск по названию, реквизитам и тексту внутри DOCX, PDF (pypdf), XLSX, ODT, RTF, TXT/HTML;
-      - Встроенный предпросмотр изображений (Pillow) и извлечённого текста с подсветкой совпадений;
-      - Сборка «Досье» (.zip / папка с печатной описью HTML + Excel), копирование в другую задачу,
-        групповое редактирование метаданных и умная автоклассификация;
-      - Возможность развернуть на весь экран (zoomed).
+      - Поддерживает Drag & Drop файлов прямо из Проводника Windows в окно Библиотеки;
+      - Автоматическое извлечение юридических реквизитов (№, дата, кадастровые номера, номера судебных дел);
+      - Сравнение двух редакций документа (Diff -> интерактивный HTML-отчёт с подсветкой слов на difflib);
+      - Переименование файла на диске и в БД прямо из Библиотеки (с записью в журнал задачи);
+      - Каталогизация по полкам, полнотекстовый поиск (DOCX/PDF/XLSX/ODT/RTF/TXT), предпросмотр и «Досье».
     """
 
     SORT_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -14180,9 +14328,11 @@ class LibraryDialog(ctk.CTkToplevel):
         self.bind("<Escape>", self._on_escape)
         _bind_dialog_ru_hotkeys(self)
 
+        self._win32_drop_cb: Optional[Any] = None
         self._build_ui()
         self._reload_all(preserve_selection=False)
         self.after(30, lambda: _safe_focus_dialog(self, self.entry_search))
+        self.after(180, self._init_win32_drag_drop)
 
     def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
         if self.focus_get() is self.entry_search._entry and self.entry_search.get().strip():
@@ -14220,7 +14370,7 @@ class LibraryDialog(ctk.CTkToplevel):
                 if self._normal_geom:
                     self.geometry(self._normal_geom)
                 self._is_maximized = False
-                self.btn_maximize.configure(text="На весь экран")
+                self.btn_maximize.configure(text="Весь экран")
         except tk.TclError:
             pass
 
@@ -14269,10 +14419,10 @@ class LibraryDialog(ctk.CTkToplevel):
 
         btn_add = ctk.CTkButton(
             h_btns,
-            text="Добавить файл",
+            text="Добавить",
             image=get_ui_icon("plus", "white", 15),
             compound="left",
-            width=136,
+            width=108,
             height=34,
             corner_radius=max(6, rad - 3),
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -14280,15 +14430,15 @@ class LibraryDialog(ctk.CTkToplevel):
             hover_color=("#166c3e", "#22744a"),
             command=self._add_standalone_files,
         )
-        btn_add.pack(side="left", padx=(0, 5))
-        attach_tooltip(btn_add, "Добавить общий документ в Библиотеку\nФайлы сохраняются в attachments/library/ без привязки к задаче (устав, реквизиты, доверенности)")
+        btn_add.pack(side="left", padx=(0, 4))
+        attach_tooltip(btn_add, "Добавить общий документ в Библиотеку (или перетащите файлы мышью из Проводника)\nФайлы сохраняются в attachments/library/ с автоиндексацией и автоизвлечением реквизитов")
 
         self.btn_index = ctk.CTkButton(
             h_btns,
-            text="Индексировать",
+            text="Индекс",
             image=get_ui_icon("search", "blue", 15),
             compound="left",
-            width=134,
+            width=96,
             height=34,
             corner_radius=max(6, rad - 3),
             border_width=1,
@@ -14299,15 +14449,15 @@ class LibraryDialog(ctk.CTkToplevel):
             text_color=("#1e40af", "#93c5fd"),
             command=lambda: self._start_indexing(force=False),
         )
-        self.btn_index.pack(side="left", padx=(0, 5))
+        self.btn_index.pack(side="left", padx=(0, 4))
         attach_tooltip(self.btn_index, "Индексировать текст документов (DOCX, PDF, XLSX, TXT, RTF, ODT)\nПозволяет искать слова внутри содержимого файлов и выявлять дубликаты по SHA-256")
 
         btn_autocls = ctk.CTkButton(
             h_btns,
-            text="Автоклассификация",
+            text="Авторазбор",
             image=get_ui_icon("sparkles", "violet", 15),
             compound="left",
-            width=156,
+            width=116,
             height=34,
             corner_radius=max(6, rad - 3),
             border_width=1,
@@ -14318,15 +14468,15 @@ class LibraryDialog(ctk.CTkToplevel):
             text_color=("#5b21b6", "#d8b4fe"),
             command=self._run_auto_classify,
         )
-        btn_autocls.pack(side="left", padx=(0, 5))
-        attach_tooltip(btn_autocls, "Умная автоклассификация\nАвтоматически определяет Вид документа по названию и тексту и заполняет пустого Адресата из задач")
+        btn_autocls.pack(side="left", padx=(0, 4))
+        attach_tooltip(btn_autocls, "Умная автоклассификация и извлечение реквизитов\nОпределяет Вид, № и Дату документа, кадастровые номера, номера судебных дел (в теги) и Адресата")
 
         self.btn_bulk = ctk.CTkButton(
             h_btns,
             text="Правка (0)",
             image=get_ui_icon("edit", "amber", 14),
             compound="left",
-            width=110,
+            width=102,
             height=34,
             corner_radius=max(6, rad - 3),
             border_width=1,
@@ -14337,15 +14487,34 @@ class LibraryDialog(ctk.CTkToplevel):
             text_color=("#92400e", "#fbbf24"),
             command=self._open_bulk_meta,
         )
-        self.btn_bulk.pack(side="left", padx=(0, 5))
+        self.btn_bulk.pack(side="left", padx=(0, 4))
         attach_tooltip(self.btn_bulk, "Групповое редактирование метаданных\nНазначить общий Вид, Адресата, Теги или Избранное сразу всем отмеченным файлам")
+
+        self.btn_diff = ctk.CTkButton(
+            h_btns,
+            text="Сравнить",
+            image=get_ui_icon("diff", "indigo", 15),
+            compound="left",
+            width=104,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#eceffd", "#1d2238"),
+            hover_color=("#dce2fb", "#272e4c"),
+            border_color=("#b4bfe8", "#3c4673"),
+            text_color=("#3730a3", "#a5b4fc"),
+            command=self._compare_checked_docs,
+        )
+        self.btn_diff.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.btn_diff, "Сравнить 2 редакции документа (Diff)\nОтметьте галочками ровно 2 версии договора/письма — откроется HTML-отчёт с подсветкой удалений и добавлений")
 
         self.btn_dossier = ctk.CTkButton(
             h_btns,
             text="Досье (.zip)",
             image=get_ui_icon("backup", "teal", 15),
             compound="left",
-            width=118,
+            width=112,
             height=34,
             corner_radius=max(6, rad - 3),
             border_width=1,
@@ -14356,15 +14525,15 @@ class LibraryDialog(ctk.CTkToplevel):
             text_color=("#0e7490", "#67e8f9"),
             command=self._open_dossier_dialog,
         )
-        self.btn_dossier.pack(side="left", padx=(0, 5))
+        self.btn_dossier.pack(side="left", padx=(0, 4))
         attach_tooltip(self.btn_dossier, "Собрать пакет «Досье» (.zip или папка)\nЭкспортирует отмеченные документы (или всю текущую выборку) с автоматической описью HTML и Excel")
 
         self.btn_maximize = ctk.CTkButton(
             h_btns,
-            text="На весь экран",
+            text="Весь экран",
             image=get_ui_icon("expand", "slate", 14),
             compound="left",
-            width=126,
+            width=108,
             height=34,
             corner_radius=max(6, rad - 3),
             border_width=1,
@@ -14597,48 +14766,58 @@ class LibraryDialog(ctk.CTkToplevel):
 
         self.btn_open_file = ctk.CTkButton(
             doc_acts, text="Открыть", image=get_ui_icon("eye", "white", 14), compound="left",
-            width=94, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            width=82, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
             state="disabled", command=self._open_selected_file,
         )
-        self.btn_open_file.pack(side="left", padx=(0, 4))
+        self.btn_open_file.pack(side="left", padx=(0, 3))
 
         self.btn_open_folder = ctk.CTkButton(
             doc_acts, text="Папка", image=get_ui_icon("folder", "slate", 14), compound="left",
-            width=78, height=30, corner_radius=7, font=ctk.CTkFont(size=11),
+            width=68, height=30, corner_radius=7, font=ctk.CTkFont(size=11),
             fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
             border_width=1, border_color=palette["surface_border"], text_color=palette["label_fg"],
             state="disabled", command=self._open_selected_folder,
         )
-        self.btn_open_folder.pack(side="left", padx=(0, 4))
+        self.btn_open_folder.pack(side="left", padx=(0, 3))
 
         self.btn_go_task = ctk.CTkButton(
             doc_acts, text="К задаче", image=get_ui_icon("link", "indigo", 14), compound="left",
-            width=94, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            width=82, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=("#eceffd", "#1d2238"), hover_color=("#dce2fb", "#272e4c"),
             border_width=1, border_color=("#b4bfe8", "#3c4673"), text_color=("#3730a3", "#a5b4fc"),
             state="disabled", command=self._goto_selected_task,
         )
-        self.btn_go_task.pack(side="left", padx=(0, 4))
+        self.btn_go_task.pack(side="left", padx=(0, 3))
 
         self.btn_copy_to_task = ctk.CTkButton(
             doc_acts, text="В задачу", image=get_ui_icon("copy", "green", 14), compound="left",
-            width=92, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
+            width=82, height=30, corner_radius=7, font=ctk.CTkFont(size=11, weight="bold"),
             fg_color=("#e7f5ed", "#162923"), hover_color=("#d2edde", "#1e3a30"),
             border_width=1, border_color=("#9ecfb6", "#2d5246"), text_color=("#166534", "#86efac"),
             state="disabled", command=self._copy_selected_to_task,
         )
-        self.btn_copy_to_task.pack(side="left", padx=(0, 4))
+        self.btn_copy_to_task.pack(side="left", padx=(0, 3))
 
         self.btn_del_doc = ctk.CTkButton(
             doc_acts, text="", image=get_ui_icon("trash", "red", 14),
-            width=32, height=30, corner_radius=7,
+            width=30, height=30, corner_radius=7,
             fg_color=("#fef2f2", "#3b1720"), hover_color=("#fee2e2", "#7f1d1d"),
             border_width=1, border_color=("#fecaca", "#7f1d1d"),
             state="disabled", command=self._delete_selected_doc,
         )
         self.btn_del_doc.pack(side="right")
         attach_tooltip(self.btn_del_doc, "Удалить документ из Библиотеки и с диска")
+
+        self.btn_rename_doc = ctk.CTkButton(
+            doc_acts, text="", image=get_ui_icon("edit", "amber", 14),
+            width=30, height=30, corner_radius=7,
+            fg_color=("#fbf3e4", "#2a2216"), hover_color=("#f5e5c7", "#3a2f20"),
+            border_width=1, border_color=("#e2c89d", "#54422a"),
+            state="disabled", command=self._rename_selected_doc,
+        )
+        self.btn_rename_doc.pack(side="right", padx=(0, 4))
+        attach_tooltip(self.btn_rename_doc, "Переименовать файл на диске и в базе\nДля вложения задачи автоматически добавляется запись в журнал хода работы")
 
         # Вкладки правой панели: «Предпросмотр» и «Реквизиты и каталог»
         self.right_tabs = DistinctTabView(
@@ -15072,7 +15251,7 @@ class LibraryDialog(ctk.CTkToplevel):
         if not self._docs:
             ctk.CTkLabel(
                 self.scroll_docs,
-                text="Документы по выбранным фильтрам не найдены.\nДобавьте общие документы кнопкой «Добавить файл» или прикрепите файлы к задачам.",
+                text="Документы по выбранным фильтрам не найдены.\nПеретащите файлы мышью прямо в это окно, нажмите «Добавить» или прикрепите файлы к задачам.",
                 text_color=palette["muted_text"],
                 justify="center",
             ).grid(row=0, column=0, pady=40, padx=16)
@@ -15234,6 +15413,22 @@ class LibraryDialog(ctk.CTkToplevel):
         n = len(self._checked_uids)
         self.btn_bulk.configure(text=f"Правка ({n})")
         self.btn_dossier.configure(text=f"Досье ({n})" if n > 0 else "Досье (.zip)")
+        if n == 2:
+            self.btn_diff.configure(
+                text="Сравнить (2)",
+                fg_color=("#4348b8", "#3b429f"),
+                hover_color=("#363ba3", "#4952bd"),
+                text_color=("#ffffff", "#ffffff"),
+                image=get_ui_icon("diff", "white", 15),
+            )
+        else:
+            self.btn_diff.configure(
+                text="Сравнить",
+                fg_color=("#eceffd", "#1d2238"),
+                hover_color=("#dce2fb", "#272e4c"),
+                text_color=("#3730a3", "#a5b4fc"),
+                image=get_ui_icon("diff", "indigo", 15),
+            )
 
     def _toggle_fav(self, doc: dict[str, Any]) -> None:
         self.parent_app.db.toggle_library_document_favorite(doc["source"], doc["doc_id"])
@@ -15272,6 +15467,7 @@ class LibraryDialog(ctk.CTkToplevel):
         self.btn_open_folder.configure(state="normal" if os.path.isdir(os.path.dirname(doc["abs_path"])) else "disabled")
         self.btn_go_task.configure(state="normal" if doc["task_id"] is not None else "disabled")
         self.btn_copy_to_task.configure(state="normal" if doc["exists"] else "disabled")
+        self.btn_rename_doc.configure(state="normal" if doc["exists"] else "disabled")
         self.btn_del_doc.configure(state="normal")
         self.btn_save_meta.configure(state="normal")
         self.btn_reindex_one.configure(state="normal" if doc["exists"] else "disabled")
@@ -15308,7 +15504,7 @@ class LibraryDialog(ctk.CTkToplevel):
         self.lbl_doc_name.configure(text="Документ не выбран")
         self.lbl_doc_sub.configure(text="Выберите файл слева или добавьте новый документ в Библиотеку.")
         for b in (self.btn_open_file, self.btn_open_folder, self.btn_go_task, self.btn_copy_to_task,
-                  self.btn_del_doc, self.btn_save_meta, self.btn_reindex_one, self.btn_copy_preview):
+                  self.btn_rename_doc, self.btn_del_doc, self.btn_save_meta, self.btn_reindex_one, self.btn_copy_preview):
             b.configure(state="disabled")
         self.preview_img_lbl.grid_forget()
         self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
@@ -15564,6 +15760,83 @@ class LibraryDialog(ctk.CTkToplevel):
         self._reload_all(preserve_selection=False)
         self.parent_app._set_status(f"Документ «{doc['filename']}» удалён.")
 
+    def _init_win32_drag_drop(self) -> None:
+        if not self.winfo_exists():
+            return
+        self._win32_drop_cb = _install_win32_file_drop(self, self._on_win32_files_dropped)
+
+    def _on_win32_files_dropped(self, file_paths: list[str]) -> None:
+        if not file_paths or not self.winfo_exists():
+            return
+        added = 0
+        last_uid: Optional[str] = None
+        errors: list[str] = []
+        for p in file_paths:
+            try:
+                res = self.parent_app.db.add_library_document(p)
+                added += 1
+                last_uid = res.get("uid")
+            except Exception as exc:
+                errors.append(f"{os.path.basename(p)}: {exc}")
+        if added > 0:
+            self._selected_uid = last_uid
+            self._reload_all(preserve_selection=True)
+            self.parent_app._set_status(
+                f"Перетаскиванием добавлено в Библиотеку: {added} файл(ов) (attachments/library/)."
+            )
+        if errors:
+            messagebox.showerror("Ошибка перетаскивания файлов", "\n".join(errors), parent=self)
+
+    def _rename_selected_doc(self) -> None:
+        if not self._selected_doc:
+            return
+        orig_src = self._selected_doc["source"]
+        orig_tid = self._selected_doc["task_id"]
+        def _after_rename(updated_doc: dict[str, Any]) -> None:
+            self._selected_uid = updated_doc["uid"]
+            self._reload_all(preserve_selection=True)
+            if orig_src == "task" and orig_tid is not None:
+                self.parent_app._refresh_all(keep_selection_id=self.parent_app.current_task_id)
+                if self.parent_app.current_task_id == orig_tid:
+                    self.parent_app._load_task_into_detail(orig_tid)
+            self.parent_app._set_status(f"Файл переименован в «{updated_doc['filename']}».")
+        _LibraryRenameDialog(self, self.parent_app, self._selected_doc, on_renamed=_after_rename)
+
+    def _compare_checked_docs(self) -> None:
+        checked_docs = [d for d in self._docs if d["uid"] in self._checked_uids]
+        if len(checked_docs) != 2:
+            messagebox.showinfo(
+                "Сравнение двух редакций (Diff)",
+                "Отметьте галочками ровно 2 документа в списке (например, две редакции договора или письма), "
+                "затем нажмите «Сравнить».",
+                parent=self,
+            )
+            return
+        # Сортируем от более ранней редакции к более новой, чтобы Diff показывал логику изменений «было -> стало»
+        ordered = sorted(checked_docs, key=lambda x: (x["added_at_sort"], x["doc_id"]))
+        doc_a, doc_b = ordered[0], ordered[1]
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_html = os.path.join(tempfile.gettempdir(), f"LegalPlanner_Diff_{stamp}.html")
+        try:
+            res = self.parent_app.db.compare_library_documents(
+                (doc_a["source"], doc_a["doc_id"]),
+                (doc_b["source"], doc_b["doc_id"]),
+                out_html,
+            )
+            opened = False
+            try:
+                opened = webbrowser.open(Path(res["path"]).as_uri(), new=2)
+            except Exception:
+                opened = False
+            if not opened:
+                open_path_in_os(res["path"])
+            self.parent_app._set_status(
+                f"Сравнение редакций: сходство {res['similarity_pct']:.1f}% "
+                f"(+{res['added_blocks']} / -{res['removed_blocks']} / ~{res['changed_blocks']})."
+            )
+        except Exception as exc:
+            messagebox.showwarning("Сравнение редакций (Diff)", str(exc), parent=self)
+
     def _add_standalone_files(self) -> None:
         paths = filedialog.askopenfilenames(
             parent=self,
@@ -15589,10 +15862,13 @@ class LibraryDialog(ctk.CTkToplevel):
         res = self.parent_app.db.auto_classify_library_documents(only_empty=True)
         self._reload_all(preserve_selection=True)
         messagebox.showinfo(
-            "Автоклассификация завершена",
+            "Авторазбор и реквизиты завершены",
             f"Проверено документов: {res['total']}\n"
             f"Назначен вид документа: {res['classified']}\n"
-            f"Заполнен адресат из задач: {res['addressee_filled']}",
+            f"Заполнен адресат из задач: {res['addressee_filled']}\n"
+            f"Извлечено номеров (№): {res['numbers_filled']}\n"
+            f"Извлечено дат документа: {res['dates_filled']}\n"
+            f"Добавлено кадастровых / судебных тегов: {res['tags_enriched']}",
             parent=self,
         )
 

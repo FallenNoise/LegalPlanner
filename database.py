@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import csv
+import difflib
 import hashlib
 import hmac
 import secrets
@@ -38,7 +39,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.2"
+APP_VERSION: str = "5.3"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -568,6 +569,174 @@ def guess_doc_type(
     if "запрос" in cat_low:
         return "Письмо / Запрос"
     return "Прочее"
+
+
+_RU_MONTHS_GEN_MAP: dict[str, int] = {
+    "января": 1, "янв": 1,
+    "февраля": 2, "фев": 2,
+    "марта": 3, "мар": 3,
+    "апреля": 4, "апр": 4,
+    "мая": 5,
+    "июня": 6, "июн": 6,
+    "июля": 7, "июл": 7,
+    "августа": 8, "авг": 8,
+    "сентября": 9, "сен": 9, "сент": 9,
+    "октября": 10, "окт": 10,
+    "ноября": 11, "ноя": 11,
+    "декабря": 12, "дек": 12,
+}
+
+
+def _safe_valid_iso_date(year: int, month: int, day: int) -> str:
+    if year < 100:
+        year = 2000 + year if year <= 79 else 1900 + year
+    if not (1990 <= year <= 2100):
+        return ""
+    try:
+        return date(year, month, day).strftime(DATE_FORMAT_ISO)
+    except ValueError:
+        return ""
+
+
+def extract_legal_requisites(filename: str, text_sample: str = "") -> dict[str, Any]:
+    """
+    Автоматически извлекает юридические реквизиты из имени файла и текста документа (v5.3):
+      - doc_number: номер документа (№ 1861/51, № 4А-2026, № исх-125/04 и др.);
+      - doc_date: дата документа в ISO ГГГГ-ММ-ДД (от 25.11.2026, «25» ноября 2026 г., 2026-11-25);
+      - cadastral_numbers: кадастровые номера (XX:XX:XXXXXXX:XXX, включая 23_43_0000000_81 в имени файла);
+      - case_numbers: номера судебных дел (арбитражные А32-12345/2026 и СОЮ 2-1234/2026);
+      - suggested_tags: объединённый дедуплицированный список тегов (кадастровые + судебные номера).
+    """
+    fname = str(filename or "")
+    stem = os.path.splitext(fname)[0]
+    head_text = str(text_sample or "")[:12000]
+    full_text = f"{stem}\n{head_text}"
+
+    # 1. Кадастровые номера (XX:XX:XXXXXXX:XXX в тексте + XX_XX_XXXXXXX_XXX в имени файла)
+    cadastral_numbers: list[str] = []
+    seen_cad: set[str] = set()
+    for m in re.finditer(r"(?<!\d)(\d{2}:\d{2}:\d{6,7}:\d{1,6})(?!\d)", full_text):
+        val = m.group(1)
+        if val not in seen_cad:
+            seen_cad.add(val)
+            cadastral_numbers.append(val)
+    for m in re.finditer(r"(?<!\d)(\d{2})[_\-\.](\d{2})[_\-\.](\d{6,7})[_\-\.](\d{1,6})(?!\d)", stem):
+        val = f"{m.group(1)}:{m.group(2)}:{m.group(3)}:{m.group(4)}"
+        if val not in seen_cad:
+            seen_cad.add(val)
+            cadastral_numbers.append(val)
+
+    # 2. Номера судебных дел (арбитражные А32-12345/2026, А40-... и СОЮ в контексте слова «дело»)
+    case_numbers: list[str] = []
+    seen_cases: set[str] = set()
+    for m in re.finditer(r"(?<![А-ЯЁA-Za-z0-9])([АA]\d{2}-\d{1,7}/\d{2,4})(?!\d)", full_text):
+        norm_case = "А" + m.group(1)[1:]
+        if norm_case.casefold() not in seen_cases:
+            seen_cases.add(norm_case.casefold())
+            case_numbers.append(norm_case)
+    for m in re.finditer(
+        r"(?i)(?:дел[аоуе]|делом|производств[оау])\s*(?:№\s*)?((?:2а?|3а?|9|11|12|33)-\d{1,6}/\d{4})(?!\d)",
+        full_text,
+    ):
+        val = m.group(1)
+        if val.casefold() not in seen_cases:
+            seen_cases.add(val.casefold())
+            case_numbers.append(val)
+
+    # 3. Номер документа (приоритет: явный № в имени файла -> явный № в тексте -> шаблон в имени файла)
+    doc_number = ""
+    invalid_num_words = {"п/п", "пп", "участка", "здания", "помещения", "комнаты", "листа", "стр", "страницы"}
+    num_pat = re.compile(
+        r"(?:№|N\b)\s*([0-9A-Za-zА-ЯЁа-яё][0-9A-Za-zА-ЯЁа-яё/\-\.]{0,28})",
+        re.IGNORECASE,
+    )
+
+    def _clean_doc_num(raw_n: str) -> str:
+        c = raw_n.strip(" .,;:()[]«»\"'")
+        if not c or len(c) > 28:
+            return ""
+        if c.casefold() in invalid_num_words:
+            return ""
+        if not any(ch.isdigit() for ch in c):
+            return ""
+        # Отсекаем кадастровые номера, случайно идущие сразу после №
+        if re.fullmatch(r"\d{2}:\d{2}:\d{6,7}:\d{1,6}", c):
+            return ""
+        return c
+
+    for src_chunk in (stem, head_text[:4500]):
+        if doc_number:
+            break
+        for m in num_pat.finditer(src_chunk):
+            cand = _clean_doc_num(m.group(1))
+            if cand:
+                doc_number = cand
+                break
+
+    if not doc_number:
+        # Типовые имена файлов без знака №: «Договор_4А-2026», «Письмо_исх_1861-51», «Акт_12-2026»
+        m_fn = re.search(
+            r"(?i)(?:договор|соглашени\w*|письм\w*|исх|вх|приказ|акт|претензи\w*|иск|доп)[\s_\-]+(?:№\s*)?(\d{1,6}[А-ЯЁA-Za-z]?[\-/]\d{1,6}(?:[\-/]\d{1,4})?)",
+            stem,
+        )
+        if m_fn:
+            cand = _clean_doc_num(m_fn.group(1))
+            if cand and not re.fullmatch(r"\d{2}[\.\-]\d{2}[\.\-]\d{2,4}", cand):
+                doc_number = cand
+
+    # 4. Дата документа (приоритет: «от ДД.ММ.ГГГГ» -> «от «ДД» месяца ГГГГ» -> дата в имени файла -> первая дата с «г.»)
+    doc_date = ""
+    # 4a. Явное «от ДД.ММ.ГГГГ» (или ДД.ММ.ГГ) в имени файла и тексте
+    for src_chunk in (stem, head_text[:4500]):
+        if doc_date:
+            break
+        m = re.search(r"(?i)(?:от|дата)\s*[«\"']?(\d{1,2})[»\"']?[\.\-/\s](\d{1,2})[\.\-/\s](\d{2,4})", src_chunk)
+        if m:
+            doc_date = _safe_valid_iso_date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+
+    # 4b. Словесная дата РФ: «от «25» ноября 2026 г.» / «25 ноября 2026 года»
+    if not doc_date:
+        months_re = "|".join(sorted(_RU_MONTHS_GEN_MAP.keys(), key=len, reverse=True))
+        m_word = re.search(
+            rf"(?i)(?:от\s*)?[«\"']?(\d{{1,2}})[»\"']?\s+({months_re})\.?\s+(\d{{4}})\s*(?:г\.?|года)?",
+            head_text[:5000],
+        )
+        if m_word:
+            mon = _RU_MONTHS_GEN_MAP.get(m_word.group(2).casefold(), 0)
+            if mon:
+                doc_date = _safe_valid_iso_date(int(m_word.group(3)), mon, int(m_word.group(1)))
+
+    # 4c. Дата в имени файла (ГГГГ-ММ-ДД или ДД.ММ.ГГГГ / ДД_ММ_ГГГГ)
+    if not doc_date:
+        m_iso = re.search(r"(?<!\d)((?:199\d|20\d{2}))[\.\-_](\d{2})[\.\-_](\d{2})(?!\d)", stem)
+        if m_iso:
+            doc_date = _safe_valid_iso_date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+    if not doc_date:
+        m_ru = re.search(r"(?<!\d)(\d{2})[\.\-_](\d{2})[\.\-_]((?:199\d|20\d{2}))(?!\d)", stem)
+        if m_ru:
+            doc_date = _safe_valid_iso_date(int(m_ru.group(3)), int(m_ru.group(2)), int(m_ru.group(1)))
+
+    # 4d. Резервно — первая явная дата «ДД.ММ.ГГГГ г.» в начале текста
+    if not doc_date:
+        m_txt = re.search(r"(?<!\d)(\d{2})\.(\d{2})\.((?:199\d|20\d{2}))(?:\s*г\.?|\b)", head_text[:3000])
+        if m_txt:
+            doc_date = _safe_valid_iso_date(int(m_txt.group(3)), int(m_txt.group(2)), int(m_txt.group(1)))
+
+    suggested_tags: list[str] = []
+    seen_tags: set[str] = set()
+    for t in (*cadastral_numbers[:8], *case_numbers[:5]):
+        cf = t.casefold()
+        if cf not in seen_tags:
+            seen_tags.add(cf)
+            suggested_tags.append(t)
+
+    return {
+        "doc_number": doc_number,
+        "doc_date": doc_date,
+        "cadastral_numbers": cadastral_numbers,
+        "case_numbers": case_numbers,
+        "suggested_tags": suggested_tags,
+    }
 
 
 
@@ -5779,18 +5948,22 @@ class DatabaseManager:
             t_cat_b = str(t_meta_b["category"] or "") if t_meta_b else ""
             t_ent_b = str(t_meta_b["entity_ref"] or "").strip() if t_meta_b else ""
             auto_dt_b = guess_doc_type(candidate_name, extracted_txt_b, t_cat_b)
+            req_b = extract_legal_requisites(candidate_name, extracted_txt_b)
+            auto_tags_b = self._normalize_tags_str(", ".join(req_b["suggested_tags"]))
             cur = conn.execute(
                 """
                 INSERT INTO attachments (
                     task_id, filename, rel_path, added_at,
-                    doc_type, addressee, file_size, sha256,
+                    doc_type, addressee, doc_number, doc_date, tags,
+                    file_size, sha256,
                     content_text, indexed_mtime, indexed_size
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id, candidate_name, rel_path, added_at,
-                    auto_dt_b, t_ent_b, f_size_b, f_sha_b,
+                    auto_dt_b, t_ent_b, req_b["doc_number"], req_b["doc_date"], auto_tags_b,
+                    f_size_b, f_sha_b,
                     extracted_txt_b, f_mtime_b, f_size_b,
                 ),
             )
@@ -5897,19 +6070,23 @@ class DatabaseManager:
             t_cat = str(t_meta["category"] or "") if t_meta else ""
             t_ent = str(t_meta["entity_ref"] or "").strip() if t_meta else ""
             auto_doc_type = guess_doc_type(candidate_name, extracted_txt, t_cat)
+            req_info = extract_legal_requisites(candidate_name, extracted_txt)
+            auto_tags = self._normalize_tags_str(", ".join(req_info["suggested_tags"]))
 
             cursor = conn.execute(
                 """
                 INSERT INTO attachments (
                     task_id, filename, rel_path, added_at,
-                    doc_type, addressee, file_size, sha256,
+                    doc_type, addressee, doc_number, doc_date, tags,
+                    file_size, sha256,
                     content_text, indexed_mtime, indexed_size
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id, candidate_name, rel_path, added_at,
-                    auto_doc_type, t_ent, f_size, f_sha,
+                    auto_doc_type, t_ent, req_info["doc_number"], req_info["doc_date"], auto_tags,
+                    f_size, f_sha,
                     extracted_txt, f_mtime, f_size,
                 ),
             )
@@ -6044,11 +6221,17 @@ class DatabaseManager:
         except OSError:
             f_size, f_mtime, f_sha = 0, 0.0, ""
 
+        req_lib = extract_legal_requisites(candidate_name, extracted_txt)
         clean_type = (doc_type or "").strip() or guess_doc_type(candidate_name, extracted_txt)
         clean_addr = " ".join((addressee or "").split()).strip()
-        clean_num = " ".join((doc_number or "").split()).strip()
+        clean_num = " ".join((doc_number or "").split()).strip() or req_lib["doc_number"]
+        if not iso_doc_date and req_lib["doc_date"]:
+            iso_doc_date = req_lib["doc_date"]
         clean_sum = (summary or "").strip()
-        clean_tags = self._normalize_tags_str(tags)
+        merged_tag_parts = [tags] if (tags or "").strip() else []
+        if req_lib["suggested_tags"]:
+            merged_tag_parts.extend(req_lib["suggested_tags"])
+        clean_tags = self._normalize_tags_str(", ".join(merged_tag_parts))
         fav_flag = 1 if is_favorite else 0
 
         with self._connect() as conn:
@@ -6647,12 +6830,18 @@ class DatabaseManager:
 
     def auto_classify_library_documents(self, only_empty: bool = True) -> dict[str, int]:
         """
-        Автоматически классифицирует документы Библиотеки (назначает Вид документа по имени,
-        тексту и категории задачи, а также подтягивает пустой Адресат из задачи).
+        Автоматически классифицирует документы Библиотеки и извлекает юридические реквизиты (v5.3):
+          - назначает Вид документа по имени, тексту и категории задачи;
+          - подтягивает пустой Адресат из задачи;
+          - парсит № документа, дату документа, кадастровые номера и номера судебных дел (в теги).
         """
         docs = self.get_library_documents()
         classified = 0
         addr_filled = 0
+        numbers_filled = 0
+        dates_filled = 0
+        tags_enriched = 0
+
         for it in docs:
             cur_dt = (it["doc_type"] or "").strip()
             need_dt = ((not cur_dt) or (cur_dt == "Прочее")) if only_empty else True
@@ -6661,21 +6850,487 @@ class DatabaseManager:
                 guessed = guess_doc_type(it["filename"], it["content_text"], it["task_category"])
                 if guessed and guessed != cur_dt:
                     new_dt = guessed
+
             new_addr: Optional[str] = None
             if it["source"] == "task" and not it["raw_addressee"] and it["task_entity_ref"]:
                 new_addr = it["task_entity_ref"]
-            if new_dt is not None or new_addr is not None:
+
+            req = extract_legal_requisites(it["filename"], it["content_text"])
+            new_num: Optional[str] = None
+            if req["doc_number"] and ((not it["doc_number"]) if only_empty else req["doc_number"] != it["doc_number"]):
+                new_num = req["doc_number"]
+
+            new_date: Optional[str] = None
+            if req["doc_date"] and ((not it["doc_date"]) if only_empty else req["doc_date"] != it["doc_date"]):
+                new_date = req["doc_date"]
+
+            new_tags: Optional[str] = None
+            if req["suggested_tags"]:
+                cur_cf = {t.casefold() for t in it["tags_list"]}
+                missing_t = [t for t in req["suggested_tags"] if t.casefold() not in cur_cf]
+                if missing_t:
+                    new_tags = self._normalize_tags_str(", ".join([*it["tags_list"], *missing_t]))
+
+            if any(x is not None for x in (new_dt, new_addr, new_num, new_date, new_tags)):
                 self.update_library_document_meta(
                     it["source"],
                     it["doc_id"],
                     doc_type=new_dt,
                     addressee=new_addr,
+                    doc_number=new_num,
+                    doc_date=new_date,
+                    tags=new_tags,
                 )
                 if new_dt is not None:
                     classified += 1
                 if new_addr is not None:
                     addr_filled += 1
-        return {"classified": classified, "addressee_filled": addr_filled, "total": len(docs)}
+                if new_num is not None:
+                    numbers_filled += 1
+                if new_date is not None:
+                    dates_filled += 1
+                if new_tags is not None:
+                    tags_enriched += 1
+
+        return {
+            "classified": classified,
+            "addressee_filled": addr_filled,
+            "numbers_filled": numbers_filled,
+            "dates_filled": dates_filled,
+            "tags_enriched": tags_enriched,
+            "total": len(docs),
+        }
+
+    def rename_library_document(
+        self,
+        source: str,
+        doc_id: int,
+        new_filename: str,
+    ) -> dict[str, Any]:
+        """
+        Переименовывает файл документа на диске и в БД с сохранением всех метаданных, тегов и индекса (v5.3).
+        Для вложения задачи автоматически добавляет запись о переименовании в журнал задачи.
+        """
+        doc = self.get_library_document(source, doc_id)
+        if doc is None:
+            raise ValueError("Выбранный документ не найден в Библиотеке.")
+        if not doc["exists"]:
+            raise FileNotFoundError(f"Файл отсутствует на диске:\n{doc['abs_path']}")
+
+        raw_new = os.path.basename((new_filename or "").replace("\\", "/").strip())
+        safe_new = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_new).strip(" .")
+        if not safe_new or safe_new in (".", ".."):
+            raise ValueError("Введите корректное новое имя файла.")
+
+        old_name = doc["filename"]
+        old_ext = os.path.splitext(old_name)[1]
+        new_stem, new_ext = os.path.splitext(safe_new)
+        if not new_ext and old_ext:
+            safe_new = f"{safe_new}{old_ext}"
+            new_stem = os.path.splitext(safe_new)[0]
+        if not new_stem.strip(" ._"):
+            raise ValueError("Имя файла не может быть пустым.")
+        if safe_new == old_name:
+            return doc
+
+        old_abs = doc["abs_path"]
+        parent_dir = os.path.dirname(old_abs)
+        new_abs = os.path.join(parent_dir, safe_new)
+        same_ci = os.path.normcase(old_abs) == os.path.normcase(new_abs)
+
+        if not same_ci and os.path.exists(new_abs):
+            raise FileExistsError(f"Файл с именем «{safe_new}» уже существует в папке:\n{parent_dir}")
+
+        if same_ci:
+            # Безопасная смена регистра имени файла в Windows через временное имя
+            tmp_abs = os.path.join(parent_dir, f"._lp_ren_{secrets.token_hex(4)}_{safe_new}")
+            os.rename(old_abs, tmp_abs)
+            try:
+                os.rename(tmp_abs, new_abs)
+            except Exception:
+                os.rename(tmp_abs, old_abs)
+                raise
+        else:
+            os.rename(old_abs, new_abs)
+
+        new_rel = os.path.relpath(new_abs, self.base_dir).replace("\\", "/")
+        src_norm = "library" if doc["source"] == "library" else "task"
+        tbl = "library_documents" if src_norm == "library" else "attachments"
+        ts_now = now_ru_str()
+        ts_sec = now_ru_sec_str()
+
+        with self._connect() as conn:
+            if src_norm == "library":
+                conn.execute(
+                    "UPDATE library_documents SET filename = ?, rel_path = ?, updated_at = ? WHERE id = ?",
+                    (safe_new, new_rel, ts_sec, int(doc_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE attachments SET filename = ?, rel_path = ? WHERE id = ?",
+                    (safe_new, new_rel, int(doc_id)),
+                )
+                if doc["task_id"] is not None:
+                    conn.execute(
+                        "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                        (int(doc["task_id"]), f"Переименован документ: «{old_name}» -> «{safe_new}».", ts_now),
+                    )
+                    conn.execute(
+                        "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                        (ts_sec, int(doc["task_id"])),
+                    )
+
+        return self.get_library_document(src_norm, int(doc_id)) or doc
+
+    @staticmethod
+    def _highlight_inline_diff(old_line: str, new_line: str) -> tuple[str, str]:
+        """Выполняет внутристроковое сравнение по словам и возвращает (old_html, new_html) с подсветкой."""
+        tok_re = re.compile(r"\w+|\s+|[^\w\s]+")
+        a_toks = tok_re.findall(old_line)
+        b_toks = tok_re.findall(new_line)
+        sm = difflib.SequenceMatcher(None, a_toks, b_toks, autojunk=False)
+        old_parts: list[str] = []
+        new_parts: list[str] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            a_seg = html.escape("".join(a_toks[i1:i2]))
+            b_seg = html.escape("".join(b_toks[j1:j2]))
+            if tag == "equal":
+                old_parts.append(a_seg)
+                new_parts.append(b_seg)
+            elif tag == "delete":
+                old_parts.append(f'<del class="w-del">{a_seg}</del>')
+            elif tag == "insert":
+                new_parts.append(f'<ins class="w-ins">{b_seg}</ins>')
+            elif tag == "replace":
+                if a_seg:
+                    old_parts.append(f'<del class="w-del">{a_seg}</del>')
+                if b_seg:
+                    new_parts.append(f'<ins class="w-ins">{b_seg}</ins>')
+        return "".join(old_parts), "".join(new_parts)
+
+    def compare_library_documents(
+        self,
+        doc_a_ref: tuple[str, int],
+        doc_b_ref: tuple[str, int],
+        output_html_path: str,
+    ) -> dict[str, Any]:
+        """
+        Сравнивает две редакции документа из Библиотеки (DOCX, ODT, PDF, XLSX, RTF, TXT, HTML)
+        на базе встроенного difflib и формирует наглядный интерактивный HTML-отчёт с подсветкой
+        удалённых и добавленных фрагментов (v5.3).
+        """
+        doc_a = self.get_library_document(doc_a_ref[0], int(doc_a_ref[1]))
+        doc_b = self.get_library_document(doc_b_ref[0], int(doc_b_ref[1]))
+        if doc_a is None or doc_b is None:
+            raise ValueError("Один из выбранных для сравнения документов не найден.")
+
+        def _get_doc_text(d: dict[str, Any]) -> str:
+            if not d["is_indexed"] and d["exists"]:
+                self.index_document(d["source"], d["doc_id"], force=False)
+                refreshed = self.get_library_document(d["source"], d["doc_id"])
+                if refreshed is not None:
+                    d.update(refreshed)
+            txt = (d.get("content_text") or "").strip()
+            if not txt and d["exists"]:
+                ext_txt, _st = extract_document_text(d["abs_path"])
+                txt = ext_txt.strip()
+            return txt
+
+        txt_a = _get_doc_text(doc_a)
+        txt_b = _get_doc_text(doc_b)
+        if not txt_a:
+            raise ValueError(
+                f"Не удалось извлечь текст из первого документа «{doc_a['filename']}» "
+                "(возможно, это графический скан без текстового слоя или бинарный файл)."
+            )
+        if not txt_b:
+            raise ValueError(
+                f"Не удалось извлечь текст из второго документа «{doc_b['filename']}» "
+                "(возможно, это графический скан без текстового слоя или бинарный файл)."
+            )
+
+        lines_a = [ln.rstrip() for ln in txt_a.replace("\r\n", "\n").replace("\r", "\n").splitlines()]
+        lines_b = [ln.rstrip() for ln in txt_b.replace("\r\n", "\n").replace("\r", "\n").splitlines()]
+
+        matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
+        similarity_pct = round(matcher.ratio() * 100.0, 1)
+
+        side_rows: list[str] = []
+        unified_rows: list[str] = []
+        added_cnt = 0
+        removed_cnt = 0
+        changed_cnt = 0
+        equal_cnt = 0
+
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for off in range(i2 - i1):
+                    la_num = i1 + off + 1
+                    lb_num = j1 + off + 1
+                    esc = html.escape(lines_a[i1 + off]) or "&nbsp;"
+                    equal_cnt += 1
+                    side_rows.append(
+                        f'<tr class="row-eq">'
+                        f'<td class="ln">{la_num}</td><td class="code">{esc}</td>'
+                        f'<td class="ln">{lb_num}</td><td class="code">{esc}</td></tr>'
+                    )
+                    unified_rows.append(
+                        f'<tr class="row-eq"><td class="ln">{la_num}</td><td class="ln">{lb_num}</td>'
+                        f'<td class="sign">&nbsp;</td><td class="code">{esc}</td></tr>'
+                    )
+            elif tag == "delete":
+                for off in range(i2 - i1):
+                    la_num = i1 + off + 1
+                    esc = html.escape(lines_a[i1 + off]) or "&nbsp;"
+                    removed_cnt += 1
+                    side_rows.append(
+                        f'<tr class="row-del">'
+                        f'<td class="ln">{la_num}</td><td class="code c-del">{esc}</td>'
+                        f'<td class="ln"></td><td class="code c-empty"></td></tr>'
+                    )
+                    unified_rows.append(
+                        f'<tr class="row-del"><td class="ln">{la_num}</td><td class="ln"></td>'
+                        f'<td class="sign s-del">&minus;</td><td class="code c-del">{esc}</td></tr>'
+                    )
+            elif tag == "insert":
+                for off in range(j2 - j1):
+                    lb_num = j1 + off + 1
+                    esc = html.escape(lines_b[j1 + off]) or "&nbsp;"
+                    added_cnt += 1
+                    side_rows.append(
+                        f'<tr class="row-ins">'
+                        f'<td class="ln"></td><td class="code c-empty"></td>'
+                        f'<td class="ln">{lb_num}</td><td class="code c-ins">{esc}</td></tr>'
+                    )
+                    unified_rows.append(
+                        f'<tr class="row-ins"><td class="ln"></td><td class="ln">{lb_num}</td>'
+                        f'<td class="sign s-ins">+</td><td class="code c-ins">{esc}</td></tr>'
+                    )
+            elif tag == "replace":
+                max_len = max(i2 - i1, j2 - j1)
+                for off in range(max_len):
+                    has_a = (i1 + off) < i2
+                    has_b = (j1 + off) < j2
+                    if has_a and has_b:
+                        la_num = i1 + off + 1
+                        lb_num = j1 + off + 1
+                        old_h, new_h = self._highlight_inline_diff(lines_a[i1 + off], lines_b[j1 + off])
+                        changed_cnt += 1
+                        side_rows.append(
+                            f'<tr class="row-chg">'
+                            f'<td class="ln">{la_num}</td><td class="code c-del">{old_h or "&nbsp;"}</td>'
+                            f'<td class="ln">{lb_num}</td><td class="code c-ins">{new_h or "&nbsp;"}</td></tr>'
+                        )
+                        unified_rows.append(
+                            f'<tr class="row-chg"><td class="ln">{la_num}</td><td class="ln"></td>'
+                            f'<td class="sign s-del">&minus;</td><td class="code c-del">{old_h or "&nbsp;"}</td></tr>'
+                        )
+                        unified_rows.append(
+                            f'<tr class="row-chg"><td class="ln"></td><td class="ln">{lb_num}</td>'
+                            f'<td class="sign s-ins">+</td><td class="code c-ins">{new_h or "&nbsp;"}</td></tr>'
+                        )
+                    elif has_a:
+                        la_num = i1 + off + 1
+                        esc = html.escape(lines_a[i1 + off]) or "&nbsp;"
+                        removed_cnt += 1
+                        side_rows.append(
+                            f'<tr class="row-del">'
+                            f'<td class="ln">{la_num}</td><td class="code c-del">{esc}</td>'
+                            f'<td class="ln"></td><td class="code c-empty"></td></tr>'
+                        )
+                        unified_rows.append(
+                            f'<tr class="row-del"><td class="ln">{la_num}</td><td class="ln"></td>'
+                            f'<td class="sign s-del">&minus;</td><td class="code c-del">{esc}</td></tr>'
+                        )
+                    elif has_b:
+                        lb_num = j1 + off + 1
+                        esc = html.escape(lines_b[j1 + off]) or "&nbsp;"
+                        added_cnt += 1
+                        side_rows.append(
+                            f'<tr class="row-ins">'
+                            f'<td class="ln"></td><td class="code c-empty"></td>'
+                            f'<td class="ln">{lb_num}</td><td class="code c-ins">{esc}</td></tr>'
+                        )
+                        unified_rows.append(
+                            f'<tr class="row-ins"><td class="ln"></td><td class="ln">{lb_num}</td>'
+                            f'<td class="sign s-ins">+</td><td class="code c-ins">{esc}</td></tr>'
+                        )
+
+        identical = (added_cnt == 0 and removed_cnt == 0 and changed_cnt == 0)
+        gen_at = now_ru_str()
+
+        def _meta_line(d: dict[str, Any]) -> str:
+            parts = [d["file_size_label"], f"добавлен {d['added_at']}"]
+            if d["doc_number"]:
+                parts.append(f"№ {d['doc_number']}")
+            if d["doc_date_ru"]:
+                parts.append(f"от {d['doc_date_ru']}")
+            if d["task_id"] is not None:
+                parts.append(f"Задача #{d['task_id']}")
+            else:
+                parts.append("Библиотека (общий)")
+            return " • ".join(parts)
+
+        identical_banner = (
+            '<div class="same-banner">Текстовое содержимое обеих редакций полностью совпадает (отличий не обнаружено).</div>'
+            if identical
+            else ""
+        )
+
+        report_html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Сравнение редакций — {html.escape(doc_a['filename'])} vs {html.escape(doc_b['filename'])}</title>
+<style>
+@page {{ size: A4 landscape; margin: 10mm; }}
+* {{ box-sizing: border-box; }}
+body {{ font-family: "Segoe UI", Arial, sans-serif; font-size: 12.5px; color: #0f172a; background: #f1f5f9; margin: 0; padding: 16px; }}
+.sheet {{ max-width: 1480px; margin: 0 auto; background: #fff; border: 1px solid #dbe2ea; border-radius: 10px; padding: 18px 22px; box-shadow: 0 4px 20px rgba(15,23,42,.06); }}
+.hdr {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #121824; padding-bottom: 12px; margin-bottom: 14px; flex-wrap: wrap; }}
+h1 {{ margin: 0 0 4px 0; font-size: 19px; color: #121824; }}
+.sub {{ color: #475569; font-size: 11.5px; }}
+.toolbar {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
+.btn {{ border: 1px solid #cbd5e1; background: #f8fafc; color: #1e293b; border-radius: 7px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }}
+.btn:hover {{ background: #e2e8f0; }}
+.btn.active {{ background: #1C2536; color: #F8F6F0; border-color: #121824; }}
+.btn-print {{ background: #1d4ed8; color: #fff; border-color: #1e40af; }}
+.btn-print:hover {{ background: #1e40af; }}
+.files-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }}
+.fbox {{ border: 1px solid #dbe2ea; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }}
+.fbox.left {{ border-left: 4px solid #dc2626; }}
+.fbox.right {{ border-left: 4px solid #16a34a; }}
+.flbl {{ font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: #64748b; }}
+.fname {{ font-size: 13.5px; font-weight: 700; color: #0f172a; margin: 2px 0; word-break: break-word; }}
+.fmeta {{ font-size: 11px; color: #475569; }}
+.kpi {{ display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }}
+.pill {{ padding: 5px 11px; border-radius: 7px; font-size: 12px; font-weight: 700; border: 1px solid transparent; }}
+.p-sim {{ background: #e8f1fc; color: #1e40af; border-color: #9ebce4; }}
+.p-ins {{ background: #dcfce7; color: #166534; border-color: #86efac; }}
+.p-del {{ background: #fee2e2; color: #991b1b; border-color: #fca5a5; }}
+.p-chg {{ background: #fef3c7; color: #92400e; border-color: #fcd34d; }}
+.p-eq  {{ background: #f1f5f9; color: #475569; border-color: #cbd5e1; }}
+.same-banner {{ background: #dcfce7; color: #166534; border: 1px solid #86efac; border-radius: 8px; padding: 10px 14px; font-weight: 600; margin-bottom: 12px; }}
+table.diff {{ width: 100%; border-collapse: collapse; table-layout: fixed; font-family: "Segoe UI", Arial, sans-serif; }}
+table.diff th {{ background: #1C2536; color: #F8F6F0; padding: 7px 9px; text-align: left; font-size: 11px; border: 1px solid #121824; }}
+table.diff td {{ border: 1px solid #e2e8f0; padding: 5px 8px; vertical-align: top; word-wrap: break-word; white-space: pre-wrap; line-height: 1.45; }}
+td.ln {{ width: 42px; text-align: right; color: #94a3b8; background: #f8fafc; font-size: 11px; user-select: none; font-family: Consolas, monospace; }}
+td.sign {{ width: 24px; text-align: center; font-weight: 700; user-select: none; }}
+td.s-del {{ background: #fee2e2; color: #b91c1c; }}
+td.s-ins {{ background: #dcfce7; color: #15803d; }}
+td.c-del {{ background: #fef2f2; }}
+td.c-ins {{ background: #f0fdf4; }}
+td.c-empty {{ background: #f8fafc; }}
+del.w-del {{ background: #fecaca; color: #7f1d1d; text-decoration: line-through; padding: 0 2px; border-radius: 3px; }}
+ins.w-ins {{ background: #bbf7d0; color: #14532d; text-decoration: none; font-weight: 700; padding: 0 2px; border-radius: 3px; }}
+body.only-diff tr.row-eq {{ display: none; }}
+#tbl-unified {{ display: none; }}
+body.mode-unified #tbl-side {{ display: none; }}
+body.mode-unified #tbl-unified {{ display: table; }}
+.foot {{ margin-top: 14px; font-size: 10.5px; color: #64748b; display: flex; justify-content: space-between; }}
+@media print {{ body {{ background: #fff; padding: 0; }} .sheet {{ border: none; box-shadow: none; padding: 0; }} .toolbar {{ display: none; }} del.w-del, ins.w-ins, td.c-del, td.c-ins {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }} }}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="hdr">
+    <div>
+      <h1>Сравнение двух редакций документа (Diff)</h1>
+      <div class="sub">Юридический планер v{html.escape(APP_VERSION)} — Библиотека документов • Сформировано: {html.escape(gen_at)}</div>
+    </div>
+    <div class="toolbar">
+      <button id="btn-side" class="btn active" onclick="setMode('side')">Бок о бок</button>
+      <button id="btn-uni" class="btn" onclick="setMode('unified')">Единая лента</button>
+      <button id="btn-only" class="btn" onclick="toggleOnlyDiff()">Только отличия</button>
+      <button class="btn btn-print" onclick="window.print()">Печать / PDF</button>
+    </div>
+  </div>
+
+  <div class="files-grid">
+    <div class="fbox left">
+      <div class="flbl">Редакция 1 (исходная / база)</div>
+      <div class="fname">{html.escape(doc_a['filename'])}</div>
+      <div class="fmeta">{html.escape(_meta_line(doc_a))}</div>
+    </div>
+    <div class="fbox right">
+      <div class="flbl">Редакция 2 (новая / сравниваемая)</div>
+      <div class="fname">{html.escape(doc_b['filename'])}</div>
+      <div class="fmeta">{html.escape(_meta_line(doc_b))}</div>
+    </div>
+  </div>
+
+  <div class="kpi">
+    <span class="pill p-sim">Сходство текста: {similarity_pct:.1f}%</span>
+    <span class="pill p-chg">Изменено строк/абзацев: {changed_cnt}</span>
+    <span class="pill p-ins">Добавлено: +{added_cnt}</span>
+    <span class="pill p-del">Удалено: &minus;{removed_cnt}</span>
+    <span class="pill p-eq">Без изменений: {equal_cnt}</span>
+  </div>
+  {identical_banner}
+
+  <table id="tbl-side" class="diff">
+    <thead>
+      <tr>
+        <th style="width:42px">№</th>
+        <th>Редакция 1: {html.escape(doc_a['filename'])}</th>
+        <th style="width:42px">№</th>
+        <th>Редакция 2: {html.escape(doc_b['filename'])}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {"".join(side_rows)}
+    </tbody>
+  </table>
+
+  <table id="tbl-unified" class="diff">
+    <thead>
+      <tr>
+        <th style="width:42px">Р1</th>
+        <th style="width:42px">Р2</th>
+        <th style="width:24px">&plusmn;</th>
+        <th>Единая лента изменений</th>
+      </tr>
+    </thead>
+    <tbody>
+      {"".join(unified_rows)}
+    </tbody>
+  </table>
+
+  <div class="foot">
+    <span>Юридический планер v{html.escape(APP_VERSION)} — Сравнение редакций (difflib)</span>
+    <span>&copy; {html.escape(DEVELOPER_COPYRIGHT)}</span>
+  </div>
+</div>
+<script>
+function setMode(m) {{
+  document.body.classList.toggle('mode-unified', m === 'unified');
+  document.getElementById('btn-side').classList.toggle('active', m === 'side');
+  document.getElementById('btn-uni').classList.toggle('active', m === 'unified');
+}}
+function toggleOnlyDiff() {{
+  var on = document.body.classList.toggle('only-diff');
+  document.getElementById('btn-only').classList.toggle('active', on);
+}}
+</script>
+</body>
+</html>"""
+
+        abs_out = os.path.abspath(output_html_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with open(abs_out, "w", encoding="utf-8") as f:
+            f.write(report_html)
+
+        return {
+            "path": abs_out,
+            "doc_a_name": doc_a["filename"],
+            "doc_b_name": doc_b["filename"],
+            "similarity_pct": similarity_pct,
+            "added_blocks": added_cnt,
+            "removed_blocks": removed_cnt,
+            "changed_blocks": changed_cnt,
+            "equal_blocks": equal_cnt,
+            "identical": identical,
+        }
 
     def _build_dossier_inventory_html(
         self,

@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.2"
+if not defined APP_VERSION set "APP_VERSION=5.3"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.3" goto :write_v53_msg
 if "%APP_VERSION%"=="5.2" goto :write_v52_msg
 if "%APP_VERSION%"=="5.1" goto :write_v51_msg
 if "%APP_VERSION%"=="5.0" goto :write_v50_msg
@@ -107,6 +108,18 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v53_msg
+echo Release v5.3: Smart Library upgrade (auto-extraction of document numbers, dates, cadastral and court case numbers, side-by-side Diff comparison HTML report, in-place file rename with task log and Win32 Drag and Drop)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.3:>> "%COMMIT_MSG_FILE%"
+echo - feat(library,db): add extract_legal_requisites() parser for document numbers (No. 1861/51, 4A-2026), dates (numeric and Russian verbal dates), cadastral numbers (XX:XX:XXXXXXX:XXX incl. underscore filenames) and court case numbers (A32-..., civil/admin cases), integrated into add_attachment(), add_attachment_bytes(), add_library_document() and auto_classify_library_documents()>> "%COMMIT_MSG_FILE%"
+echo - feat(library,diff): add compare_library_documents() using stdlib difflib with word-level inline diff and interactive printable HTML report (Side-by-Side / Unified / Only differences toggle) + header "Сравнить" button in LibraryDialog>> "%COMMIT_MSG_FILE%"
+echo - feat(library,rename): add rename_library_document() and _LibraryRenameDialog to rename files on disk and in SQLite while preserving metadata/tags/index and automatically logging renames in the linked task journal>> "%COMMIT_MSG_FILE%"
+echo - feat(library,dnd): enable Win32 Explorer Drag and Drop directly into LibraryDialog (_install_win32_file_drop) for instant import to attachments/library/ with auto-indexing and auto-requisites>> "%COMMIT_MSG_FILE%"
+echo - feat(icons): add crisp HiDPI Duotone "diff" icon (64 vector icons total)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.3, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v52_msg
