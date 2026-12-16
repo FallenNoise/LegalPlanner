@@ -59,7 +59,11 @@ from database import (
     SyncCancelledError,
     abort_sync_cancel,
     add_business_days_ru,
+    get_pdf_page_count,
     is_pypdf_available,
+    is_pypdfium2_available,
+    merge_documents_to_pdf,
+    render_pdf_page_image,
     is_ru_non_working_day,
     format_file_size,
     get_base_dir,
@@ -13941,7 +13945,7 @@ class _LibraryCopyToTaskDialog(ctk.CTkToplevel):
 
 
 class _LibraryDossierDialog(ctk.CTkToplevel):
-    """Окно сборки «Досье» — экспорт выбранных документов в .zip или папку с печатной описью (HTML + Excel)."""
+    """Окно сборки «Досье» — экспорт в .zip, папку или единый объединённый PDF (склейка PDF и сканов, v5.4)."""
 
     def __init__(
         self,
@@ -13956,7 +13960,7 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
         self._items = list(items)
 
         self.title(f"Сборка «Досье» ({len(self._items)} док.)")
-        self.geometry("520x310")
+        self.geometry("540x395")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -13985,12 +13989,12 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Программа скопирует выбранные файлы с нумерацией (01_, 02_...) и автоматически сформирует внутри печатную Опись документов (HTML A4 + Excel .xlsx).",
+            text="Программа пронумерует выбранные файлы (01_, 02_...), сформирует печатную Опись (HTML A4 + Excel .xlsx) и при необходимости склеит все PDF и сканы в один файл для суда или госоргана.",
             font=ctk.CTkFont(size=11),
             text_color=palette["muted_text"],
             anchor="w",
             justify="left",
-            wraplength=465,
+            wraplength=485,
         ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
 
         ctk.CTkLabel(
@@ -14008,18 +14012,36 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
 
         self.var_mode = tk.StringVar(value="zip")
         mode_row = ctk.CTkFrame(card, fg_color="transparent")
-        mode_row.grid(row=4, column=0, sticky="w", padx=14, pady=(0, 14))
+        mode_row.grid(row=4, column=0, sticky="w", padx=14, pady=(0, 8))
         ctk.CTkRadioButton(
             mode_row, text="Единый архив (.zip) — удобно для отправки", variable=self.var_mode, value="zip",
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=12), command=self._sync_merge_state,
         ).pack(anchor="w", pady=(0, 4))
         ctk.CTkRadioButton(
             mode_row, text="Обычная папка (файлы + опись HTML/Excel)", variable=self.var_mode, value="folder",
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=12), command=self._sync_merge_state,
+        ).pack(anchor="w", pady=(0, 4))
+        ctk.CTkRadioButton(
+            mode_row, text="Только единый PDF (склейка PDF и сканов в один файл)", variable=self.var_mode, value="pdf",
+            font=ctk.CTkFont(size=12), command=self._sync_merge_state,
         ).pack(anchor="w")
 
+        self.var_merge_pdf = tk.BooleanVar(value=True)
+        self.chk_merge_pdf = ctk.CTkCheckBox(
+            card,
+            text="Объединить PDF и сканы в один файл («Досье_объединённое.pdf»)",
+            variable=self.var_merge_pdf,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            checkbox_width=18,
+            checkbox_height=18,
+        )
+        self.chk_merge_pdf.grid(row=5, column=0, sticky="w", padx=14, pady=(2, 12))
+        if not is_pypdf_available():
+            self.var_merge_pdf.set(False)
+            self.chk_merge_pdf.configure(state="disabled", text="Склейка PDF недоступна (установите pypdf)")
+
         btns = ctk.CTkFrame(card, fg_color="transparent")
-        btns.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 12))
+        btns.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 12))
         btns.grid_columnconfigure(0, weight=1)
 
         ctk.CTkButton(
@@ -14049,8 +14071,16 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
         self.update_idletasks()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"520x310+{max(20, px + (pw - 520) // 2)}+{max(20, py + (ph - 310) // 2)}")
+        self.geometry(f"540x395+{max(20, px + (pw - 540) // 2)}+{max(20, py + (ph - 395) // 2)}")
         self.after(25, lambda: _safe_focus_dialog(self, self.entry_title))
+
+    def _sync_merge_state(self) -> None:
+        if not is_pypdf_available():
+            return
+        if self.var_mode.get() == "pdf":
+            self.chk_merge_pdf.configure(state="disabled")
+        else:
+            self.chk_merge_pdf.configure(state="normal")
 
     def _close(self) -> None:
         owner = self._owner
@@ -14064,12 +14094,23 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
     def _run_export(self) -> None:
         title = self.entry_title.get().strip() or "Досье документов"
         mode = self.var_mode.get()
+        merge_pdf = bool(self.var_merge_pdf.get()) and is_pypdf_available()
         stamp = datetime.now().strftime("%Y%m%d_%H%M")
         if mode == "folder":
             target = filedialog.askdirectory(parent=self, title="Выберите папку для сохранения досье")
             if not target:
                 return
             out_path = os.path.join(target, f"Досье_{stamp}")
+        elif mode == "pdf":
+            out_path = filedialog.asksaveasfilename(
+                parent=self,
+                title="Сохранить объединённый PDF-файл",
+                initialfile=f"Досье_{stamp}.pdf",
+                defaultextension=".pdf",
+                filetypes=[("PDF-документ (*.pdf)", "*.pdf")],
+            )
+            if not out_path:
+                return
         else:
             out_path = filedialog.asksaveasfilename(
                 parent=self,
@@ -14082,20 +14123,40 @@ class _LibraryDossierDialog(ctk.CTkToplevel):
                 return
 
         try:
-            res = self.app.db.export_dossier(self._items, out_path, mode=mode, dossier_title=title)
+            res = self.app.db.export_dossier(
+                self._items, out_path, mode=mode, dossier_title=title, merge_pdf=merge_pdf
+            )
             skipped = res.get("skipped_missing") or []
-            note = f"\nПропущено отсутствующих на диске: {len(skipped)}." if skipped else ""
+            note_lines: list[str] = []
+            if mode == "pdf":
+                note_lines.append(
+                    f"Склеено файлов (PDF/сканы): {res.get('merged_pdf_files', 0)} (всего страниц: {res.get('merged_pdf_pages', 0)})."
+                )
+                sk_pdf = res.get("merged_pdf_skipped") or []
+                if sk_pdf:
+                    note_lines.append(f"Пропущено не-PDF/не-сканов (например, Word/Excel): {len(sk_pdf)}.")
+            else:
+                note_lines.append(f"Включено документов: {res['files_count']} (+ Опись HTML и Excel).")
+                if merge_pdf:
+                    mpages = int(res.get("merged_pdf_pages") or 0)
+                    if mpages > 0:
+                        note_lines.append(
+                            f"Создан единый файл «Досье_объединённое.pdf»: {res.get('merged_pdf_files', 0)} файл(ов), {mpages} стр."
+                        )
+                    else:
+                        note_lines.append("Среди выбранных документов не было PDF или изображений для склейки.")
+            if skipped:
+                note_lines.append(f"Пропущено отсутствующих на диске: {len(skipped)}.")
+
             self.app._set_status(f"Собрано досье: {res['files_count']} док. -> {os.path.basename(res['path'])}")
             open_now = messagebox.askyesno(
                 "Досье сформировано",
-                f"Пакет «{title}» успешно создан!\n"
-                f"Включено документов: {res['files_count']} (+ Опись HTML и Excel).{note}\n\n"
-                f"Путь: {res['path']}\n\nОткрыть расположение досье?",
+                f"Пакет «{title}» успешно создан!\n" + "\n".join(note_lines) + f"\n\nПуть: {res['path']}\n\nОткрыть расположение?",
                 parent=self,
             )
             self._close()
             if open_now:
-                open_path_in_os(res["path"] if mode == "folder" else os.path.dirname(res["path"]))
+                open_path_in_os(res["path"] if mode in ("folder", "pdf") else os.path.dirname(res["path"]))
         except Exception as exc:
             messagebox.showerror("Ошибка сборки досье", str(exc), parent=self)
 
@@ -14241,6 +14302,383 @@ class _LibraryRenameDialog(ctk.CTkToplevel):
             messagebox.showerror("Ошибка переименования", str(exc), parent=self)
 
 
+class _LibraryDuplicatesWizardDialog(ctk.CTkToplevel):
+    """
+    Мастер очистки дубликатов по точному совпадению SHA-256 (v5.4):
+      - Группирует одинаковые файлы с показом всех задач и общих копий;
+      - Помечает рекомендуемый оригинал (приоритет у вложений задач);
+      - Позволяет в 1 клик отметить лишние общие копии (attachments/library/) или вручную выбрать любые лишние экземпляры.
+    """
+
+    def __init__(
+        self,
+        parent: "LibraryDialog",
+        app: "LegalPlannerApp",
+        on_cleaned: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self.app = app
+        self._on_cleaned = on_cleaned
+        self._groups: list[dict[str, Any]] = []
+        self._check_vars: dict[str, tuple[tk.BooleanVar, dict[str, Any]]] = {}
+
+        self.title("Мастер очистки дубликатов (SHA-256)")
+        self.geometry("820x620")
+        self.minsize(720, 500)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+
+        palette = app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        # Верхняя панель сводки и пресетов
+        top = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            top,
+            text="Мастер очистки дубликатов (точные копии по SHA-256)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 2))
+
+        self.lbl_dup_summary = ctk.CTkLabel(
+            top,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self.lbl_dup_summary.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        bar = ctk.CTkFrame(top, fg_color="transparent")
+        bar.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        btn_sel_lib = ctk.CTkButton(
+            bar,
+            text="Отметить лишние из Общих документов",
+            image=get_ui_icon("broom", "amber", 14),
+            compound="left",
+            height=30,
+            corner_radius=7,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            border_width=1,
+            border_color=("#e2c89d", "#54422a"),
+            text_color=("#92400e", "#fbbf24"),
+            command=self._select_extra_standalone,
+        )
+        btn_sel_lib.pack(side="left", padx=(0, 6))
+        attach_tooltip(btn_sel_lib, "Безопасно отмечает только лишние копии из «Общих документов» (attachments/library/), не затрагивая вложения задач")
+
+        btn_uncheck = ctk.CTkButton(
+            bar,
+            text="Снять все",
+            height=30,
+            width=88,
+            corner_radius=7,
+            font=ctk.CTkFont(size=11),
+            fg_color="transparent",
+            border_width=1,
+            border_color=palette["surface_border"],
+            text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"],
+            command=self._uncheck_all,
+        )
+        btn_uncheck.pack(side="left", padx=(0, 6))
+
+        self.btn_del_checked = ctk.CTkButton(
+            bar,
+            text="Удалить отмеченные (0)",
+            image=get_ui_icon("trash", "white", 14),
+            compound="left",
+            height=30,
+            corner_radius=7,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#dc2626", "#991b1b"),
+            hover_color=("#b91c1c", "#7f1d1d"),
+            state="disabled",
+            command=self._delete_checked,
+        )
+        self.btn_del_checked.pack(side="right")
+
+        # Список групп дубликатов
+        self.scroll_groups = SmoothScrollableFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_groups.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_groups.grid_columnconfigure(0, weight=1)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            foot,
+            text="Совет: вложения задач помечены приоритетными к сохранению, чтобы не нарушать состав материалов конкретных дел.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            foot, text="Закрыть", width=96, height=30,
+            fg_color="transparent", border_width=1,
+            border_color=("#94a3b8", "#475569"), text_color=("#334155", "#cbd5e1"),
+            command=self._close,
+        ).grid(row=0, column=1, sticky="e")
+
+        self._render_groups()
+
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"820x620+{max(20, px + (pw - 820) // 2)}+{max(20, py + (ph - 620) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _render_groups(self) -> None:
+        for ch in self.scroll_groups.winfo_children():
+            ch.destroy()
+        self._check_vars.clear()
+        self._groups = self.app.db.get_library_duplicate_groups()
+        palette = self.app._get_palette()
+
+        if not self._groups:
+            self.lbl_dup_summary.configure(text="Дубликатов по SHA-256 не обнаружено — архив чист.")
+            ctk.CTkLabel(
+                self.scroll_groups,
+                text="Одинаковых файлов (дубликатов) не найдено.\nЕсли вы добавляли файлы давно — нажмите «Индекс» в Библиотеке для расчёта SHA-256.",
+                text_color=palette["muted_text"],
+                justify="center",
+            ).grid(row=0, column=0, pady=48, padx=20)
+            self._update_del_btn()
+            return
+
+        total_copies = sum(g["count"] for g in self._groups)
+        total_extra = sum(g["count"] - 1 for g in self._groups)
+        total_reclaim = sum(g["reclaimable_bytes"] for g in self._groups)
+        standalone_extra = sum(g["standalone_extra_count"] for g in self._groups)
+        self.lbl_dup_summary.configure(
+            text=(
+                f"Групп дубликатов: {len(self._groups)}   •   Всего копий: {total_copies} "
+                f"(лишних: {total_extra}, из них общих без задачи: {standalone_extra})   •   "
+                f"Можно освободить до {format_file_size(total_reclaim)}"
+            )
+        )
+
+        for g_idx, grp in enumerate(self._groups):
+            g_card = ctk.CTkFrame(
+                self.scroll_groups,
+                corner_radius=10,
+                border_width=1,
+                fg_color=palette["surface_bg"],
+                border_color=("#e2c89d", "#54422a"),
+            )
+            g_card.grid(row=g_idx, column=0, sticky="ew", padx=4, pady=(0, 8))
+            g_card.grid_columnconfigure(0, weight=1)
+
+            ghdr = ctk.CTkFrame(g_card, fg_color=("#fbf3e4", "#2a2216"), corner_radius=7)
+            ghdr.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 4))
+            ghdr.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(
+                ghdr,
+                text=f"Группа #{g_idx + 1}: {grp['primary_name']}  •  {grp['count']} копий по {grp['file_size_label']}  (SHA: {grp['sha_short']}…)",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=("#92400e", "#fde68a"),
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew", padx=8, pady=4)
+            ctk.CTkLabel(
+                ghdr,
+                text=f"Экономия: {grp['reclaimable_label']}",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=("#15803d", "#86efac"),
+            ).grid(row=0, column=1, padx=(4, 8), pady=4)
+
+            for d_idx, doc in enumerate(grp["docs"]):
+                is_primary = (d_idx == 0)
+                row_f = ctk.CTkFrame(
+                    g_card,
+                    corner_radius=7,
+                    border_width=1,
+                    fg_color=palette["item_bg"],
+                    border_color=palette["item_border"],
+                )
+                row_f.grid(row=d_idx + 1, column=0, sticky="ew", padx=8, pady=(0, 5))
+                row_f.grid_columnconfigure(1, weight=1)
+
+                cvar = tk.BooleanVar(value=False)
+                self._check_vars[doc["uid"]] = (cvar, doc)
+                chk = ctk.CTkCheckBox(
+                    row_f, text="", variable=cvar, width=22, checkbox_width=17, checkbox_height=17,
+                    border_width=2, border_color=("#64748b", "#64748b"),
+                    state="disabled" if is_primary else "normal",
+                    command=self._update_del_btn,
+                )
+                chk.grid(row=0, column=0, padx=(8, 4), pady=7)
+
+                info = ctk.CTkFrame(row_f, fg_color="transparent")
+                info.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=5)
+                info.grid_columnconfigure(0, weight=1)
+
+                role_tag = "[Рекомендуется оставить] " if is_primary else "[Копия] "
+                src_str = (
+                    f"Задача #{doc['task_id']}: {doc['task_title']}"
+                    if doc["task_id"] is not None
+                    else "Общий документ Библиотеки (attachments/library/)"
+                )
+                ctk.CTkLabel(
+                    info,
+                    text=f"{role_tag}{doc['filename']}",
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    text_color=("#15803d", "#86efac") if is_primary else palette["label_fg"],
+                    anchor="w",
+                ).grid(row=0, column=0, sticky="w")
+                ctk.CTkLabel(
+                    info,
+                    text=f"{src_str}  •  Добавлен: {doc['added_at']}",
+                    font=ctk.CTkFont(size=10),
+                    text_color=palette["muted_text"],
+                    anchor="w",
+                ).grid(row=1, column=0, sticky="w")
+
+                rbtns = ctk.CTkFrame(row_f, fg_color="transparent")
+                rbtns.grid(row=0, column=2, padx=(0, 8), pady=5)
+                if doc["exists"]:
+                    ctk.CTkButton(
+                        rbtns, text="Открыть", width=66, height=24, corner_radius=6,
+                        font=ctk.CTkFont(size=10), fg_color="transparent", border_width=1,
+                        border_color=palette["surface_border"], text_color=palette["label_fg"],
+                        hover_color=palette["card_hover_bg"],
+                        command=lambda p=doc["abs_path"]: open_path_in_os(p),
+                    ).pack(side="left", padx=(0, 4))
+                if doc["task_id"] is not None:
+                    ctk.CTkButton(
+                        rbtns, text=f"#{doc['task_id']}", width=44, height=24, corner_radius=6,
+                        font=ctk.CTkFont(size=10, weight="bold"),
+                        fg_color=("#eceffd", "#1d2238"), hover_color=("#dce2fb", "#272e4c"),
+                        text_color=("#3730a3", "#a5b4fc"),
+                        command=lambda tid=int(doc["task_id"]): self._goto_task(tid),
+                    ).pack(side="left", padx=(0, 4))
+                if not is_primary:
+                    ctk.CTkButton(
+                        rbtns, text="", image=get_ui_icon("trash", "red", 13), width=26, height=24,
+                        corner_radius=6, fg_color=("#fef2f2", "#3b1720"), hover_color=("#fee2e2", "#7f1d1d"),
+                        command=lambda d=doc: self._delete_single_dup(d),
+                    ).pack(side="left")
+
+        self.scroll_groups.sync_layout(reset_scroll=True)
+        self._update_del_btn()
+
+    def _goto_task(self, tid: int) -> None:
+        self.app._navigate_to_task(tid, target_tab=self.app.TAB_DOCS)
+        self.app.lift()
+
+    def _select_extra_standalone(self) -> None:
+        selected = 0
+        for grp in self._groups:
+            for d_idx, doc in enumerate(grp["docs"]):
+                if d_idx == 0:
+                    continue
+                pair = self._check_vars.get(doc["uid"])
+                if pair is not None and doc["source"] == "library":
+                    pair[0].set(True)
+                    selected += 1
+        self._update_del_btn()
+        if selected == 0:
+            messagebox.showinfo(
+                "Нет лишних общих копий",
+                "Среди дубликатов нет лишних экземпляров в папке «Общие документы» (attachments/library/).\n"
+                "При необходимости вы можете вручную отметить галочками лишние копии из задач.",
+                parent=self,
+            )
+
+    def _uncheck_all(self) -> None:
+        for var, _doc in self._check_vars.values():
+            var.set(False)
+        self._update_del_btn()
+
+    def _update_del_btn(self) -> None:
+        chosen = [doc for var, doc in self._check_vars.values() if var.get()]
+        n = len(chosen)
+        if n == 0:
+            self.btn_del_checked.configure(text="Удалить отмеченные (0)", state="disabled")
+        else:
+            sz = sum(int(d["file_size"] or 0) for d in chosen)
+            self.btn_del_checked.configure(
+                text=f"Удалить ({n} • {format_file_size(sz)})",
+                state="normal",
+            )
+
+    def _delete_single_dup(self, doc: dict[str, Any]) -> None:
+        where = f"из задачи #{doc['task_id']}" if doc["source"] == "task" else "из Общих документов Библиотеки"
+        if not messagebox.askyesno(
+            "Удаление дубликата",
+            f"Удалить копию «{doc['filename']}» {where} и с диска?",
+            icon="warning",
+            parent=self,
+        ):
+            return
+        self.app.db.delete_library_document(doc["source"], doc["doc_id"])
+        if doc["source"] == "task":
+            self.app._refresh_all(keep_selection_id=self.app.current_task_id)
+            if self.app.current_task_id == doc["task_id"]:
+                self.app._load_task_into_detail(doc["task_id"])
+        self._on_cleaned()
+        self._render_groups()
+
+    def _delete_checked(self) -> None:
+        chosen = [doc for var, doc in self._check_vars.values() if var.get()]
+        if not chosen:
+            return
+        sz = sum(int(d["file_size"] or 0) for d in chosen)
+        task_cnt = sum(1 for d in chosen if d["source"] == "task")
+        warn_t = f"\n(В том числе вложений из задач: {task_cnt}.)" if task_cnt > 0 else ""
+        if not messagebox.askyesno(
+            "Очистка дубликатов",
+            f"Удалить отмеченные копии ({len(chosen)} файл., освободится {format_file_size(sz)}) с диска и из базы?{warn_t}",
+            icon="warning",
+            parent=self,
+        ):
+            return
+        removed = 0
+        touched_task = False
+        for d in chosen:
+            if self.app.db.delete_library_document(d["source"], d["doc_id"]):
+                removed += 1
+                if d["source"] == "task":
+                    touched_task = True
+        if touched_task:
+            self.app._refresh_all(keep_selection_id=self.app.current_task_id)
+            if self.app.current_task_id is not None:
+                self.app._load_task_into_detail(self.app.current_task_id)
+        self._on_cleaned()
+        self._render_groups()
+        self.app._set_status(f"Мастер дубликатов: удалено копий — {removed} (освобождено {format_file_size(sz)}).")
+
+
 class LibraryDialog(ctk.CTkToplevel):
     """
     Полнофункциональное окно раздела «Библиотека документов» (v5.3):
@@ -14269,6 +14707,8 @@ class LibraryDialog(ctk.CTkToplevel):
         ("Только названия и реквизиты", "meta"),
     )
 
+    PAGE_SIZE: int = 50
+
     def __init__(self, parent: "LegalPlannerApp") -> None:
         super().__init__(parent)
         self.parent_app = parent
@@ -14283,8 +14723,13 @@ class LibraryDialog(ctk.CTkToplevel):
         self._filter_tag: str = ""
         self._filter_ext_group: str = ""
         self._filter_year: str = ""
+        self._filter_missing_req: bool = False
+        self._filter_scans_no_text: bool = False
 
         self._docs: list[dict[str, Any]] = []
+        self._visible_limit: int = self.PAGE_SIZE
+        self._rendered_count: int = 0
+        self._load_more_frame: Optional[ctk.CTkFrame] = None
         self._selected_uid: Optional[str] = None
         self._selected_doc: Optional[dict[str, Any]] = None
         self._checked_uids: set[str] = set()
@@ -14292,6 +14737,13 @@ class LibraryDialog(ctk.CTkToplevel):
         self._card_widgets: dict[str, ctk.CTkFrame] = {}
         self._preview_photo_ref: Any = None
         self._search_after_id: Optional[str] = None
+
+        # Навигация по совпадениям (F3 / Shift+F3) и визуальный просмотр PDF (pypdfium2)
+        self._match_positions: list[tuple[str, str]] = []
+        self._match_idx: int = -1
+        self._pdf_view_mode: str = "auto"  # auto | visual | text
+        self._pdf_page_idx: int = 0
+        self._pdf_total_pages: int = 0
         self._lib_fonts: dict[str, ctk.CTkFont] = {
             "ext": ctk.CTkFont(size=10, weight="bold"),
             "fname": ctk.CTkFont(size=12, weight="bold"),
@@ -14326,12 +14778,15 @@ class LibraryDialog(ctk.CTkToplevel):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", self._on_escape)
+        self.bind("<F3>", lambda _e: self._goto_next_match())
+        self.bind("<Shift-F3>", lambda _e: self._goto_prev_match())
         _bind_dialog_ru_hotkeys(self)
 
         self._win32_drop_cb: Optional[Any] = None
         self._build_ui()
         self._reload_all(preserve_selection=False)
         self.after(30, lambda: _safe_focus_dialog(self, self.entry_search))
+        self.after(95, self._restore_paned_layout)
         self.after(180, self._init_win32_drag_drop)
 
     def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
@@ -14341,6 +14796,7 @@ class LibraryDialog(ctk.CTkToplevel):
         self._on_close()
 
     def _on_close(self) -> None:
+        self._save_paned_layout()
         if self._indexing:
             self._idx_cancel.set()
         if self._idx_poll_id is not None:
@@ -14631,7 +15087,7 @@ class LibraryDialog(ctk.CTkToplevel):
             border_color=palette["surface_border"],
         )
         mid_wrap.grid_columnconfigure(0, weight=1)
-        mid_wrap.grid_rowconfigure(2, weight=1)
+        mid_wrap.grid_rowconfigure(3, weight=1)
 
         # Строка поиска + область поиска
         search_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
@@ -14719,12 +15175,66 @@ class LibraryDialog(ctk.CTkToplevel):
         )
         w_srt.grid(row=0, column=3, sticky="e")
 
+        # Быстрые чипы качества каталога + Мастер очистки дубликатов (v5.4)
+        qual_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        qual_bar.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
+
+        self.btn_chip_no_req = ctk.CTkButton(
+            qual_bar,
+            text="Без реквизитов (0)",
+            height=24,
+            corner_radius=12,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color="transparent",
+            border_color=palette["surface_border"],
+            text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"],
+            command=self._toggle_missing_req_chip,
+        )
+        self.btn_chip_no_req.pack(side="left", padx=(0, 5))
+        attach_tooltip(self.btn_chip_no_req, "Фильтр качества: документы без заполненного номера (№) или даты документа")
+
+        self.btn_chip_scans = ctk.CTkButton(
+            qual_bar,
+            text="Сканы без текста (0)",
+            height=24,
+            corner_radius=12,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color="transparent",
+            border_color=palette["surface_border"],
+            text_color=palette["muted_text"],
+            hover_color=palette["card_hover_bg"],
+            command=self._toggle_scans_chip,
+        )
+        self.btn_chip_scans.pack(side="left", padx=(0, 5))
+        attach_tooltip(self.btn_chip_scans, "Фильтр качества: PDF-файлы без текстового слоя (графические сканы с печатями и планами)")
+
+        self.btn_dup_wizard = ctk.CTkButton(
+            qual_bar,
+            text="Мастер дубликатов",
+            image=get_ui_icon("broom", "amber", 12),
+            compound="left",
+            height=24,
+            corner_radius=12,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            border_color=("#e2c89d", "#54422a"),
+            text_color=("#92400e", "#fbbf24"),
+            command=self._open_duplicates_wizard,
+        )
+        self.btn_dup_wizard.pack(side="right")
+        attach_tooltip(self.btn_dup_wizard, "Мастер очистки дубликатов по SHA-256\nГруппирует одинаковые копии с показом задач и быстрой очисткой лишних общих экземпляров")
+
         self.scroll_docs = SmoothScrollableFrame(
             mid_wrap,
             corner_radius=8,
             fg_color=palette["scroll_bg"],
         )
-        self.scroll_docs.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_docs.grid(row=3, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.scroll_docs.grid_columnconfigure(0, weight=1)
 
         # --- ПРАВАЯ КОЛОНКА: Карточка метаданных и встроенный предпросмотр ---
@@ -14816,8 +15326,17 @@ class LibraryDialog(ctk.CTkToplevel):
             border_width=1, border_color=("#e2c89d", "#54422a"),
             state="disabled", command=self._rename_selected_doc,
         )
-        self.btn_rename_doc.pack(side="right", padx=(0, 4))
+        self.btn_rename_doc.pack(side="right", padx=(0, 3))
         attach_tooltip(self.btn_rename_doc, "Переименовать файл на диске и в базе\nДля вложения задачи автоматически добавляется запись в журнал хода работы")
+
+        self.btn_relink_doc = ctk.CTkButton(
+            doc_acts, text="Перепривязать", image=get_ui_icon("restore", "amber", 13), compound="left",
+            width=114, height=30, corner_radius=7, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fbf3e4", "#2a2216"), hover_color=("#f5e5c7", "#3a2f20"),
+            border_width=1, border_color=("#e2c89d", "#54422a"), text_color=("#92400e", "#fbbf24"),
+            state="disabled", command=self._relink_selected_doc,
+        )
+        attach_tooltip(self.btn_relink_doc, "Указать новый путь к перемещённому/отсутствующему файлу без потери его тегов, реквизитов и аннотации")
 
         # Вкладки правой панели: «Предпросмотр» и «Реквизиты и каталог»
         self.right_tabs = DistinctTabView(
@@ -14844,13 +15363,14 @@ class LibraryDialog(ctk.CTkToplevel):
         self.paned.add(left_wrap, minsize=210, width=245)
         self.paned.add(mid_wrap, minsize=380, width=520)
         self.paned.add(right_wrap, minsize=360, width=460)
+        self.paned.bind("<ButtonRelease-1>", lambda _e: self.after(40, self._save_paned_layout))
 
     def _build_preview_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
+        tab.grid_rowconfigure(2, weight=1)
 
         p_top = ctk.CTkFrame(tab, fg_color="transparent")
-        p_top.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 4))
+        p_top.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 3))
         p_top.grid_columnconfigure(0, weight=1)
 
         self.lbl_preview_info = ctk.CTkLabel(
@@ -14859,8 +15379,8 @@ class LibraryDialog(ctk.CTkToplevel):
         self.lbl_preview_info.grid(row=0, column=0, sticky="w")
 
         self.btn_reindex_one = ctk.CTkButton(
-            p_top, text="Обновить текст", image=get_ui_icon("refresh", "slate", 12), compound="left",
-            width=116, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+            p_top, text="Обновить", image=get_ui_icon("refresh", "slate", 12), compound="left",
+            width=88, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
             fg_color="transparent", border_width=1, border_color=palette["surface_border"],
             text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
             state="disabled", command=self._reindex_selected,
@@ -14869,16 +15389,78 @@ class LibraryDialog(ctk.CTkToplevel):
 
         self.btn_copy_preview = ctk.CTkButton(
             p_top, text="Копировать", image=get_ui_icon("copy", "slate", 12), compound="left",
-            width=96, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+            width=92, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
             fg_color="transparent", border_width=1, border_color=palette["surface_border"],
             text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
             state="disabled", command=self._copy_preview_text,
         )
         self.btn_copy_preview.grid(row=0, column=2)
 
-        # Контейнер предпросмотра (переключается между картинкой и текстом)
+        # Строка 1: контекстная панель навигации по совпадениям (F3) и/или страницам PDF (pypdfium2)
+        p_nav = ctk.CTkFrame(tab, fg_color="transparent")
+        p_nav.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
+        p_nav.grid_columnconfigure(1, weight=1)
+
+        self.match_nav_bar = ctk.CTkFrame(p_nav, fg_color=("#fef9c3", "#362b12"), corner_radius=6)
+        self.btn_match_prev = ctk.CTkButton(
+            self.match_nav_bar, text="‹ Пред.", width=58, height=22, corner_radius=5,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fef08a", "#523d14"), hover_color=("#fde047", "#71531a"),
+            text_color=("#713f12", "#fef08a"), command=self._goto_prev_match,
+        )
+        self.btn_match_prev.pack(side="left", padx=(3, 3), pady=2)
+        attach_tooltip(self.btn_match_prev, "Предыдущее совпадение (Shift+F3)")
+
+        self.lbl_match_pos = ctk.CTkLabel(
+            self.match_nav_bar, text="0 из 0", font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=("#713f12", "#fde68a"), width=56,
+        )
+        self.lbl_match_pos.pack(side="left", padx=2)
+
+        self.btn_match_next = ctk.CTkButton(
+            self.match_nav_bar, text="След. ›", width=58, height=22, corner_radius=5,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fef08a", "#523d14"), hover_color=("#fde047", "#71531a"),
+            text_color=("#713f12", "#fef08a"), command=self._goto_next_match,
+        )
+        self.btn_match_next.pack(side="left", padx=(3, 3), pady=2)
+        attach_tooltip(self.btn_match_next, "Следующее совпадение (F3)")
+
+        self.pdf_nav_bar = ctk.CTkFrame(p_nav, fg_color=("#e8f1fc", "#172438"), corner_radius=6)
+        self.btn_pdf_prev = ctk.CTkButton(
+            self.pdf_nav_bar, text="‹ Стр.", width=52, height=22, corner_radius=5,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#dbeafe", "#223654"), hover_color=("#bfdbfe", "#2e4870"),
+            text_color=("#1e40af", "#93c5fd"), command=self._pdf_prev_page,
+        )
+        self.btn_pdf_prev.pack(side="left", padx=(3, 2), pady=2)
+
+        self.lbl_pdf_page = ctk.CTkLabel(
+            self.pdf_nav_bar, text="Стр. 1 / 1", font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=("#1e40af", "#bfdbfe"), width=74,
+        )
+        self.lbl_pdf_page.pack(side="left", padx=2)
+
+        self.btn_pdf_next = ctk.CTkButton(
+            self.pdf_nav_bar, text="Стр. ›", width=52, height=22, corner_radius=5,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#dbeafe", "#223654"), hover_color=("#bfdbfe", "#2e4870"),
+            text_color=("#1e40af", "#93c5fd"), command=self._pdf_next_page,
+        )
+        self.btn_pdf_next.pack(side="left", padx=(2, 4), pady=2)
+
+        self.btn_pdf_toggle = ctk.CTkButton(
+            self.pdf_nav_bar, text="Вид: Скан", width=78, height=22, corner_radius=5,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
+            text_color=("#ffffff", "#ffffff"), command=self._toggle_pdf_preview_mode,
+        )
+        self.btn_pdf_toggle.pack(side="left", padx=(0, 3), pady=2)
+        attach_tooltip(self.btn_pdf_toggle, "Переключить между визуальным просмотром страниц PDF (pypdfium2) и извлечённым текстом")
+
+        # Контейнер предпросмотра (переключается между картинкой/PDF-сканом и текстом)
         self.preview_holder = ctk.CTkFrame(tab, fg_color=palette["input_bg"], corner_radius=8, border_width=1, border_color=palette["input_border"])
-        self.preview_holder.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 6))
+        self.preview_holder.grid(row=2, column=0, sticky="nsew", padx=6, pady=(0, 6))
         self.preview_holder.grid_columnconfigure(0, weight=1)
         self.preview_holder.grid_rowconfigure(0, weight=1)
 
@@ -15137,6 +15719,7 @@ class LibraryDialog(ctk.CTkToplevel):
             for name, cnt in facets["by_year"]:
                 _add_item(name, cnt, self._filter_year == name, lambda v=name: self._toggle_facet("year", v))
 
+        self._update_quality_chips(facets)
         self.scroll_catalog.sync_layout(reset_scroll=False)
 
     def _select_shelf(self, mode: str) -> None:
@@ -15165,10 +15748,102 @@ class LibraryDialog(ctk.CTkToplevel):
         self._filter_tag = ""
         self._filter_ext_group = ""
         self._filter_year = ""
+        self._filter_missing_req = False
+        self._filter_scans_no_text = False
+        self._visible_limit = self.PAGE_SIZE
         self.entry_search.delete(0, "end")
         self.var_scope_label.set(self.SCOPE_OPTIONS[0][0])
         self.var_sort_label.set(self.SORT_OPTIONS[0][0])
         self._reload_all()
+
+    def _toggle_missing_req_chip(self) -> None:
+        self._filter_missing_req = not self._filter_missing_req
+        self._visible_limit = self.PAGE_SIZE
+        self._reload_all()
+
+    def _toggle_scans_chip(self) -> None:
+        self._filter_scans_no_text = not self._filter_scans_no_text
+        self._visible_limit = self.PAGE_SIZE
+        self._reload_all()
+
+    def _update_quality_chips(self, facets: dict[str, Any]) -> None:
+        palette = self.parent_app._get_palette()
+        mr_cnt = int(facets.get("missing_requisites") or 0)
+        sc_cnt = int(facets.get("scans_no_text") or 0)
+        dg_cnt = int(facets.get("duplicate_groups") or 0)
+
+        if self._filter_missing_req:
+            self.btn_chip_no_req.configure(
+                text=f"Без реквизитов ({mr_cnt})",
+                fg_color=("#b45309", "#b45309"), hover_color=("#92400e", "#d97706"),
+                border_color=("#92400e", "#fbbf24"), text_color=("#ffffff", "#ffffff"),
+            )
+        else:
+            self.btn_chip_no_req.configure(
+                text=f"Без реквизитов ({mr_cnt})",
+                fg_color="transparent", hover_color=palette["card_hover_bg"],
+                border_color=palette["surface_border"], text_color=palette["muted_text"],
+            )
+
+        if self._filter_scans_no_text:
+            self.btn_chip_scans.configure(
+                text=f"Сканы без текста ({sc_cnt})",
+                fg_color=("#6d28d9", "#6d28d9"), hover_color=("#5b21b6", "#7c3aed"),
+                border_color=("#5b21b6", "#c4b5fd"), text_color=("#ffffff", "#ffffff"),
+            )
+        else:
+            self.btn_chip_scans.configure(
+                text=f"Сканы без текста ({sc_cnt})",
+                fg_color="transparent", hover_color=palette["card_hover_bg"],
+                border_color=palette["surface_border"], text_color=palette["muted_text"],
+            )
+
+        if dg_cnt > 0:
+            self.btn_dup_wizard.configure(
+                text=f"Мастер дубликатов ({dg_cnt})",
+                state="normal",
+            )
+        else:
+            self.btn_dup_wizard.configure(
+                text="Дубликатов нет",
+                state="disabled",
+            )
+
+    def _save_paned_layout(self) -> None:
+        try:
+            if not self.winfo_exists() or not hasattr(self, "paned") or not self.paned.winfo_exists():
+                return
+            w_tot = int(self.paned.winfo_width())
+            if w_tot < 500:
+                return
+            x0, _y0 = self.paned.sash_coord(0)
+            x1, _y1 = self.paned.sash_coord(1)
+            if 160 <= x0 < x1 < w_tot - 200:
+                r0 = round(x0 / w_tot, 4)
+                r1 = round(x1 / w_tot, 4)
+                self.parent_app.db.set_setting("library_sash_ratios", f"{r0},{r1}")
+        except Exception:
+            pass
+
+    def _restore_paned_layout(self) -> None:
+        try:
+            if not self.winfo_exists() or not hasattr(self, "paned") or not self.paned.winfo_exists():
+                return
+            raw = self.parent_app.db.get_setting("library_sash_ratios", "").strip()
+            if not raw or "," not in raw:
+                return
+            parts = raw.split(",")
+            r0, r1 = float(parts[0]), float(parts[1])
+            self.update_idletasks()
+            w_tot = int(self.paned.winfo_width())
+            if w_tot < 600:
+                return
+            x0 = max(210, min(int(w_tot * 0.40), int(round(w_tot * r0))))
+            x1 = max(x0 + 340, min(w_tot - 320, int(round(w_tot * r1))))
+            self.paned.sash_place(0, x0, 1)
+            self.paned.sash_place(1, x1, 1)
+        except Exception:
+            pass
 
     def _schedule_search(self, _event: Optional[tk.Event] = None) -> None:
         if self._search_after_id is not None:
@@ -15196,6 +15871,7 @@ class LibraryDialog(ctk.CTkToplevel):
         elif self._shelf_mode == "library":
             source_flt = "library"
 
+        self._visible_limit = self.PAGE_SIZE
         self._docs = self.parent_app.db.get_library_documents(
             search_query=q,
             search_scope=scope,
@@ -15209,6 +15885,8 @@ class LibraryDialog(ctk.CTkToplevel):
             only_favorites=(self._shelf_mode == "favorites"),
             only_duplicates=(self._shelf_mode == "duplicates"),
             only_missing=(self._shelf_mode == "missing"),
+            only_missing_requisites=self._filter_missing_req,
+            only_scans_no_text=self._filter_scans_no_text,
             sort_by=sort_by,
         )
 
@@ -15222,6 +15900,8 @@ class LibraryDialog(ctk.CTkToplevel):
                 self._filter_doc_type, self._filter_addressee, self._filter_category,
                 f"#{self._filter_tag}" if self._filter_tag else "",
                 self._filter_ext_group, self._filter_year,
+                "Без реквизитов" if self._filter_missing_req else "",
+                "Сканы без текста" if self._filter_scans_no_text else "",
             ) if x
         ]
         suffix = f"  •  {' / '.join(active_tags)}" if active_tags else ""
@@ -15239,11 +15919,17 @@ class LibraryDialog(ctk.CTkToplevel):
         else:
             self._clear_selected_doc()
 
-    def _render_docs_list(self) -> None:
-        for ch in self.scroll_docs.winfo_children():
-            ch.destroy()
-        self._check_vars.clear()
-        self._card_widgets.clear()
+    def _render_docs_list(self, append_from: int = 0) -> None:
+        if append_from == 0:
+            for ch in self.scroll_docs.winfo_children():
+                ch.destroy()
+            self._check_vars.clear()
+            self._card_widgets.clear()
+            self._rendered_count = 0
+            self._load_more_frame = None
+        elif self._load_more_frame is not None and self._load_more_frame.winfo_exists():
+            self._load_more_frame.destroy()
+            self._load_more_frame = None
 
         palette = self.parent_app._get_palette()
         is_light = self.parent_app.appearance_mode == "Light"
@@ -15267,13 +15953,14 @@ class LibraryDialog(ctk.CTkToplevel):
 
         f_ext = self._lib_fonts["ext"]
         f_fname = self._lib_fonts["fname"]
-        f_size = self._lib_fonts["size"]
         f_meta = self._lib_fonts["meta"]
         f_snip = self._lib_fonts["snip"]
         ic_star_on = get_ui_icon("star", "amber", 15)
         ic_star_off = get_ui_icon("star", "muted", 15)
 
-        for idx, doc in enumerate(self._docs):
+        end_idx = min(len(self._docs), self._visible_limit)
+        for idx in range(append_from, end_idx):
+            doc = self._docs[idx]
             uid = doc["uid"]
             is_sel = uid == self._selected_uid
             bg_c = palette["card_active_bg"] if is_sel else palette["item_bg"]
@@ -15302,7 +15989,6 @@ class LibraryDialog(ctk.CTkToplevel):
             body.grid(row=0, column=1, sticky="ew", padx=(2, 4), pady=(6, 5))
             body.grid_columnconfigure(0, weight=1)
 
-            # Верхняя строка: формат + полное имя файла с переносом (не выталкивает правый край!)
             top_r = ctk.CTkFrame(body, fg_color="transparent")
             top_r.grid(row=0, column=0, sticky="ew")
             top_r.grid_columnconfigure(1, weight=1)
@@ -15321,7 +16007,6 @@ class LibraryDialog(ctk.CTkToplevel):
             )
             lbl_fn.grid(row=0, column=1, sticky="ew")
 
-            # Вторая строка: размер, дата и чипы каталога (Вид, Адресат, Источник/Задача, Дубликат, Нет на диске)
             meta_parts: list[str] = [f"{doc['file_size_label']} • {doc['added_date_ru']}"]
             if doc["doc_type"]:
                 meta_parts.append(doc["doc_type"])
@@ -15350,7 +16035,6 @@ class LibraryDialog(ctk.CTkToplevel):
             )
             lbl_m.grid(row=1, column=0, sticky="ew", pady=(2, 0))
 
-            # Сниппет найденного фрагмента внутри текста документа (в рамке CTkFrame — без нестандартных kwargs)
             click_targets: list[Any] = [card, body, top_r, lbl_ext, lbl_fn, lbl_m]
             if doc["snippet"]:
                 snip_box = ctk.CTkFrame(
@@ -15373,7 +16057,6 @@ class LibraryDialog(ctk.CTkToplevel):
                 snip_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
                 click_targets.extend([snip_box, snip_lbl])
 
-            # Кнопка избранного справа
             fav_btn = ctk.CTkButton(
                 card,
                 text="",
@@ -15392,7 +16075,53 @@ class LibraryDialog(ctk.CTkToplevel):
                 w_click.bind("<Button-1>", lambda _e, d=doc: self._select_doc(d))
                 w_click.bind("<Double-Button-1>", lambda _e, d=doc: self._open_doc_file(d))
 
-        self.scroll_docs.sync_layout(reset_scroll=True)
+        self._rendered_count = end_idx
+        remaining = len(self._docs) - self._rendered_count
+        if remaining > 0:
+            next_batch = min(self.PAGE_SIZE, remaining)
+            lm_frame = ctk.CTkFrame(self.scroll_docs, fg_color="transparent")
+            lm_frame.grid(row=self._rendered_count, column=0, sticky="ew", padx=4, pady=(6, 10))
+            lm_frame.grid_columnconfigure(0, weight=1)
+            ctk.CTkButton(
+                lm_frame,
+                text=f"Показать ещё +{next_batch}  (показано {self._rendered_count} из {len(self._docs)})",
+                height=34,
+                corner_radius=8,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=("#e8f1fc", "#172438"),
+                hover_color=("#d5e6fa", "#1e314d"),
+                border_width=1,
+                border_color=("#9ebce4", "#304a6e"),
+                text_color=("#1e40af", "#93c5fd"),
+                command=self._load_more_docs,
+            ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+            ctk.CTkButton(
+                lm_frame,
+                text=f"Все ({len(self._docs)})",
+                width=92,
+                height=34,
+                corner_radius=8,
+                font=ctk.CTkFont(size=11),
+                fg_color="transparent",
+                border_width=1,
+                border_color=palette["surface_border"],
+                text_color=palette["muted_text"],
+                hover_color=palette["card_hover_bg"],
+                command=self._load_all_docs,
+            ).grid(row=0, column=1)
+            self._load_more_frame = lm_frame
+
+        self.scroll_docs.sync_layout(reset_scroll=(append_from == 0))
+
+    def _load_more_docs(self) -> None:
+        prev = self._rendered_count
+        self._visible_limit += self.PAGE_SIZE
+        self._render_docs_list(append_from=prev)
+
+    def _load_all_docs(self) -> None:
+        prev = self._rendered_count
+        self._visible_limit = len(self._docs)
+        self._render_docs_list(append_from=prev)
 
     def _on_check_doc(self, uid: str, var: tk.BooleanVar) -> None:
         if var.get():
@@ -15403,10 +16132,11 @@ class LibraryDialog(ctk.CTkToplevel):
 
     def _toggle_select_all(self, flag: bool) -> None:
         self._checked_uids.clear()
-        for uid, var in self._check_vars.items():
+        if flag:
+            for d in self._docs:
+                self._checked_uids.add(d["uid"])
+        for _uid, var in self._check_vars.items():
             var.set(flag)
-            if flag:
-                self._checked_uids.add(uid)
         self._update_bulk_buttons()
 
     def _update_bulk_buttons(self) -> None:
@@ -15468,7 +16198,16 @@ class LibraryDialog(ctk.CTkToplevel):
         self.btn_go_task.configure(state="normal" if doc["task_id"] is not None else "disabled")
         self.btn_copy_to_task.configure(state="normal" if doc["exists"] else "disabled")
         self.btn_rename_doc.configure(state="normal" if doc["exists"] else "disabled")
+        if not doc["exists"]:
+            self.btn_relink_doc.configure(state="normal")
+            self.btn_relink_doc.pack(side="right", padx=(0, 3))
+        else:
+            self.btn_relink_doc.configure(state="disabled")
+            self.btn_relink_doc.pack_forget()
         self.btn_del_doc.configure(state="normal")
+        self._pdf_view_mode = "auto"
+        self._pdf_page_idx = 0
+        self._pdf_total_pages = 0
         self.btn_save_meta.configure(state="normal")
         self.btn_reindex_one.configure(state="normal" if doc["exists"] else "disabled")
 
@@ -15504,8 +16243,11 @@ class LibraryDialog(ctk.CTkToplevel):
         self.lbl_doc_name.configure(text="Документ не выбран")
         self.lbl_doc_sub.configure(text="Выберите файл слева или добавьте новый документ в Библиотеку.")
         for b in (self.btn_open_file, self.btn_open_folder, self.btn_go_task, self.btn_copy_to_task,
-                  self.btn_rename_doc, self.btn_del_doc, self.btn_save_meta, self.btn_reindex_one, self.btn_copy_preview):
+                  self.btn_rename_doc, self.btn_relink_doc, self.btn_del_doc, self.btn_save_meta,
+                  self.btn_reindex_one, self.btn_copy_preview):
             b.configure(state="disabled")
+        self.btn_relink_doc.pack_forget()
+        self._hide_preview_nav_bars()
         self.preview_img_lbl.grid_forget()
         self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
         self.preview_text_box.configure(state="normal")
@@ -15513,16 +16255,26 @@ class LibraryDialog(ctk.CTkToplevel):
         self.preview_text_box.configure(state="disabled")
         self.lbl_preview_info.configure(text="")
 
+    def _hide_preview_nav_bars(self) -> None:
+        self._match_positions = []
+        self._match_idx = -1
+        self.match_nav_bar.grid_forget()
+        self.pdf_nav_bar.grid_forget()
+
     def _render_preview(self, doc: dict[str, Any]) -> None:
         self._preview_photo_ref = None
+        self._hide_preview_nav_bars()
+
         if not doc["exists"]:
             self.preview_img_lbl.grid_forget()
             self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
             self._set_preview_text(
-                f"Файл отсутствует на диске:\n{doc['abs_path']}\n\nВозможно, он был удалён или перемещён вручную вне программы.",
+                f"Файл отсутствует на диске:\n{doc['abs_path']}\n\n"
+                "Возможно, он был удалён или перемещён вручную вне программы.\n"
+                "Нажмите кнопку «Перепривязать» вверху справа, чтобы указать новый путь к файлу без потери его тегов, реквизитов и аннотации.",
                 highlight_query="",
             )
-            self.lbl_preview_info.configure(text="Файл не найден")
+            self.lbl_preview_info.configure(text="Файл не найден — доступно перепривязывание")
             self.btn_copy_preview.configure(state="disabled")
             return
 
@@ -15532,7 +16284,7 @@ class LibraryDialog(ctk.CTkToplevel):
                 pil_img = _PILImage.open(doc["abs_path"])
                 orig_w, orig_h = pil_img.size
                 pil_copy = pil_img.convert("RGBA")
-                pil_copy.thumbnail((420, 420))
+                pil_copy.thumbnail((460, 480))
                 dw, dh = pil_copy.size
                 ctk_img = ctk.CTkImage(light_image=pil_copy, dark_image=pil_copy, size=(dw, dh))
                 self._preview_photo_ref = ctk_img
@@ -15545,12 +16297,8 @@ class LibraryDialog(ctk.CTkToplevel):
             except Exception:
                 pass
 
-        # 2. Текстовый предпросмотр (DOCX, PDF через pypdf, XLSX, ODT, RTF, TXT, HTML и др.)
-        self.preview_img_lbl.grid_forget()
-        self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
-
+        # 2. Ленивая индексация для текстовых и PDF-документов
         if not doc["is_indexed"]:
-            # Ленивая автоиндексация при первом просмотре старого документа
             self.parent_app.db.index_document(doc["source"], doc["doc_id"], force=False)
             fresh = self.parent_app.db.get_library_document(doc["source"], doc["doc_id"])
             if fresh is not None:
@@ -15562,6 +16310,55 @@ class LibraryDialog(ctk.CTkToplevel):
                         break
 
         raw_text = doc.get("content_text") or ""
+        is_pdf = (doc["ext"] == ".pdf")
+        has_pdfium = is_pypdfium2_available() and (_PILImage is not None)
+
+        # 3. Визуальный предпросмотр PDF-сканов и страниц PDF через pypdfium2 (v5.4)
+        want_visual_pdf = False
+        if is_pdf and has_pdfium:
+            if self._pdf_view_mode == "visual":
+                want_visual_pdf = True
+            elif self._pdf_view_mode == "auto" and not raw_text.strip():
+                want_visual_pdf = True
+
+        if want_visual_pdf:
+            try:
+                self.update_idletasks()
+                box_w = max(360, int(self.preview_holder.winfo_width()) - 24)
+                box_h = max(380, int(self.preview_holder.winfo_height()) - 24)
+                pil_page, total_pages = render_pdf_page_image(
+                    doc["abs_path"],
+                    page_index=self._pdf_page_idx,
+                    max_width=min(640, box_w),
+                    max_height=min(760, box_h),
+                )
+                self._pdf_total_pages = total_pages
+                self._pdf_page_idx = max(0, min(total_pages - 1, self._pdf_page_idx))
+                dw, dh = pil_page.size
+                ctk_img = ctk.CTkImage(light_image=pil_page, dark_image=pil_page, size=(dw, dh))
+                self._preview_photo_ref = ctk_img
+                self.preview_text_box.grid_forget()
+                self.preview_img_lbl.configure(image=ctk_img, text="")
+                self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+
+                self._show_pdf_nav_bar(
+                    visual_active=True,
+                    has_text=bool(raw_text.strip()),
+                    total_pages=total_pages,
+                )
+                scan_tag = "PDF-скан" if not raw_text.strip() else "PDF (визуальный вид)"
+                self.lbl_preview_info.configure(
+                    text=f"{scan_tag} • Стр. {self._pdf_page_idx + 1} из {total_pages} ({doc['file_size_label']})"
+                )
+                self.btn_copy_preview.configure(state="disabled")
+                return
+            except Exception:
+                pass
+
+        # 4. Текстовый предпросмотр (DOCX, PDF через pypdf, XLSX, ODT, RTF, TXT, HTML и др.)
+        self.preview_img_lbl.grid_forget()
+        self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
+
         q = self.entry_search.get().strip()
         if raw_text.strip():
             preview_limit = 45000
@@ -15572,18 +16369,32 @@ class LibraryDialog(ctk.CTkToplevel):
             hit_info = f" • Совпадений: {hits}" if (q and hits > 0) else ""
             self.lbl_preview_info.configure(text=f"Текстовый предпросмотр ({len(raw_text):,} симв.){hit_info}")
             self.btn_copy_preview.configure(state="normal")
+            if is_pdf and has_pdfium:
+                if self._pdf_total_pages <= 0:
+                    self._pdf_total_pages = get_pdf_page_count(doc["abs_path"])
+                self._show_pdf_nav_bar(
+                    visual_active=False,
+                    has_text=True,
+                    total_pages=max(1, self._pdf_total_pages),
+                )
         else:
-            if doc["ext"] == ".pdf" and not is_pypdf_available():
+            if is_pdf and not is_pypdf_available() and not has_pdfium:
                 msg = (
-                    "Для извлечения текста и предпросмотра PDF требуется библиотека pypdf.\n"
-                    "Установите её командой: pip install pypdf (или пересоберите .exe через build_exe.bat v5.2).\n\n"
+                    "Для предпросмотра PDF требуются библиотеки pypdf и pypdfium2.\n"
+                    "Установите их командой: pip install pypdf pypdfium2 (или пересоберите .exe через build_exe.bat v5.4).\n\n"
                     "Нажмите «Открыть», чтобы просмотреть PDF в системной программе."
                 )
-            elif doc["ext"] == ".pdf":
+            elif is_pdf and not has_pdfium:
                 msg = (
-                    "В данном PDF-файле отсутствует встроенный текстовый слой (вероятно, это графический скан).\n"
-                    "Вы можете добавить краткое содержание и теги на вкладке «Каталог и реквизиты» для быстрого поиска,\n"
-                    "либо нажать «Открыть» для просмотра оригинала."
+                    "В данном PDF-файле отсутствует текстовый слой (это графический скан).\n"
+                    "Для визуального просмотра сканов прямо в Библиотеке установите pypdfium2 (pip install pypdfium2) "
+                    "или пересоберите .exe через build_exe.bat v5.4.\n\n"
+                    "Нажмите «Открыть» для просмотра оригинала."
+                )
+            elif is_pdf:
+                msg = (
+                    "Не удалось отрисовать страницы данного PDF-файла (возможно, файл защищён паролем или повреждён).\n"
+                    "Нажмите «Открыть», чтобы открыть файл в системной программе."
                 )
             else:
                 msg = (
@@ -15594,6 +16405,48 @@ class LibraryDialog(ctk.CTkToplevel):
             self.lbl_preview_info.configure(text="Нет текстового слоя")
             self.btn_copy_preview.configure(state="disabled")
 
+    def _show_pdf_nav_bar(self, visual_active: bool, has_text: bool, total_pages: int) -> None:
+        self.pdf_nav_bar.grid(row=0, column=2, sticky="e")
+        if visual_active:
+            self.btn_pdf_prev.pack(side="left", padx=(3, 2), pady=2)
+            self.lbl_pdf_page.pack(side="left", padx=2)
+            self.btn_pdf_next.pack(side="left", padx=(2, 4), pady=2)
+            self.lbl_pdf_page.configure(text=f"Стр. {self._pdf_page_idx + 1} / {max(1, total_pages)}")
+            self.btn_pdf_prev.configure(state="normal" if self._pdf_page_idx > 0 else "disabled")
+            self.btn_pdf_next.configure(state="normal" if self._pdf_page_idx < total_pages - 1 else "disabled")
+            if has_text:
+                self.btn_pdf_toggle.configure(text="Вид: Текст", state="normal")
+                self.btn_pdf_toggle.pack(side="left", padx=(0, 3), pady=2)
+            else:
+                self.btn_pdf_toggle.pack_forget()
+        else:
+            self.btn_pdf_prev.pack_forget()
+            self.lbl_pdf_page.pack_forget()
+            self.btn_pdf_next.pack_forget()
+            self.btn_pdf_toggle.configure(text=f"Вид: Скан ({total_pages} стр.)", state="normal")
+            self.btn_pdf_toggle.pack(side="left", padx=3, pady=2)
+
+    def _pdf_prev_page(self) -> None:
+        if self._selected_doc and self._pdf_page_idx > 0:
+            self._pdf_page_idx -= 1
+            self._pdf_view_mode = "visual"
+            self._render_preview(self._selected_doc)
+
+    def _pdf_next_page(self) -> None:
+        if self._selected_doc and self._pdf_page_idx < self._pdf_total_pages - 1:
+            self._pdf_page_idx += 1
+            self._pdf_view_mode = "visual"
+            self._render_preview(self._selected_doc)
+
+    def _toggle_pdf_preview_mode(self) -> None:
+        if not self._selected_doc or self._selected_doc["ext"] != ".pdf":
+            return
+        if self._pdf_view_mode == "visual":
+            self._pdf_view_mode = "text"
+        else:
+            self._pdf_view_mode = "visual"
+        self._render_preview(self._selected_doc)
+
     def _set_preview_text(self, text: str, highlight_query: str = "") -> int:
         tb = self.preview_text_box
         inner = tb._textbox
@@ -15601,7 +16454,10 @@ class LibraryDialog(ctk.CTkToplevel):
         tb.delete("1.0", "end")
         tb.insert("1.0", text)
         inner.tag_remove("lib_hit", "1.0", "end")
-        hits = 0
+        inner.tag_remove("lib_hit_cur", "1.0", "end")
+        self._match_positions = []
+        self._match_idx = -1
+
         if highlight_query:
             is_light = self.parent_app.appearance_mode == "Light"
             inner.tag_configure(
@@ -15609,24 +16465,55 @@ class LibraryDialog(ctk.CTkToplevel):
                 background="#fde047" if is_light else "#ca8a04",
                 foreground="#0f172a" if is_light else "#ffffff",
             )
+            inner.tag_configure(
+                "lib_hit_cur",
+                background="#f97316" if is_light else "#ea580c",
+                foreground="#ffffff",
+            )
             start_idx = "1.0"
-            first_match: Optional[str] = None
             while True:
                 pos = inner.search(highlight_query, start_idx, stopindex="end", nocase=True)
                 if not pos:
                     break
                 end_pos = f"{pos}+{len(highlight_query)}c"
                 inner.tag_add("lib_hit", pos, end_pos)
-                if first_match is None:
-                    first_match = pos
-                hits += 1
+                self._match_positions.append((pos, end_pos))
                 start_idx = end_pos
-                if hits >= 200:
+                if len(self._match_positions) >= 300:
                     break
-            if first_match is not None:
-                inner.see(first_match)
+
         tb.configure(state="disabled")
-        return hits
+        if self._match_positions:
+            self.match_nav_bar.grid(row=0, column=0, sticky="w", padx=(0, 6))
+            self._focus_match(0)
+        else:
+            self.match_nav_bar.grid_forget()
+        return len(self._match_positions)
+
+    def _focus_match(self, idx: int) -> None:
+        if not self._match_positions:
+            return
+        total = len(self._match_positions)
+        idx = idx % total
+        self._match_idx = idx
+        start_p, end_p = self._match_positions[idx]
+        tb = self.preview_text_box
+        inner = tb._textbox
+        tb.configure(state="normal")
+        inner.tag_remove("lib_hit_cur", "1.0", "end")
+        inner.tag_add("lib_hit_cur", start_p, end_p)
+        inner.tag_raise("lib_hit_cur", "lib_hit")
+        inner.see(start_p)
+        tb.configure(state="disabled")
+        self.lbl_match_pos.configure(text=f"{idx + 1} из {total}")
+
+    def _goto_next_match(self) -> None:
+        if self._match_positions:
+            self._focus_match(self._match_idx + 1)
+
+    def _goto_prev_match(self) -> None:
+        if self._match_positions:
+            self._focus_match(self._match_idx - 1)
 
     def _copy_preview_text(self) -> None:
         txt = self.preview_text_box.get("1.0", "end-1c").strip()
@@ -15801,6 +16688,37 @@ class LibraryDialog(ctk.CTkToplevel):
                     self.parent_app._load_task_into_detail(orig_tid)
             self.parent_app._set_status(f"Файл переименован в «{updated_doc['filename']}».")
         _LibraryRenameDialog(self, self.parent_app, self._selected_doc, on_renamed=_after_rename)
+
+    def _relink_selected_doc(self) -> None:
+        if not self._selected_doc:
+            return
+        doc = self._selected_doc
+        new_path = filedialog.askopenfilename(
+            parent=self,
+            title=f"Укажите новое расположение файла «{doc['filename']}»",
+        )
+        if not new_path:
+            return
+        try:
+            updated = self.parent_app.db.relink_library_document(doc["source"], doc["doc_id"], new_path)
+            self._selected_uid = updated["uid"]
+            self._reload_all(preserve_selection=True)
+            if doc["source"] == "task" and doc["task_id"] is not None:
+                self.parent_app._refresh_all(keep_selection_id=self.parent_app.current_task_id)
+                if self.parent_app.current_task_id == doc["task_id"]:
+                    self.parent_app._load_task_into_detail(doc["task_id"])
+            self.parent_app._set_status(
+                f"Файл перепривязан: «{updated['filename']}» (все теги и реквизиты сохранены)."
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка перепривязки файла", str(exc), parent=self)
+
+    def _open_duplicates_wizard(self) -> None:
+        _LibraryDuplicatesWizardDialog(
+            self,
+            self.parent_app,
+            on_cleaned=lambda: self._reload_all(preserve_selection=True),
+        )
 
     def _compare_checked_docs(self) -> None:
         checked_docs = [d for d in self._docs if d["uid"] in self._checked_uids]

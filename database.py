@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import secrets
 import html
+import io
 import http.client
 import json
 import os
@@ -39,7 +40,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.3"
+APP_VERSION: str = "5.4"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -327,12 +328,206 @@ def classify_file_ext_group(filename: str) -> str:
 
 
 def is_pypdf_available() -> bool:
-    """Возвращает True, если установлена библиотека pypdf для индексации и предпросмотра PDF."""
+    """Возвращает True, если установлена библиотека pypdf для индексации, предпросмотра и склейки PDF."""
     try:
         import pypdf  # noqa: F401
         return True
     except ImportError:
         return False
+
+
+def is_pypdfium2_available() -> bool:
+    """Возвращает True, если установлена библиотека pypdfium2 для визуального предпросмотра PDF-сканов."""
+    try:
+        import pypdfium2  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def get_pdf_page_count(file_path: str) -> int:
+    """Возвращает количество страниц PDF-файла (через pypdfium2 или pypdf)."""
+    if not file_path or not os.path.isfile(file_path):
+        return 0
+    try:
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(file_path)
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(file_path).pages)
+    except Exception:
+        return 0
+
+
+def render_pdf_page_image(
+    file_path: str,
+    page_index: int = 0,
+    max_width: int = 560,
+    max_height: int = 640,
+) -> tuple[Any, int]:
+    """
+    Рендерит одну страницу PDF (0-based) в изображение Pillow с помощью pypdfium2 (v5.4).
+    Возвращает кортеж (PIL.Image, total_pages). Сразу закрывает документ, чтобы не блокировать файл в Windows.
+    """
+    if not file_path or not os.path.isfile(file_path):
+        raise FileNotFoundError(f"PDF-файл не найден: {file_path}")
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(file_path)
+    try:
+        total = len(doc)
+        if total <= 0:
+            raise ValueError("PDF-файл не содержит страниц.")
+        idx = max(0, min(total - 1, int(page_index)))
+        page = doc[idx]
+        try:
+            pw, ph = page.get_size()
+            pw = max(1.0, float(pw))
+            ph = max(1.0, float(ph))
+            fit_scale = min(max_width / pw, max_height / ph)
+            render_scale = max(0.5, min(2.0, fit_scale * 1.4))
+            bitmap = page.render(scale=render_scale)
+            try:
+                pil_img = bitmap.to_pil().convert("RGBA")
+            finally:
+                try:
+                    bitmap.close()
+                except Exception:
+                    pass
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
+        pil_img.thumbnail((max_width, max_height))
+        return pil_img, total
+    finally:
+        doc.close()
+
+
+def merge_documents_to_pdf(
+    file_paths: list[str],
+    output_pdf_path: str,
+) -> dict[str, Any]:
+    """
+    Объединяет список PDF-файлов и графических сканов (PNG/JPG/WEBP/BMP/GIF/TIFF)
+    в один многостраничный PDF-файл с помощью pypdf и Pillow (v5.4).
+    Файлы неподдерживаемых форматов (например, .docx) пропускаются и фиксируются в skipped_files.
+    """
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError as exc:
+        raise RuntimeError(
+            "Для склейки PDF требуется библиотека pypdf (pip install pypdf)."
+        ) from exc
+
+    try:
+        from PIL import Image as _PilImg, ImageOps as _PilOps
+    except ImportError:
+        _PilImg = None
+        _PilOps = None
+
+    writer = PdfWriter()
+    merged_files = 0
+    total_pages = 0
+    skipped_files: list[str] = []
+
+    for fpath in file_paths:
+        if not fpath or not os.path.isfile(fpath):
+            skipped_files.append(os.path.basename(fpath or ""))
+            continue
+        ext = os.path.splitext(fpath)[1].lower()
+        if ext == ".pdf":
+            try:
+                reader = PdfReader(fpath)
+                if getattr(reader, "is_encrypted", False):
+                    try:
+                        reader.decrypt("")
+                    except Exception:
+                        skipped_files.append(os.path.basename(fpath))
+                        continue
+                pages_added = 0
+                for page in reader.pages:
+                    writer.add_page(page)
+                    pages_added += 1
+                if pages_added > 0:
+                    merged_files += 1
+                    total_pages += pages_added
+                else:
+                    skipped_files.append(os.path.basename(fpath))
+            except Exception:
+                skipped_files.append(os.path.basename(fpath))
+        elif ext in IMAGE_PREVIEW_EXTS and _PilImg is not None:
+            try:
+                with _PilImg.open(fpath) as im:
+                    n_frames = getattr(im, "n_frames", 1)
+                    frames_rgb: list[Any] = []
+                    for fr_i in range(max(1, int(n_frames))):
+                        try:
+                            im.seek(fr_i)
+                        except EOFError:
+                            break
+                        frame = im.copy()
+                        if _PilOps is not None:
+                            try:
+                                frame = _PilOps.exif_transpose(frame)
+                            except Exception:
+                                pass
+                        if frame.mode in ("RGBA", "LA", "P"):
+                            rgba = frame.convert("RGBA")
+                            bg = _PilImg.new("RGB", rgba.size, (255, 255, 255))
+                            bg.paste(rgba, mask=rgba.split()[3])
+                            frame = bg
+                        else:
+                            frame = frame.convert("RGB")
+                        frames_rgb.append(frame)
+                    if not frames_rgb:
+                        skipped_files.append(os.path.basename(fpath))
+                        continue
+                    buf = io.BytesIO()
+                    if len(frames_rgb) == 1:
+                        frames_rgb[0].save(buf, format="PDF", resolution=150.0)
+                    else:
+                        frames_rgb[0].save(
+                            buf,
+                            format="PDF",
+                            resolution=150.0,
+                            save_all=True,
+                            append_images=frames_rgb[1:],
+                        )
+                    buf.seek(0)
+                    img_reader = PdfReader(buf)
+                    for page in img_reader.pages:
+                        writer.add_page(page)
+                        total_pages += 1
+                    merged_files += 1
+            except Exception:
+                skipped_files.append(os.path.basename(fpath))
+        else:
+            skipped_files.append(os.path.basename(fpath))
+
+    if total_pages == 0:
+        raise ValueError(
+            "Среди выбранных документов нет PDF-файлов или изображений-сканов для склейки в единый PDF."
+        )
+
+    abs_out = os.path.abspath(output_pdf_path)
+    os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    with open(abs_out, "wb") as out_f:
+        writer.write(out_f)
+
+    return {
+        "path": abs_out,
+        "merged_files": merged_files,
+        "total_pages": total_pages,
+        "skipped_files": skipped_files,
+    }
 
 
 def _strip_rtf_to_text(raw_bytes: bytes) -> str:
@@ -6397,6 +6592,8 @@ class DatabaseManager:
         only_favorites: bool = False,
         only_duplicates: bool = False,
         only_missing: bool = False,
+        only_missing_requisites: bool = False,
+        only_scans_no_text: bool = False,
         sort_by: str = "added_desc",
     ) -> list[dict[str, Any]]:
         """
@@ -6423,6 +6620,10 @@ class DatabaseManager:
             if only_duplicates and not item["is_duplicate"]:
                 continue
             if only_missing and item["exists"]:
+                continue
+            if only_missing_requisites and (item["doc_number"] and item["doc_date"]):
+                continue
+            if only_scans_no_text and not (item["exists"] and item["ext"] == ".pdf" and not item["has_text"]):
                 continue
 
             if doc_type and doc_type != "Все":
@@ -6515,11 +6716,15 @@ class DatabaseManager:
         favorites = 0
         duplicates = 0
         missing = 0
+        missing_requisites = 0
+        scans_no_text = 0
         unindexed = 0
         total_size = 0
+        dup_shas: dict[str, list[int]] = {}
 
         for it in all_docs:
-            total_size += int(it["file_size"] or 0)
+            f_sz = int(it["file_size"] or 0)
+            total_size += f_sz
             if it["source"] == "task":
                 from_tasks += 1
             else:
@@ -6528,8 +6733,14 @@ class DatabaseManager:
                 favorites += 1
             if it["is_duplicate"]:
                 duplicates += 1
+                if it["sha256"]:
+                    dup_shas.setdefault(it["sha256"], []).append(f_sz)
             if not it["exists"]:
                 missing += 1
+            if not (it["doc_number"] and it["doc_date"]):
+                missing_requisites += 1
+            if it["exists"] and it["ext"] == ".pdf" and not it["has_text"]:
+                scans_no_text += 1
             if it["exists"] and not it["is_indexed"]:
                 unindexed += 1
 
@@ -6551,13 +6762,21 @@ class DatabaseManager:
             for tg in it["tags_list"]:
                 by_tag[tg] = by_tag.get(tg, 0) + 1
 
+        dup_groups_cnt = len(dup_shas)
+        dup_extra_bytes = sum(sum(szs[1:]) for szs in dup_shas.values() if len(szs) > 1)
+
         return {
             "total": len(all_docs),
             "from_tasks": from_tasks,
             "standalone": standalone,
             "favorites": favorites,
             "duplicates": duplicates,
+            "duplicate_groups": dup_groups_cnt,
+            "duplicate_extra_bytes": dup_extra_bytes,
+            "duplicate_extra_label": format_file_size(dup_extra_bytes),
             "missing": missing,
+            "missing_requisites": missing_requisites,
+            "scans_no_text": scans_no_text,
             "unindexed": unindexed,
             "total_size": total_size,
             "total_size_label": format_file_size(total_size),
@@ -6981,6 +7200,143 @@ class DatabaseManager:
                     )
 
         return self.get_library_document(src_norm, int(doc_id)) or doc
+
+    def relink_library_document(
+        self,
+        source: str,
+        doc_id: int,
+        new_source_file_path: str,
+    ) -> dict[str, Any]:
+        """
+        Перепривязывает отсутствующий (или перемещённый) файл документа Библиотеки к новому файлу на диске (v5.4):
+          - копирует выбранный файл в attachments/task_<id>/ или attachments/library/;
+          - обновляет filename, rel_path, размер, SHA-256 и текстовый индекс;
+          - полностью сохраняет вид документа, адресата, №/дату, теги, аннотацию и статус Избранного;
+          - для вложений задач добавляет запись в журнал хода работы.
+        """
+        doc = self.get_library_document(source, doc_id)
+        if doc is None:
+            raise ValueError("Выбранный документ не найден в Библиотеке.")
+        if not new_source_file_path or not os.path.isfile(new_source_file_path):
+            raise FileNotFoundError(f"Указанный файл не найден на диске:\n{new_source_file_path}")
+
+        src_norm = "library" if doc["source"] == "library" else "task"
+        dest_dir = (
+            self.get_library_attachments_dir(ensure_exists=True)
+            if src_norm == "library"
+            else self.get_task_attachments_dir(int(doc["task_id"]), ensure_exists=True)
+        )
+        old_name = doc["filename"]
+        orig_new_name = os.path.basename(new_source_file_path)
+        stem, ext = os.path.splitext(orig_new_name)
+
+        if _same_path(os.path.dirname(new_source_file_path), dest_dir):
+            candidate_name = orig_new_name
+            dest_path = os.path.abspath(new_source_file_path)
+        else:
+            candidate_name = orig_new_name
+            dest_path = os.path.join(dest_dir, candidate_name)
+            if os.path.exists(dest_path) and not _same_path(dest_path, new_source_file_path):
+                ts_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+                candidate_name = f"{stem}_{ts_suffix}{ext}"
+                dest_path = os.path.join(dest_dir, candidate_name)
+                cnt = 1
+                while os.path.exists(dest_path):
+                    candidate_name = f"{stem}_{ts_suffix}_{cnt}{ext}"
+                    dest_path = os.path.join(dest_dir, candidate_name)
+                    cnt += 1
+            if not _same_path(dest_path, new_source_file_path):
+                shutil.copy2(new_source_file_path, dest_path)
+
+        rel_path = os.path.relpath(dest_path, self.base_dir).replace("\\", "/")
+        extracted_txt, _st = extract_document_text(dest_path)
+        try:
+            f_size = int(os.path.getsize(dest_path))
+            f_mtime = float(os.path.getmtime(dest_path))
+            f_sha = _sha256_file(dest_path)
+        except OSError:
+            f_size, f_mtime, f_sha = 0, 0.0, ""
+
+        ts_now = now_ru_str()
+        ts_sec = now_ru_sec_str()
+        with self._connect() as conn:
+            if src_norm == "library":
+                conn.execute(
+                    """
+                    UPDATE library_documents
+                    SET filename = ?, rel_path = ?, file_size = ?, sha256 = ?,
+                        content_text = ?, indexed_mtime = ?, indexed_size = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (candidate_name, rel_path, f_size, f_sha, extracted_txt, f_mtime, f_size, ts_sec, int(doc_id)),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE attachments
+                    SET filename = ?, rel_path = ?, file_size = ?, sha256 = ?,
+                        content_text = ?, indexed_mtime = ?, indexed_size = ?
+                    WHERE id = ?
+                    """,
+                    (candidate_name, rel_path, f_size, f_sha, extracted_txt, f_mtime, f_size, int(doc_id)),
+                )
+                if doc["task_id"] is not None:
+                    conn.execute(
+                        "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                        (int(doc["task_id"]), f"Перепривязан файл документа: «{old_name}» -> «{candidate_name}».", ts_now),
+                    )
+                    conn.execute(
+                        "UPDATE tasks SET updated_at = ? WHERE id = ?",
+                        (ts_sec, int(doc["task_id"])),
+                    )
+
+        return self.get_library_document(src_norm, int(doc_id)) or doc
+
+    def get_library_duplicate_groups(self) -> list[dict[str, Any]]:
+        """
+        Группирует дубликаты Библиотеки по точному совпадению SHA-256 (v5.4) для Мастера очистки дубликатов.
+        Внутри каждой группы сначала идут вложения задач (приоритет сохранения), затем общие документы Библиотеки.
+        """
+        dups = self.get_library_documents(only_duplicates=True, sort_by="dup_group")
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for d in dups:
+            sha = d.get("sha256") or ""
+            if not sha:
+                continue
+            grouped.setdefault(sha, []).append(d)
+
+        groups: list[dict[str, Any]] = []
+        for sha, items in grouped.items():
+            if len(items) < 2:
+                continue
+            items.sort(
+                key=lambda x: (
+                    0 if x["exists"] else 1,
+                    0 if x["source"] == "task" else 1,
+                    0 if (x["doc_number"] or x["summary"] or x["is_favorite"]) else 1,
+                    x["added_at_sort"],
+                    x["doc_id"],
+                )
+            )
+            f_sz = max(int(x["file_size"] or 0) for x in items)
+            reclaim = sum(int(x["file_size"] or 0) for x in items[1:])
+            standalone_extra = sum(1 for x in items[1:] if x["source"] == "library")
+            groups.append(
+                {
+                    "sha256": sha,
+                    "sha_short": sha[:12],
+                    "count": len(items),
+                    "file_size": f_sz,
+                    "file_size_label": format_file_size(f_sz),
+                    "reclaimable_bytes": reclaim,
+                    "reclaimable_label": format_file_size(reclaim),
+                    "standalone_extra_count": standalone_extra,
+                    "primary_name": items[0]["filename"],
+                    "docs": items,
+                }
+            )
+        groups.sort(key=lambda g: (-g["reclaimable_bytes"], -g["count"], g["primary_name"].casefold()))
+        return groups
 
     @staticmethod
     def _highlight_inline_diff(old_line: str, new_line: str) -> tuple[str, str]:
@@ -7502,10 +7858,12 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         output_path: str,
         mode: str = "zip",
         dossier_title: str = "Досье документов",
+        merge_pdf: bool = False,
     ) -> dict[str, Any]:
         """
-        Собирает выбранные документы в единый пакет «Досье» (.zip архив или папку)
-        с автоматической печатной описью (Опись_документов.html и Опись_документов.xlsx).
+        Собирает выбранные документы в единый пакет «Досье» (.zip архив, папку или единый объединённый PDF)
+        с автоматической печатной описью (Опись_документов.html и Опись_документов.xlsx)
+        и опциональной склейкой всех PDF и сканов в «Досье_объединённое.pdf» (v5.4).
         """
         if not items:
             raise ValueError("Выберите хотя бы один документ для сборки досье.")
@@ -7535,8 +7893,27 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         if not entries:
             raise ValueError("Ни один из выбранных файлов не найден на диске.")
 
-        inv_html = self._build_dossier_inventory_html(entries, dossier_title)
         abs_out = os.path.abspath(output_path)
+        entry_paths = [e["doc"]["abs_path"] for e in entries]
+
+        if mode == "pdf":
+            mres = merge_documents_to_pdf(entry_paths, abs_out)
+            return {
+                "path": mres["path"],
+                "files_count": mres["merged_files"],
+                "skipped_missing": skipped_missing,
+                "inventory_html": "",
+                "merged_pdf_path": mres["path"],
+                "merged_pdf_pages": mres["total_pages"],
+                "merged_pdf_files": mres["merged_files"],
+                "merged_pdf_skipped": mres["skipped_files"],
+            }
+
+        inv_html = self._build_dossier_inventory_html(entries, dossier_title)
+        merged_pdf_pages = 0
+        merged_pdf_files = 0
+        merged_pdf_skipped: list[str] = []
+        merged_pdf_path = ""
 
         if mode == "folder":
             os.makedirs(abs_out, exist_ok=True)
@@ -7547,11 +7924,25 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 hf.write(inv_html)
             xlsx_out = os.path.join(abs_out, "Опись_документов.xlsx")
             self._build_dossier_inventory_xlsx(entries, dossier_title, xlsx_out)
+            if merge_pdf:
+                pdf_out = os.path.join(abs_out, "Досье_объединённое.pdf")
+                try:
+                    mres = merge_documents_to_pdf(entry_paths, pdf_out)
+                    merged_pdf_path = mres["path"]
+                    merged_pdf_pages = mres["total_pages"]
+                    merged_pdf_files = mres["merged_files"]
+                    merged_pdf_skipped = mres["skipped_files"]
+                except ValueError:
+                    merged_pdf_skipped = [os.path.basename(p) for p in entry_paths]
             return {
                 "path": abs_out,
                 "files_count": len(entries),
                 "skipped_missing": skipped_missing,
                 "inventory_html": html_out,
+                "merged_pdf_path": merged_pdf_path,
+                "merged_pdf_pages": merged_pdf_pages,
+                "merged_pdf_files": merged_pdf_files,
+                "merged_pdf_skipped": merged_pdf_skipped,
             }
 
         os.makedirs(os.path.dirname(abs_out), exist_ok=True)
@@ -7561,11 +7952,24 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 hf.write(inv_html)
             xlsx_tmp = os.path.join(tmp_d, "Опись_документов.xlsx")
             has_xlsx = self._build_dossier_inventory_xlsx(entries, dossier_title, xlsx_tmp)
+            pdf_tmp = os.path.join(tmp_d, "Досье_объединённое.pdf")
+            has_merged_pdf = False
+            if merge_pdf:
+                try:
+                    mres = merge_documents_to_pdf(entry_paths, pdf_tmp)
+                    has_merged_pdf = os.path.isfile(pdf_tmp)
+                    merged_pdf_pages = mres["total_pages"]
+                    merged_pdf_files = mres["merged_files"]
+                    merged_pdf_skipped = mres["skipped_files"]
+                except ValueError:
+                    merged_pdf_skipped = [os.path.basename(p) for p in entry_paths]
 
             with zipfile.ZipFile(abs_out, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(html_tmp, arcname="Опись_документов.html", compress_type=zipfile.ZIP_DEFLATED)
                 if has_xlsx and os.path.isfile(xlsx_tmp):
                     zf.write(xlsx_tmp, arcname="Опись_документов.xlsx", compress_type=zipfile.ZIP_DEFLATED)
+                if has_merged_pdf:
+                    zf.write(pdf_tmp, arcname="Досье_объединённое.pdf", compress_type=zipfile.ZIP_STORED)
                 for e in entries:
                     zf.write(
                         e["doc"]["abs_path"],
@@ -7577,6 +7981,10 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             "files_count": len(entries),
             "skipped_missing": skipped_missing,
             "inventory_html": "",
+            "merged_pdf_path": "Досье_объединённое.pdf" if merged_pdf_pages > 0 else "",
+            "merged_pdf_pages": merged_pdf_pages,
+            "merged_pdf_files": merged_pdf_files,
+            "merged_pdf_skipped": merged_pdf_skipped,
         }
 
     # -------------------------------------------------------------------------
