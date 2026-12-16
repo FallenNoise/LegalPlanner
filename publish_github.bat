@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.4"
+if not defined APP_VERSION set "APP_VERSION=5.5"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.5" goto :write_v55_msg
 if "%APP_VERSION%"=="5.4" goto :write_v54_msg
 if "%APP_VERSION%"=="5.3" goto :write_v53_msg
 if "%APP_VERSION%"=="5.2" goto :write_v52_msg
@@ -109,6 +110,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v55_msg
+echo Release v5.5: Library Rich Preview and Legacy .doc support (pure-Python OLE2/CFBF + PieceTable .doc parser, formatted preview for DOCX/DOC/PDF/RTF/ODT/XLSX, visual PDF original default, A4 HTML sheet preview and optional MS Word 1:1 render)> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.5:>> "%COMMIT_MSG_FILE%"
+echo - feat(library,doc): add pure-Python legacy .doc support (_parse_ole2_streams, _extract_ole2_doc_raw_stream_text, _extract_doc_text) with magic-byte auto-detection (OLE2 MS-DOC PieceTable CP1251/UTF-16LE, RTF-as-.doc, DOCX-as-.doc, HTML/XML-as-.doc, Word 6/95 fallback), full-text indexing, search, auto-requisites and Diff support>> "%COMMIT_MSG_FILE%"
+echo - feat(library,preview): add universal rich document formatter (extract_document_rich_blocks) for DOCX (styles, numbering, alignment, indents, bold/italic/underline/strike, sizes, colors, highlights, tables), PDF (pypdf visitor_text geometry/fonts + original pypdfium2 pages by default when not searching), DOC, RTF, ODT and XLSX>> "%COMMIT_MSG_FILE%"
+echo - feat(library,ui): add persistent "Формат: Вкл / Текст" toggle (library_preview_formatted) with contrast-safe theme color adaptation and F3/Shift+F3 match navigation inside formatted preview, printable "Лист A4" HTML preview (export_rich_preview_html) and optional Windows "Как в Word" 1:1 render (convert_word_to_pdf_cached)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.5, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v54_msg

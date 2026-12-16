@@ -22,6 +22,8 @@ import re
 import shutil
 import socket
 import sqlite3
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -40,7 +42,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.4"
+APP_VERSION: str = "5.5"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -683,7 +685,7 @@ def _extract_pdf_text(file_path: str, max_chars: int) -> tuple[str, str]:
 def extract_document_text(file_path: str, max_chars: int = 250_000) -> tuple[str, str]:
     """
     Универсально извлекает текст из документа для полнотекстового поиска и предпросмотра.
-    Поддерживает: .pdf (pypdf), .docx, .odt, .xlsx/.xlsm, .rtf, .txt/.csv/.md/.html/.xml/.json.
+    Поддерживает: .pdf (pypdf), .docx, .doc (OLE2/RTF/Word), .odt, .xlsx/.xlsm, .rtf, .txt/.csv/.md/.html/.xml/.json.
     """
     if not file_path or not os.path.isfile(file_path):
         return "", "missing"
@@ -698,6 +700,8 @@ def extract_document_text(file_path: str, max_chars: int = 250_000) -> tuple[str
         if ext == ".docx":
             txt = _extract_docx_text(file_path, max_chars).strip()
             return (txt, "ok") if txt else ("", "no_text")
+        if ext == ".doc":
+            return _extract_doc_text(file_path, max_chars)
         if ext == ".odt":
             txt = _extract_odt_text(file_path, max_chars).strip()
             return (txt, "ok") if txt else ("", "no_text")
@@ -729,6 +733,1474 @@ def extract_document_text(file_path: str, max_chars: int = 250_000) -> tuple[str
     except Exception:
         return "", "error"
 
+
+
+# =============================================================================
+# Поддержка legacy .doc (OLE2/CFBF + PieceTable), форматированный предпросмотр
+# и экспорт «Лист A4 (HTML)» (v5.5)
+# =============================================================================
+
+_OLE2_MAGIC: bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+_WORD_HIGHLIGHT_MAP: dict[str, str] = {
+    "yellow": "#fef08a",
+    "green": "#bbf7d0",
+    "cyan": "#a5f3fc",
+    "magenta": "#f5d0fe",
+    "blue": "#bfdbfe",
+    "red": "#fecaca",
+    "darkYellow": "#fde047",
+    "lightGray": "#e2e8f0",
+    "darkGray": "#cbd5e1",
+}
+
+
+def _parse_ole2_streams(raw: bytes) -> dict[str, bytes]:
+    """
+    Чистый Python-парсер контейнера Microsoft Compound File Binary Format (OLE2/CFBF)
+    для чтения потоков WordDocument / 1Table / 0Table из файлов .doc без сторонних библиотек (v5.5).
+    """
+    if len(raw) < 512 or raw[:8] != _OLE2_MAGIC:
+        return {}
+
+    sec_shift, mini_shift = struct.unpack_from("<HH", raw, 30)
+    sec_size = 1 << sec_shift if sec_shift in (9, 12) else 512
+    mini_sec_size = 1 << mini_shift if 3 <= mini_shift <= 9 else 64
+    num_fat_sectors = struct.unpack_from("<I", raw, 44)[0]
+    first_dir_sec = struct.unpack_from("<I", raw, 48)[0]
+    mini_cutoff = struct.unpack_from("<I", raw, 56)[0] or 4096
+    first_minifat_sec = struct.unpack_from("<I", raw, 60)[0]
+    num_minifat_secs = struct.unpack_from("<I", raw, 64)[0]
+    first_difat_sec = struct.unpack_from("<I", raw, 68)[0]
+    num_difat_secs = struct.unpack_from("<I", raw, 72)[0]
+
+    ENDOFCHAIN = 0xFFFFFFFE
+    FREESECT = 0xFFFFFFFF
+    MAXREGSECT = 0xFFFFFFFA
+
+    def _read_sector(sid: int) -> bytes:
+        off = (sid + 1) * sec_size
+        if off < 0 or off >= len(raw):
+            return b""
+        return raw[off : off + sec_size]
+
+    # 1. DIFAT -> список номеров секторов FAT
+    difat: list[int] = list(struct.unpack_from("<109I", raw, 76))
+    cur_difat = first_difat_sec
+    visited_difat: set[int] = set()
+    for _ in range(min(num_difat_secs, 4096)):
+        if cur_difat > MAXREGSECT or cur_difat in visited_difat:
+            break
+        visited_difat.add(cur_difat)
+        sec = _read_sector(cur_difat)
+        if len(sec) < sec_size:
+            break
+        cnt = sec_size // 4
+        entries = struct.unpack_from(f"<{cnt}I", sec, 0)
+        difat.extend(entries[:-1])
+        cur_difat = entries[-1]
+
+    fat_secs = [s for s in difat[: max(num_fat_sectors, 1)] if s <= MAXREGSECT]
+    fat: list[int] = []
+    for fsid in fat_secs:
+        sec = _read_sector(fsid)
+        if len(sec) < sec_size:
+            sec = sec.ljust(sec_size, b"\xff")
+        fat.extend(struct.unpack_from(f"<{sec_size // 4}I", sec, 0))
+
+    if not fat:
+        return {}
+
+    def _read_chain(start_sec: int, max_bytes: Optional[int] = None) -> bytes:
+        out = bytearray()
+        cur = start_sec
+        seen: set[int] = set()
+        while cur <= MAXREGSECT and cur < len(fat) and cur not in seen:
+            seen.add(cur)
+            out.extend(_read_sector(cur))
+            if max_bytes is not None and len(out) >= max_bytes:
+                break
+            cur = fat[cur]
+        return bytes(out[:max_bytes]) if max_bytes is not None else bytes(out)
+
+    # 2. Каталог потоков (Directory entries, по 128 байт)
+    dir_bytes = _read_chain(first_dir_sec, max_bytes=4 * 1024 * 1024)
+    entries_list: list[dict[str, Any]] = []
+    for off in range(0, len(dir_bytes) - 127, 128):
+        name_len = struct.unpack_from("<H", dir_bytes, off + 64)[0]
+        obj_type = dir_bytes[off + 66]
+        if obj_type == 0 or name_len < 2 or name_len > 64:
+            entries_list.append({"name": "", "type": 0, "start": ENDOFCHAIN, "size": 0})
+            continue
+        raw_name = dir_bytes[off : off + max(0, name_len - 2)]
+        try:
+            name = raw_name.decode("utf-16-le", errors="ignore")
+        except Exception:
+            name = ""
+        start_s = struct.unpack_from("<I", dir_bytes, off + 116)[0]
+        size_s = struct.unpack_from("<I", dir_bytes, off + 120)[0]
+        entries_list.append({"name": name, "type": obj_type, "start": start_s, "size": size_s})
+
+    if not entries_list:
+        return {}
+
+    # 3. MiniStream (в Root Entry) и MiniFAT
+    root_ent = entries_list[0]
+    ministream = b""
+    minifat: list[int] = []
+    if root_ent["type"] == 5 and root_ent["start"] <= MAXREGSECT and root_ent["size"] > 0:
+        ministream = _read_chain(root_ent["start"], max_bytes=min(root_ent["size"], 16 * 1024 * 1024))
+        if first_minifat_sec <= MAXREGSECT and num_minifat_secs > 0:
+            mf_bytes = _read_chain(first_minifat_sec, max_bytes=min(num_minifat_secs * sec_size, 2 * 1024 * 1024))
+            cnt_mf = len(mf_bytes) // 4
+            if cnt_mf > 0:
+                minifat = list(struct.unpack_from(f"<{cnt_mf}I", mf_bytes, 0))
+
+    def _read_mini_chain(start_ms: int, size_bytes: int) -> bytes:
+        if not ministream or not minifat:
+            return b""
+        out = bytearray()
+        cur = start_ms
+        seen: set[int] = set()
+        while cur <= MAXREGSECT and cur < len(minifat) and cur not in seen and len(out) < size_bytes:
+            seen.add(cur)
+            off = cur * mini_sec_size
+            out.extend(ministream[off : off + mini_sec_size])
+            cur = minifat[cur]
+        return bytes(out[:size_bytes])
+
+    streams: dict[str, bytes] = {}
+    wanted = {"WordDocument", "1Table", "0Table"}
+    for ent in entries_list:
+        if ent["type"] != 2 or not ent["name"]:
+            continue
+        if ent["name"] not in wanted:
+            continue
+        sz = min(int(ent["size"]), 32 * 1024 * 1024)
+        if sz <= 0:
+            streams[ent["name"]] = b""
+        elif sz < mini_cutoff and ent["start"] <= MAXREGSECT and ministream and minifat:
+            streams[ent["name"]] = _read_mini_chain(ent["start"], sz)
+        else:
+            streams[ent["name"]] = _read_chain(ent["start"], max_bytes=sz)
+    return streams
+
+
+def _clean_word_field_codes(raw_text: str) -> str:
+    """
+    Удаляет служебные инструкции полей MS Word (\x13 INSTR \x14 DISPLAY \x15),
+    сохраняя только видимый отображаемый текст (DISPLAY).
+    """
+    out: list[str] = []
+    # Стек состояний поля: 0 = читаем инструкцию (пропускаем), 1 = читаем видимый результат
+    field_stack: list[int] = []
+    for ch in raw_text:
+        if ch == "\x13":
+            field_stack.append(0)
+        elif ch == "\x14":
+            if field_stack:
+                field_stack[-1] = 1
+        elif ch == "\x15":
+            if field_stack:
+                field_stack.pop()
+        else:
+            if not field_stack or all(st == 1 for st in field_stack):
+                out.append(ch)
+    return "".join(out)
+
+
+def _extract_ole2_doc_raw_stream_text(raw: bytes, max_chars: int = 250_000) -> str:
+    """
+    Извлекает сырой текст (с маркерами \r, \x07, \x0c) из MS-DOC OLE2 через FIB + Clx + PlcPcd.
+    При нестандартной/старой структуре Word 6.0/95 безопасно откатывается на эвристику UTF-16LE/CP1251.
+    """
+    streams = _parse_ole2_streams(raw)
+    wd = streams.get("WordDocument", b"")
+    if len(wd) >= 0x1B0:
+        w_ident = struct.unpack_from("<H", wd, 0)[0]
+        flags = struct.unpack_from("<H", wd, 0x000A)[0]
+        tbl_name = "1Table" if (flags & 0x0200) else "0Table"
+        tbl = streams.get(tbl_name, b"")
+        ccp_text = struct.unpack_from("<I", wd, 0x004C)[0]
+        fc_clx = struct.unpack_from("<I", wd, 0x01A2)[0]
+        lcb_clx = struct.unpack_from("<I", wd, 0x01A6)[0]
+
+        if w_ident == 0xA5EC and tbl and lcb_clx >= 16 and fc_clx + lcb_clx <= len(tbl):
+            pos = fc_clx
+            end_clx = fc_clx + lcb_clx
+            while pos < end_clx and tbl[pos] == 0x01:
+                if pos + 3 > end_clx:
+                    break
+                cb_grpprl = struct.unpack_from("<H", tbl, pos + 1)[0]
+                pos += 3 + cb_grpprl
+            if pos + 5 <= end_clx and tbl[pos] == 0x02:
+                pcdt_lcb = struct.unpack_from("<I", tbl, pos + 1)[0]
+                plc_start = pos + 5
+                plc_end = min(end_clx, plc_start + pcdt_lcb)
+                n_pieces = (plc_end - plc_start - 4) // 12
+                if n_pieces > 0:
+                    cps = struct.unpack_from(f"<{n_pieces + 1}I", tbl, plc_start)
+                    pcd_base = plc_start + (n_pieces + 1) * 4
+                    pieces_out: list[str] = []
+                    total_cp = 0
+                    limit_cp = min(ccp_text if ccp_text > 0 else max_chars, max_chars)
+                    for i in range(n_pieces):
+                        cp_start, cp_end = cps[i], cps[i + 1]
+                        char_cnt = max(0, cp_end - cp_start)
+                        if char_cnt == 0:
+                            continue
+                        if cp_start >= limit_cp:
+                            break
+                        take_chars = min(char_cnt, limit_cp - cp_start)
+                        fc_comp = struct.unpack_from("<I", tbl, pcd_base + i * 8 + 2)[0]
+                        is_compressed = bool(fc_comp & 0x40000000)
+                        fc_raw = fc_comp & 0x3FFFFFFF
+                        if is_compressed:
+                            byte_off = fc_raw // 2
+                            chunk_b = wd[byte_off : byte_off + take_chars]
+                            pieces_out.append(chunk_b.decode("cp1251", errors="ignore"))
+                        else:
+                            byte_off = fc_raw
+                            chunk_b = wd[byte_off : byte_off + take_chars * 2]
+                            pieces_out.append(chunk_b.decode("utf-16-le", errors="ignore"))
+                        total_cp += take_chars
+                        if total_cp >= max_chars:
+                            break
+                    joined = _clean_word_field_codes("".join(pieces_out))
+                    if joined.strip():
+                        return joined[:max_chars]
+
+    # Резервный эвристический разбор для старых Word 6.0 / 95
+    scan_buf = wd if len(wd) > 512 else raw
+    utf16_runs: list[str] = []
+    try:
+        dec16 = scan_buf.decode("utf-16-le", errors="ignore")
+        for m in re.finditer(r"[А-ЯЁа-яёA-Za-z0-9№«»\"'\(\)\.,;:\-\s\r\n]{16,}", dec16):
+            seg = m.group(0).strip()
+            if sum(1 for ch in seg if ch.isalpha()) >= 8:
+                utf16_runs.append(seg)
+    except Exception:
+        pass
+    if utf16_runs:
+        return "\r".join(utf16_runs)[:max_chars]
+
+    cp_runs: list[str] = []
+    try:
+        dec1251 = scan_buf.decode("cp1251", errors="ignore")
+        for m in re.finditer(r"[А-ЯЁа-яё0-9№«»\"'\(\)\.,;:\- \t\r\n]{20,}", dec1251):
+            seg = m.group(0).strip()
+            if sum(1 for ch in seg if "а" <= ch.lower() <= "я" or ch.lower() == "ё") >= 8:
+                cp_runs.append(seg)
+    except Exception:
+        pass
+    return "\r".join(cp_runs)[:max_chars]
+
+
+def _normalize_doc_raw_to_plain(raw_stream_text: str) -> str:
+    """Преобразует сырой текст MS-DOC (с \r, \x07, \x0b, \x0c) в чистый структурированный текст."""
+    s = raw_stream_text.replace("\r\n", "\r").replace("\n", "\r")
+    s = s.replace("\x0b", "\n").replace("\x0c", "\r\r")
+    # Убираем служебные управляющие символы Word (кроме \r, \n, \t, \x07)
+    s = re.sub(r"[\x00-\x06\x08\x0e-\x1f]", "", s)
+
+    out_lines: list[str] = []
+    cur_cells: list[str] = []
+    for part in s.split("\r"):
+        if "\x07" in part:
+            # Ячейки таблицы в MS-DOC заканчиваются \x07; двойной \x07\x07 — конец строки таблицы
+            segs = part.split("\x07")
+            for seg in segs:
+                cleaned = " ".join(seg.split()).strip()
+                if cleaned:
+                    cur_cells.append(cleaned)
+            if cur_cells:
+                out_lines.append(" | ".join(cur_cells))
+                cur_cells = []
+        else:
+            if cur_cells:
+                out_lines.append(" | ".join(cur_cells))
+                cur_cells = []
+            cleaned = part.strip()
+            if cleaned:
+                out_lines.append(cleaned)
+    if cur_cells:
+        out_lines.append(" | ".join(cur_cells))
+    return "\n".join(out_lines)
+
+
+def _extract_doc_text(file_path: str, max_chars: int = 250_000) -> tuple[str, str]:
+    """
+    Универсально извлекает текст из файлов .doc (v5.5):
+      - определяет реальный формат по сигнатуре (RTF / DOCX / HTML / XML / бинарный OLE2 MS-DOC);
+      - работает на чистом Python без MS Word и сторонних библиотек.
+    """
+    with open(file_path, "rb") as f:
+        head = f.read(512)
+    if not head:
+        return "", "no_text"
+
+    head_strip = head.lstrip()
+    if head[:4] == b"PK\x03\x04":
+        txt = _extract_docx_text(file_path, max_chars).strip()
+        return (txt, "ok") if txt else ("", "no_text")
+    if head_strip.startswith(b"{\\rtf"):
+        with open(file_path, "rb") as f:
+            raw = f.read(6 * 1024 * 1024)
+        txt = _strip_rtf_to_text(raw)[:max_chars].strip()
+        return (txt, "ok") if txt else ("", "no_text")
+    low_h = head_strip[:256].lower()
+    if low_h.startswith((b"<?xml", b"<html", b"<!doctype", b"mime-version:")):
+        with open(file_path, "rb") as f:
+            raw = f.read(4 * 1024 * 1024)
+        decoded = ""
+        for enc in ("utf-8-sig", "utf-8", "cp1251", "latin-1"):
+            try:
+                decoded = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        decoded = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", decoded, flags=re.S | re.I)
+        decoded = html.unescape(re.sub(r"<[^>]+>", " ", decoded))
+        txt = "\n".join(" ".join(ln.split()) for ln in decoded.splitlines() if ln.strip())[:max_chars].strip()
+        return (txt, "ok") if txt else ("", "no_text")
+
+    with open(file_path, "rb") as f:
+        raw_all = f.read(24 * 1024 * 1024)
+    raw_stream = _extract_ole2_doc_raw_stream_text(raw_all, max_chars=max_chars)
+    txt = _normalize_doc_raw_to_plain(raw_stream)[:max_chars].strip()
+    return (txt, "ok") if txt else ("", "no_text")
+
+
+def _extract_docx_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """
+    Извлекает структурированное форматирование .docx (OOXML) с сохранением:
+      - стилей заголовков (Heading 1..3 / Title), наследования шрифта/жирности/выравнивания из styles.xml;
+      - нумерации и маркеров списков из numbering.xml;
+      - выравнивания (лево/центр/право/по ширине), красной строки, отступов, межстрочных интервалов;
+      - пофрагментных стилей (жирный, курсив, подчёркивание, зачёркивание, кегль, цвет, выделение);
+      - таблиц в точном порядке их расположения в документе.
+    """
+    W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+    def _w(local: str) -> str:
+        return f"{{{W_NS}}}{local}"
+
+    def _attr(elem: Any, local: str, default: str = "") -> str:
+        if elem is None:
+            return default
+        return str(elem.attrib.get(_w(local), elem.attrib.get(local, default)) or default)
+
+    def _on_off(elem: Any) -> Optional[bool]:
+        if elem is None:
+            return None
+        val = _attr(elem, "val", "").strip().lower()
+        if val in ("0", "false", "none", "off"):
+            return False
+        return True
+
+    def _twips_to_px(val_str: str, clamp_max: int = 72) -> int:
+        try:
+            px = int(round(int(val_str) / 18.0))
+            return max(0, min(clamp_max, px))
+        except (TypeError, ValueError):
+            return 0
+
+    def _parse_rpr(rpr: Any, base: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        st = dict(base) if base else {
+            "bold": False, "italic": False, "underline": False, "strike": False,
+            "size_pt": 11, "color": "", "highlight": "",
+        }
+        if rpr is None:
+            return st
+        b_el = rpr.find(_w("b"))
+        if b_el is not None:
+            st["bold"] = bool(_on_off(b_el))
+        i_el = rpr.find(_w("i"))
+        if i_el is not None:
+            st["italic"] = bool(_on_off(i_el))
+        u_el = rpr.find(_w("u"))
+        if u_el is not None:
+            u_val = _attr(u_el, "val", "single").lower()
+            st["underline"] = u_val not in ("none", "0", "false")
+        s_el = rpr.find(_w("strike"))
+        if s_el is not None:
+            st["strike"] = bool(_on_off(s_el))
+        sz_el = rpr.find(_w("sz"))
+        if sz_el is not None:
+            try:
+                pt = int(round(int(_attr(sz_el, "val", "22")) / 2.0))
+                st["size_pt"] = max(9, min(22, pt))
+            except ValueError:
+                pass
+        col_el = rpr.find(_w("color"))
+        if col_el is not None:
+            cval = _attr(col_el, "val", "").strip()
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", cval):
+                st["color"] = "#" + cval.upper()
+        hl_el = rpr.find(_w("highlight"))
+        if hl_el is not None:
+            hval = _attr(hl_el, "val", "").strip()
+            if hval in _WORD_HIGHLIGHT_MAP:
+                st["highlight"] = _WORD_HIGHLIGHT_MAP[hval]
+        return st
+
+    def _parse_ppr(ppr: Any, base: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        ps = dict(base) if base else {
+            "align": "left", "indent_first_px": 0, "indent_left_px": 0,
+            "space_before_px": 0, "space_after_px": 4, "heading_level": 0,
+        }
+        if ppr is None:
+            return ps
+        jc = ppr.find(_w("jc"))
+        if jc is not None:
+            v = _attr(jc, "val", "").lower()
+            if v in ("center", "right", "left"):
+                ps["align"] = v
+            elif v in ("both", "distribute"):
+                ps["align"] = "justify"
+        ind = ppr.find(_w("ind"))
+        if ind is not None:
+            fl = _attr(ind, "firstLine", "")
+            lf = _attr(ind, "left", "") or _attr(ind, "start", "")
+            if fl:
+                ps["indent_first_px"] = _twips_to_px(fl, clamp_max=48)
+            if lf:
+                ps["indent_left_px"] = _twips_to_px(lf, clamp_max=72)
+        sp = ppr.find(_w("spacing"))
+        if sp is not None:
+            sb = _attr(sp, "before", "")
+            sa = _attr(sp, "after", "")
+            if sb:
+                ps["space_before_px"] = _twips_to_px(sb, clamp_max=22)
+            if sa:
+                ps["space_after_px"] = _twips_to_px(sa, clamp_max=18)
+        return ps
+
+    styles_p: dict[str, dict[str, Any]] = {}
+    styles_r: dict[str, dict[str, Any]] = {}
+    num_fmt_by_id: dict[str, str] = {}
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+
+    with zipfile.ZipFile(file_path, "r") as zf:
+        names_set = set(zf.namelist())
+
+        # 1. Стили (styles.xml)
+        default_r = _parse_rpr(None)
+        if "word/styles.xml" in names_set:
+            try:
+                sroot = ET.fromstring(zf.read("word/styles.xml"))
+                doc_def = sroot.find(f".//{_w('rPrDefault')}/{_w('rPr')}")
+                if doc_def is not None:
+                    default_r = _parse_rpr(doc_def, default_r)
+                for st_el in sroot.findall(_w("style")):
+                    sid = _attr(st_el, "styleId", "")
+                    if not sid:
+                        continue
+                    sname_el = st_el.find(_w("name"))
+                    sname = _attr(sname_el, "val", sid).lower()
+                    p_info = _parse_ppr(st_el.find(_w("pPr")))
+                    r_info = _parse_rpr(st_el.find(_w("rPr")), default_r)
+                    # Распознаём заголовки Heading 1..3 / Заголовок 1..3 / Title
+                    m_h = re.search(r"(?:heading|заголовок)\s*([1-3])", sname)
+                    if m_h:
+                        lvl = int(m_h.group(1))
+                        p_info["heading_level"] = lvl
+                        r_info["bold"] = True
+                        r_info["size_pt"] = max(r_info["size_pt"], 16 - (lvl - 1) * 2)
+                        p_info["space_before_px"] = max(p_info["space_before_px"], 8)
+                    elif "title" in sname or "название" in sname:
+                        p_info["heading_level"] = 1
+                        r_info["bold"] = True
+                        r_info["size_pt"] = max(r_info["size_pt"], 16)
+                    styles_p[sid] = p_info
+                    styles_r[sid] = r_info
+            except Exception:
+                pass
+
+        # 2. Списки (numbering.xml)
+        if "word/numbering.xml" in names_set:
+            try:
+                nroot = ET.fromstring(zf.read("word/numbering.xml"))
+                abs_fmt: dict[str, str] = {}
+                for ab in nroot.findall(_w("abstractNum")):
+                    aid = _attr(ab, "abstractNumId", "")
+                    lvl0 = ab.find(_w("lvl"))
+                    nf = lvl0.find(_w("numFmt")) if lvl0 is not None else None
+                    if aid:
+                        abs_fmt[aid] = _attr(nf, "val", "bullet").lower()
+                for nm in nroot.findall(_w("num")):
+                    nid = _attr(nm, "numId", "")
+                    aref = nm.find(_w("abstractNumId"))
+                    aid = _attr(aref, "val", "")
+                    if nid and aid in abs_fmt:
+                        num_fmt_by_id[nid] = abs_fmt[aid]
+            except Exception:
+                pass
+
+        if "word/document.xml" not in names_set:
+            return {"blocks": [], "source_format": "docx", "has_formatting": False, "truncated": False, "page_count": 1}
+
+        droot = ET.fromstring(zf.read("word/document.xml"))
+        body = droot.find(_w("body"))
+        if body is None:
+            return {"blocks": [], "source_format": "docx", "has_formatting": False, "truncated": False, "page_count": 1}
+
+        num_counters: dict[str, int] = {}
+        page_num = 1
+
+        def _extract_para_block(p_el: Any) -> Optional[dict[str, Any]]:
+            nonlocal page_num
+            ppr = p_el.find(_w("pPr"))
+            sid = ""
+            if ppr is not None:
+                ps_el = ppr.find(_w("pStyle"))
+                sid = _attr(ps_el, "val", "")
+            p_style = _parse_ppr(ppr, styles_p.get(sid))
+            base_r = styles_r.get(sid, default_r)
+
+            list_prefix = ""
+            if ppr is not None:
+                num_pr = ppr.find(_w("numPr"))
+                if num_pr is not None:
+                    nid = _attr(num_pr.find(_w("numId")), "val", "")
+                    ilvl_s = _attr(num_pr.find(_w("ilvl")), "val", "0")
+                    ilvl = int(ilvl_s) if ilvl_s.isdigit() else 0
+                    if nid and nid != "0":
+                        fmt = num_fmt_by_id.get(nid, "bullet")
+                        if fmt == "bullet":
+                            list_prefix = "• "
+                        else:
+                            ck = f"{nid}:{ilvl}"
+                            num_counters[ck] = num_counters.get(ck, 0) + 1
+                            list_prefix = f"{num_counters[ck]}. "
+                        p_style["indent_left_px"] = max(p_style["indent_left_px"], 16 + ilvl * 14)
+
+            runs: list[dict[str, Any]] = []
+            has_page_break = False
+
+            for child in p_el:
+                ctag = child.tag
+                # Поддержка гиперссылок <w:hyperlink><w:r>...
+                r_nodes = child.findall(_w("r")) if ctag == _w("hyperlink") else ([child] if ctag == _w("r") else [])
+                for r_el in r_nodes:
+                    r_st = _parse_rpr(r_el.find(_w("rPr")), base_r)
+                    r_parts: list[str] = []
+                    for sub in r_el:
+                        stag = sub.tag
+                        if stag == _w("t") and sub.text:
+                            r_parts.append(sub.text)
+                        elif stag == _w("tab"):
+                            r_parts.append("    ")
+                        elif stag == _w("br"):
+                            if _attr(sub, "type", "").lower() == "page":
+                                has_page_break = True
+                            else:
+                                r_parts.append("\n")
+                    r_txt = "".join(r_parts)
+                    if r_txt:
+                        if (
+                            runs
+                            and runs[-1]["bold"] == r_st["bold"]
+                            and runs[-1]["italic"] == r_st["italic"]
+                            and runs[-1]["underline"] == r_st["underline"]
+                            and runs[-1]["strike"] == r_st["strike"]
+                            and runs[-1]["size_pt"] == r_st["size_pt"]
+                            and runs[-1]["color"] == r_st["color"]
+                            and runs[-1]["highlight"] == r_st["highlight"]
+                        ):
+                            runs[-1]["text"] += r_txt
+                        else:
+                            runs.append({"text": r_txt, **r_st})
+
+            if has_page_break and not runs:
+                page_num += 1
+                return {"kind": "page_break", "label": f"Страница {page_num}"}
+
+            full_p = "".join(r["text"] for r in runs)
+            if not full_p.strip():
+                return None
+
+            return {
+                "kind": "paragraph",
+                "align": p_style["align"],
+                "indent_first_px": p_style["indent_first_px"],
+                "indent_left_px": p_style["indent_left_px"],
+                "space_before_px": p_style["space_before_px"],
+                "space_after_px": p_style["space_after_px"],
+                "heading_level": p_style["heading_level"],
+                "list_prefix": list_prefix,
+                "runs": runs,
+            }
+
+        for child in body:
+            if len(blocks) >= max_blocks:
+                truncated = True
+                break
+            tag = child.tag
+            if tag == _w("p"):
+                pb = _extract_para_block(child)
+                if pb is not None:
+                    blocks.append(pb)
+            elif tag == _w("tbl"):
+                rows_data: list[list[str]] = []
+                for tr in child.findall(_w("tr")):
+                    row_cells: list[str] = []
+                    for tc in tr.findall(_w("tc")):
+                        cell_lines: list[str] = []
+                        for cp in tc.findall(_w("p")):
+                            t_str = "".join(
+                                (t.text or "") for t in cp.iter(_w("t"))
+                            ).strip()
+                            if t_str:
+                                cell_lines.append(t_str)
+                        row_cells.append(" ".join(cell_lines))
+                    if any(c.strip() for c in row_cells):
+                        rows_data.append(row_cells)
+                if rows_data:
+                    blocks.append({"kind": "table", "rows": rows_data, "has_header": len(rows_data) > 1})
+
+    return {
+        "blocks": blocks,
+        "source_format": "docx",
+        "has_formatting": bool(blocks),
+        "truncated": truncated,
+        "page_count": max(1, page_num),
+    }
+
+
+def _extract_pdf_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """
+    Извлекает структурированный форматированный текст из PDF с текстовым слоем (v5.5):
+      - использует координаты (x, y), размер шрифта и имя шрифта (Bold/Italic) через pypdf visitor_text;
+      - восстанавливает центрирование заголовков, правое выравнивание шапки (адресат), красную строку и разрывы страниц.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return {"blocks": [], "source_format": "pdf", "has_formatting": False, "truncated": False, "page_count": 0}
+
+    reader = PdfReader(file_path)
+    if getattr(reader, "is_encrypted", False):
+        try:
+            reader.decrypt("")
+        except Exception:
+            return {"blocks": [], "source_format": "pdf", "has_formatting": False, "truncated": False, "page_count": 0}
+
+    total_pages = len(reader.pages)
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+
+    for p_idx, page in enumerate(reader.pages, start=1):
+        if len(blocks) >= max_blocks:
+            truncated = True
+            break
+        if p_idx > 1:
+            blocks.append({"kind": "page_break", "label": f"Страница {p_idx} из {total_pages}"})
+
+        try:
+            page_w = float(page.mediabox.width) or 595.0
+        except Exception:
+            page_w = 595.0
+
+        spans: list[dict[str, Any]] = []
+
+        def _visitor(text: str, _cm: Any, tm: Any, font_dict: Any, font_size: Any) -> None:
+            if not text or not text.strip():
+                return
+            try:
+                x = float(tm[4])
+                y = float(tm[5])
+            except Exception:
+                x, y = 50.0, 0.0
+            try:
+                fs = float(font_size) if font_size else 11.0
+            except Exception:
+                fs = 11.0
+            if fs <= 1.0 or fs > 48.0:
+                fs = 11.0
+            fname = str(font_dict.get("/BaseFont", "") if font_dict else "").lower()
+            is_bold = any(k in fname for k in ("bold", "black", "heavy", "demi", "semibold", "-bd", "medi"))
+            is_italic = any(k in fname for k in ("italic", "oblique", "-it", "slant"))
+            spans.append(
+                {
+                    "x": x, "y": y, "fs": fs,
+                    "bold": is_bold, "italic": is_italic,
+                    "text": text.replace("\r", "").replace("\n", " "),
+                }
+            )
+
+        try:
+            page.extract_text(visitor_text=_visitor)
+        except Exception:
+            spans = []
+
+        if not spans:
+            # Резервный режим layout из pypdf
+            try:
+                lay_txt = (page.extract_text(extraction_mode="layout") or "").strip()
+            except Exception:
+                try:
+                    lay_txt = (page.extract_text() or "").strip()
+                except Exception:
+                    lay_txt = ""
+            if lay_txt:
+                for ln in lay_txt.splitlines():
+                    if len(blocks) >= max_blocks:
+                        truncated = True
+                        break
+                    if ln.strip():
+                        blocks.append(
+                            {
+                                "kind": "paragraph",
+                                "align": "left",
+                                "indent_first_px": 0,
+                                "indent_left_px": 0,
+                                "space_before_px": 0,
+                                "space_after_px": 2,
+                                "heading_level": 0,
+                                "list_prefix": "",
+                                "runs": [{"text": ln.rstrip(), "bold": False, "italic": False, "underline": False, "strike": False, "size_pt": 11, "color": "", "highlight": ""}],
+                            }
+                        )
+            continue
+
+        # Вычисляем базовый (медианный) размер шрифта и левое поле страницы
+        fs_sorted = sorted(s["fs"] for s in spans)
+        body_fs = fs_sorted[len(fs_sorted) // 2] if fs_sorted else 11.0
+        xs_left = sorted(s["x"] for s in spans if s["x"] > 5.0)
+        left_margin = xs_left[max(0, int(len(xs_left) * 0.12))] if xs_left else 55.0
+
+        # Группируем фрагменты в строки по координате Y (в PDF Y растёт снизу вверх)
+        spans.sort(key=lambda s: (-round(s["y"] / 3.0), s["x"]))
+        lines: list[dict[str, Any]] = []
+        for sp in spans:
+            if not lines or abs(lines[-1]["y"] - sp["y"]) > max(4.2, sp["fs"] * 0.45):
+                lines.append({"y": sp["y"], "x_min": sp["x"], "x_max": sp["x"] + len(sp["text"]) * sp["fs"] * 0.5, "fs": sp["fs"], "spans": [sp]})
+            else:
+                ln_obj = lines[-1]
+                ln_obj["spans"].append(sp)
+                ln_obj["x_min"] = min(ln_obj["x_min"], sp["x"])
+                ln_obj["x_max"] = max(ln_obj["x_max"], sp["x"] + len(sp["text"]) * sp["fs"] * 0.5)
+                ln_obj["fs"] = max(ln_obj["fs"], sp["fs"])
+
+        for idx_l, ln_obj in enumerate(lines):
+            if len(blocks) >= max_blocks:
+                truncated = True
+                break
+            ln_spans = sorted(ln_obj["spans"], key=lambda s: s["x"])
+            runs: list[dict[str, Any]] = []
+            prev_end_x: Optional[float] = None
+            for sp in ln_spans:
+                t_val = sp["text"]
+                if prev_end_x is not None and (sp["x"] - prev_end_x) > max(2.5, sp["fs"] * 0.25):
+                    if not t_val.startswith(" ") and runs and not runs[-1]["text"].endswith(" "):
+                        t_val = " " + t_val
+                prev_end_x = sp["x"] + len(sp["text"]) * sp["fs"] * 0.48
+                pt_sz = max(9, min(18, int(round(11.0 * (sp["fs"] / max(6.0, body_fs))))))
+                if (
+                    runs
+                    and runs[-1]["bold"] == sp["bold"]
+                    and runs[-1]["italic"] == sp["italic"]
+                    and runs[-1]["size_pt"] == pt_sz
+                ):
+                    runs[-1]["text"] += t_val
+                else:
+                    runs.append(
+                        {
+                            "text": t_val,
+                            "bold": sp["bold"],
+                            "italic": sp["italic"],
+                            "underline": False,
+                            "strike": False,
+                            "size_pt": pt_sz,
+                            "color": "",
+                            "highlight": "",
+                        }
+                    )
+            line_full = "".join(r["text"] for r in runs).strip()
+            if not line_full:
+                continue
+
+            # Определяем выравнивание строки по геометрии PDF
+            x_min = ln_obj["x_min"]
+            x_max = min(page_w - 20.0, ln_obj["x_max"])
+            center_x = (x_min + x_max) * 0.5
+            align = "left"
+            indent_first = 0
+            if x_min > page_w * 0.47:
+                align = "right"
+            elif (
+                x_min > left_margin + 32.0
+                and abs(center_x - page_w * 0.5) < page_w * 0.13
+                and len(line_full) < 88
+            ):
+                align = "center"
+            elif x_min > left_margin + 14.0 and x_min < page_w * 0.35:
+                indent_first = min(40, int(round((x_min - left_margin) * 0.9)))
+
+            h_lvl = 0
+            if ln_obj["fs"] >= body_fs * 1.28:
+                h_lvl = 1
+            elif ln_obj["fs"] >= body_fs * 1.12 and all(r["bold"] for r in runs):
+                h_lvl = 2
+
+            gap_before = 0
+            if idx_l > 0:
+                dy = lines[idx_l - 1]["y"] - ln_obj["y"]
+                if dy > ln_obj["fs"] * 1.65:
+                    gap_before = 6
+
+            blocks.append(
+                {
+                    "kind": "paragraph",
+                    "align": align,
+                    "indent_first_px": indent_first,
+                    "indent_left_px": 0,
+                    "space_before_px": gap_before,
+                    "space_after_px": 2,
+                    "heading_level": h_lvl,
+                    "list_prefix": "",
+                    "runs": runs,
+                }
+            )
+
+    return {
+        "blocks": blocks,
+        "source_format": "pdf",
+        "has_formatting": bool(blocks),
+        "truncated": truncated,
+        "page_count": max(1, total_pages),
+    }
+
+
+def _extract_rtf_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """Извлекает форматированные абзацы (жирный, курсив, подчёркивание, выравнивание, размер, таблицы) из RTF."""
+    with open(file_path, "rb") as f:
+        raw = f.read(6 * 1024 * 1024)
+    try:
+        data = raw.decode("latin-1", errors="ignore")
+    except Exception:
+        return {"blocks": [], "source_format": "rtf", "has_formatting": False, "truncated": False, "page_count": 1}
+
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+    state_stack: list[dict[str, Any]] = []
+    cur = {"bold": False, "italic": False, "underline": False, "strike": False, "size_pt": 11, "align": "left", "skip": False}
+    cur_runs: list[dict[str, Any]] = []
+    cur_row_cells: list[str] = []
+    pending_table_rows: list[list[str]] = []
+    skip_dests = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer", "listtable", "listoverridetable"}
+
+    def _append_text(s_txt: str) -> None:
+        if not s_txt or cur["skip"]:
+            return
+        if (
+            cur_runs
+            and cur_runs[-1]["bold"] == cur["bold"]
+            and cur_runs[-1]["italic"] == cur["italic"]
+            and cur_runs[-1]["underline"] == cur["underline"]
+            and cur_runs[-1]["size_pt"] == cur["size_pt"]
+        ):
+            cur_runs[-1]["text"] += s_txt
+        else:
+            cur_runs.append(
+                {
+                    "text": s_txt,
+                    "bold": cur["bold"],
+                    "italic": cur["italic"],
+                    "underline": cur["underline"],
+                    "strike": cur["strike"],
+                    "size_pt": cur["size_pt"],
+                    "color": "",
+                    "highlight": "",
+                }
+            )
+
+    def _flush_table() -> None:
+        nonlocal pending_table_rows, truncated
+        if pending_table_rows and len(blocks) < max_blocks:
+            blocks.append({"kind": "table", "rows": pending_table_rows, "has_header": len(pending_table_rows) > 1})
+        pending_table_rows = []
+
+    def _flush_para() -> None:
+        nonlocal cur_runs, truncated
+        if cur_runs:
+            txt = "".join(r["text"] for r in cur_runs).strip()
+            if txt:
+                _flush_table()
+                if len(blocks) < max_blocks:
+                    blocks.append(
+                        {
+                            "kind": "paragraph",
+                            "align": cur["align"],
+                            "indent_first_px": 0,
+                            "indent_left_px": 0,
+                            "space_before_px": 0,
+                            "space_after_px": 4,
+                            "heading_level": 1 if (cur["size_pt"] >= 14 and cur["bold"]) else 0,
+                            "list_prefix": "",
+                            "runs": cur_runs,
+                        }
+                    )
+                else:
+                    truncated = True
+        cur_runs = []
+
+    i = 0
+    n = len(data)
+    hex_buf = bytearray()
+
+    def _flush_hex() -> None:
+        if hex_buf:
+            _append_text(hex_buf.decode("cp1251", errors="ignore"))
+            hex_buf.clear()
+
+    while i < n and len(blocks) < max_blocks:
+        ch = data[i]
+        if ch == "{":
+            _flush_hex()
+            state_stack.append(dict(cur))
+            i += 1
+        elif ch == "}":
+            _flush_hex()
+            if state_stack:
+                cur = state_stack.pop()
+            i += 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                break
+            nxt = data[i + 1]
+            if nxt == "'":
+                if i + 3 < n:
+                    try:
+                        hex_buf.append(int(data[i + 2 : i + 4], 16))
+                    except ValueError:
+                        pass
+                    i += 4
+                else:
+                    i += 2
+                continue
+            _flush_hex()
+            if nxt in ("\\", "{", "}"):
+                _append_text(nxt)
+                i += 2
+            elif nxt == "*":
+                cur["skip"] = True
+                i += 2
+            elif nxt == "~":
+                _append_text(" ")
+                i += 2
+            elif nxt in ("\r", "\n"):
+                _flush_para()
+                i += 2
+            elif nxt.isalpha():
+                j = i + 1
+                while j < n and data[j].isalpha():
+                    j += 1
+                word = data[i + 1 : j]
+                k = j
+                if k < n and data[k] == "-":
+                    k += 1
+                while k < n and data[k].isdigit():
+                    k += 1
+                param_s = data[j:k]
+                i = k + (1 if k < n and data[k] == " " else 0)
+                param = int(param_s) if param_s and (param_s.isdigit() or (param_s.startswith("-") and param_s[1:].isdigit())) else None
+
+                if word in skip_dests:
+                    cur["skip"] = True
+                elif word == "b":
+                    cur["bold"] = (param != 0)
+                elif word == "i":
+                    cur["italic"] = (param != 0)
+                elif word == "ul":
+                    cur["underline"] = (param != 0)
+                elif word == "ulnone":
+                    cur["underline"] = False
+                elif word == "strike":
+                    cur["strike"] = (param != 0)
+                elif word == "fs" and param is not None:
+                    cur["size_pt"] = max(9, min(20, int(round(param / 2.0))))
+                elif word == "qc":
+                    cur["align"] = "center"
+                elif word == "qr":
+                    cur["align"] = "right"
+                elif word == "ql":
+                    cur["align"] = "left"
+                elif word == "qj":
+                    cur["align"] = "justify"
+                elif word == "pard":
+                    cur["align"] = "left"
+                elif word == "plain":
+                    cur["bold"] = False
+                    cur["italic"] = False
+                    cur["underline"] = False
+                    cur["strike"] = False
+                    cur["size_pt"] = 11
+                elif word in ("par", "line"):
+                    _flush_para()
+                elif word == "tab":
+                    _append_text("    ")
+                elif word == "cell":
+                    cell_txt = " ".join("".join(r["text"] for r in cur_runs).split()).strip()
+                    cur_row_cells.append(cell_txt)
+                    cur_runs = []
+                elif word == "row":
+                    if cur_row_cells:
+                        pending_table_rows.append(cur_row_cells)
+                        cur_row_cells = []
+                elif word == "u" and param is not None:
+                    code = param + 65536 if param < 0 else param
+                    try:
+                        _append_text(chr(code))
+                    except ValueError:
+                        pass
+                    if i < n and data[i] == "?":
+                        i += 1
+            else:
+                i += 2
+        elif ch in ("\r", "\n"):
+            _flush_hex()
+            i += 1
+        else:
+            _flush_hex()
+            _append_text(ch)
+            i += 1
+
+    _flush_hex()
+    _flush_para()
+    _flush_table()
+    return {"blocks": blocks, "source_format": "rtf", "has_formatting": bool(blocks), "truncated": truncated, "page_count": 1}
+
+
+def _extract_doc_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """
+    Форматированное извлечение блоков из файлов .doc (v5.5):
+      - если .doc фактически является DOCX или RTF -> применяет полноценный форматированный парсер;
+      - для бинарного OLE2 MS-DOC -> сохраняет таблицы (\x07), разрывы страниц (\x0c), красную строку,
+        центрированные заголовки и правые шапки юридических писем/договоров.
+    """
+    with open(file_path, "rb") as f:
+        head = f.read(512)
+    if not head:
+        return {"blocks": [], "source_format": "doc", "has_formatting": False, "truncated": False, "page_count": 1}
+    head_s = head.lstrip()
+    if head[:4] == b"PK\x03\x04":
+        res = _extract_docx_rich_blocks(file_path, max_blocks=max_blocks)
+        res["source_format"] = "doc (docx)"
+        return res
+    if head_s.startswith(b"{\\rtf"):
+        res = _extract_rtf_rich_blocks(file_path, max_blocks=max_blocks)
+        res["source_format"] = "doc (rtf)"
+        return res
+
+    with open(file_path, "rb") as f:
+        raw_all = f.read(24 * 1024 * 1024)
+    raw_stream = _extract_ole2_doc_raw_stream_text(raw_all, max_chars=250_000)
+    if not raw_stream.strip():
+        return {"blocks": [], "source_format": "doc", "has_formatting": False, "truncated": False, "page_count": 1}
+
+    s = raw_stream.replace("\r\n", "\r").replace("\n", "\r").replace("\x0b", "\n")
+    s = re.sub(r"[\x00-\x06\x08\x0e-\x1f]", "", s)
+
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+    pending_tbl: list[list[str]] = []
+    page_num = 1
+    legal_title_re = re.compile(
+        r"^(?:ДОГОВОР|СОГЛАШЕНИЕ|ДОПОЛНИТЕЛЬНОЕ\s+СОГЛАШЕНИЕ|ПРИКАЗ|РАСПОРЯЖЕНИЕ|АКТ|ПРОТОКОЛ|УВЕДОМЛЕНИЕ|ПРЕТЕНЗИЯ|ИСКОВОЕ\s+ЗАЯВЛЕНИЕ|СПРАВКА|ЗАКЛЮЧЕНИЕ|ПИСЬМО|ПОЛОЖЕНИЕ|УСТАВ|ДОВЕРЕННОСТЬ)\b",
+        re.IGNORECASE,
+    )
+    right_hdr_re = re.compile(
+        r"^(?:УТВЕРЖДАЮ|СОГЛАСОВАНО|Директору|Руководителю|Генеральному\s+директору|Начальнику|Министру|В\s+Арбитражный\s+суд|Приложение\s*№?)\b",
+        re.IGNORECASE,
+    )
+
+    def _flush_tbl() -> None:
+        nonlocal pending_tbl
+        if pending_tbl and len(blocks) < max_blocks:
+            blocks.append({"kind": "table", "rows": pending_tbl, "has_header": len(pending_tbl) > 1})
+        pending_tbl = []
+
+    for part in s.split("\r"):
+        if len(blocks) >= max_blocks:
+            truncated = True
+            break
+        if "\x0c" in part:
+            _flush_tbl()
+            page_num += 1
+            blocks.append({"kind": "page_break", "label": f"Страница {page_num}"})
+            part = part.replace("\x0c", "")
+        if "\x07" in part:
+            cells = [" ".join(c.split()).strip() for c in part.split("\x07")]
+            while cells and not cells[-1]:
+                cells.pop()
+            if any(cells):
+                pending_tbl.append(cells)
+            continue
+
+        _flush_tbl()
+        txt = part.strip()
+        if not txt:
+            continue
+
+        align = "left"
+        bold = False
+        size_pt = 11
+        h_lvl = 0
+        indent_first = 0
+        space_before = 0
+
+        if len(txt) <= 95 and (legal_title_re.match(txt) or (txt.isupper() and sum(c.isalpha() for c in txt) >= 4)):
+            align = "center"
+            bold = True
+            size_pt = 13
+            h_lvl = 1
+            space_before = 6
+        elif len(blocks) < 6 and len(txt) <= 85 and right_hdr_re.match(txt):
+            align = "right"
+            bold = txt.upper().startswith(("УТВЕРЖДАЮ", "СОГЛАСОВАНО"))
+        elif re.match(r"^(?:\d+\.(?:\d+\.)*\s+|Раздел\s+\d+|Глава\s+\d+|Статья\s+\d+)", txt):
+            if len(txt) <= 90 and not txt.endswith("."):
+                bold = True
+                size_pt = 12
+                h_lvl = 2
+                space_before = 5
+            else:
+                indent_first = 20
+        elif len(txt) > 95:
+            indent_first = 22
+
+        blocks.append(
+            {
+                "kind": "paragraph",
+                "align": align,
+                "indent_first_px": indent_first,
+                "indent_left_px": 0,
+                "space_before_px": space_before,
+                "space_after_px": 4,
+                "heading_level": h_lvl,
+                "list_prefix": "",
+                "runs": [{"text": txt, "bold": bold, "italic": False, "underline": False, "strike": False, "size_pt": size_pt, "color": "", "highlight": ""}],
+            }
+        )
+
+    _flush_tbl()
+    return {
+        "blocks": blocks,
+        "source_format": "doc",
+        "has_formatting": bool(blocks),
+        "truncated": truncated,
+        "page_count": max(1, page_num),
+    }
+
+
+def _extract_odt_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """Извлекает форматированные заголовки, абзацы, списки и таблицы из .odt (OpenDocument Text)."""
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+    with zipfile.ZipFile(file_path, "r") as zf:
+        if "content.xml" not in zf.namelist():
+            return {"blocks": [], "source_format": "odt", "has_formatting": False, "truncated": False, "page_count": 1}
+        root = ET.fromstring(zf.read("content.xml"))
+        body_text = None
+        for el in root.iter():
+            if el.tag.split("}")[-1] == "text":
+                body_text = el
+                break
+        if body_text is None:
+            return {"blocks": [], "source_format": "odt", "has_formatting": False, "truncated": False, "page_count": 1}
+
+        for child in body_text:
+            if len(blocks) >= max_blocks:
+                truncated = True
+                break
+            tag = child.tag.split("}")[-1]
+            if tag == "h":
+                txt = "".join(child.itertext()).strip()
+                if txt:
+                    lvl_s = next((v for k, v in child.attrib.items() if k.endswith("outline-level")), "1")
+                    lvl = max(1, min(3, int(lvl_s))) if str(lvl_s).isdigit() else 1
+                    blocks.append(
+                        {
+                            "kind": "paragraph", "align": "left", "indent_first_px": 0, "indent_left_px": 0,
+                            "space_before_px": 6, "space_after_px": 4, "heading_level": lvl, "list_prefix": "",
+                            "runs": [{"text": txt, "bold": True, "italic": False, "underline": False, "strike": False, "size_pt": 16 - (lvl - 1) * 2, "color": "", "highlight": ""}],
+                        }
+                    )
+            elif tag == "p":
+                txt = "".join(child.itertext()).strip()
+                if txt:
+                    blocks.append(
+                        {
+                            "kind": "paragraph", "align": "left", "indent_first_px": 18 if len(txt) > 90 else 0, "indent_left_px": 0,
+                            "space_before_px": 0, "space_after_px": 4, "heading_level": 0, "list_prefix": "",
+                            "runs": [{"text": txt, "bold": False, "italic": False, "underline": False, "strike": False, "size_pt": 11, "color": "", "highlight": ""}],
+                        }
+                    )
+            elif tag == "list":
+                for li in child.iter():
+                    if li.tag.split("}")[-1] == "p" and len(blocks) < max_blocks:
+                        txt = "".join(li.itertext()).strip()
+                        if txt:
+                            blocks.append(
+                                {
+                                    "kind": "paragraph", "align": "left", "indent_first_px": 0, "indent_left_px": 18,
+                                    "space_before_px": 0, "space_after_px": 3, "heading_level": 0, "list_prefix": "• ",
+                                    "runs": [{"text": txt, "bold": False, "italic": False, "underline": False, "strike": False, "size_pt": 11, "color": "", "highlight": ""}],
+                                }
+                            )
+            elif tag == "table":
+                rows_d: list[list[str]] = []
+                for tr in child:
+                    if tr.tag.split("}")[-1] != "table-row":
+                        continue
+                    row_c: list[str] = []
+                    for tc in tr:
+                        if tc.tag.split("}")[-1] == "table-cell":
+                            row_c.append(" ".join("".join(tc.itertext()).split()))
+                    if any(row_c):
+                        rows_d.append(row_c)
+                if rows_d:
+                    blocks.append({"kind": "table", "rows": rows_d, "has_header": len(rows_d) > 1})
+
+    return {"blocks": blocks, "source_format": "odt", "has_formatting": bool(blocks), "truncated": truncated, "page_count": 1}
+
+
+def _extract_xlsx_rich_blocks(file_path: str, max_blocks: int = 120) -> dict[str, Any]:
+    """Извлекает листы Excel как заголовки и структурированные таблицы для форматированного предпросмотра."""
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        return {"blocks": [], "source_format": "xlsx", "has_formatting": False, "truncated": False, "page_count": 1}
+
+    blocks: list[dict[str, Any]] = []
+    truncated = False
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            blocks.append(
+                {
+                    "kind": "paragraph", "align": "left", "indent_first_px": 0, "indent_left_px": 0,
+                    "space_before_px": 6, "space_after_px": 4, "heading_level": 2, "list_prefix": "",
+                    "runs": [{"text": f"Лист: {sheet_name}", "bold": True, "italic": False, "underline": False, "strike": False, "size_pt": 13, "color": "", "highlight": ""}],
+                }
+            )
+            rows_data: list[list[str]] = []
+            for row in ws.iter_rows(values_only=True):
+                str_vals = [str(v).strip() if v is not None else "" for v in row]
+                while str_vals and not str_vals[-1]:
+                    str_vals.pop()
+                if any(str_vals):
+                    rows_data.append(str_vals[:14])
+                if len(rows_data) >= 120:
+                    truncated = True
+                    break
+            if rows_data:
+                blocks.append({"kind": "table", "rows": rows_data, "has_header": len(rows_data) > 1})
+    finally:
+        wb.close()
+    return {"blocks": blocks, "source_format": "xlsx", "has_formatting": bool(blocks), "truncated": truncated, "page_count": 1}
+
+
+def extract_document_rich_blocks(file_path: str, max_blocks: int = 650) -> dict[str, Any]:
+    """
+    Универсальный извлекатель структурированного форматирования для окна предпросмотра Библиотеки (v5.5).
+    Поддерживает: .docx, .doc, .pdf (с текстовым слоем), .rtf, .odt, .xlsx/.xlsm.
+    """
+    if not file_path or not os.path.isfile(file_path):
+        return {"blocks": [], "source_format": "", "has_formatting": False, "truncated": False, "page_count": 0}
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        if ext == ".docx":
+            return _extract_docx_rich_blocks(file_path, max_blocks=max_blocks)
+        if ext == ".doc":
+            return _extract_doc_rich_blocks(file_path, max_blocks=max_blocks)
+        if ext == ".pdf":
+            return _extract_pdf_rich_blocks(file_path, max_blocks=max_blocks)
+        if ext == ".rtf":
+            return _extract_rtf_rich_blocks(file_path, max_blocks=max_blocks)
+        if ext == ".odt":
+            return _extract_odt_rich_blocks(file_path, max_blocks=max_blocks)
+        if ext in (".xlsx", ".xlsm"):
+            return _extract_xlsx_rich_blocks(file_path, max_blocks=max_blocks)
+    except Exception:
+        pass
+    return {"blocks": [], "source_format": ext.lstrip("."), "has_formatting": False, "truncated": False, "page_count": 1}
+
+
+def export_rich_preview_html(
+    file_path: str,
+    output_html_path: str,
+    doc_title: str = "",
+) -> dict[str, Any]:
+    """
+    Генерирует печатный HTML-лист формата A4 с сохранением оригинального форматирования документа
+    (.docx, .doc, .pdf, .rtf, .odt, .xlsx) для просмотра в браузере или печати (v5.5).
+    """
+    model = extract_document_rich_blocks(file_path, max_blocks=2000)
+    blocks = model.get("blocks") or []
+    if not blocks:
+        raise ValueError("Не удалось извлечь форматированное содержимое документа.")
+
+    title_str = doc_title or os.path.basename(file_path)
+    body_parts: list[str] = []
+    for blk in blocks:
+        kind = blk.get("kind")
+        if kind == "page_break":
+            lbl = html.escape(str(blk.get("label") or "Новая страница"))
+            body_parts.append(f'<div class="page-sep"><span>{lbl}</span></div>')
+        elif kind == "table":
+            rows = blk.get("rows") or []
+            if not rows:
+                continue
+            max_cols = max(len(r) for r in rows)
+            t_html = ["<table class='doc-tbl'>"]
+            for r_i, row in enumerate(rows):
+                tag = "th" if (r_i == 0 and blk.get("has_header")) else "td"
+                cells = [f"<{tag}>{html.escape(row[c] if c < len(row) else '') or '&nbsp;'}</{tag}>" for c in range(max_cols)]
+                t_html.append("<tr>" + "".join(cells) + "</tr>")
+            t_html.append("</table>")
+            body_parts.append("".join(t_html))
+        elif kind == "paragraph":
+            align = blk.get("align", "left")
+            ind_f = int(blk.get("indent_first_px") or 0)
+            ind_l = int(blk.get("indent_left_px") or 0)
+            sb = int(blk.get("space_before_px") or 0)
+            sa = int(blk.get("space_after_px") or 4)
+            p_styles = [f"text-align:{align}", f"margin-top:{sb}px", f"margin-bottom:{sa}px"]
+            if ind_f > 0:
+                p_styles.append(f"text-indent:{ind_f}px")
+            if ind_l > 0:
+                p_styles.append(f"padding-left:{ind_l}px")
+            runs_html: list[str] = []
+            if blk.get("list_prefix"):
+                runs_html.append(f"<strong>{html.escape(blk['list_prefix'])}</strong>")
+            for r in blk.get("runs") or []:
+                esc = html.escape(r.get("text") or "").replace("\n", "<br>")
+                r_st: list[str] = []
+                if r.get("bold"):
+                    r_st.append("font-weight:700")
+                if r.get("italic"):
+                    r_st.append("font-style:italic")
+                dec = []
+                if r.get("underline"):
+                    dec.append("underline")
+                if r.get("strike"):
+                    dec.append("line-through")
+                if dec:
+                    r_st.append("text-decoration:" + " ".join(dec))
+                sz = int(r.get("size_pt") or 11)
+                if sz != 11:
+                    r_st.append(f"font-size:{sz}pt")
+                if r.get("color"):
+                    r_st.append(f"color:{r['color']}")
+                if r.get("highlight"):
+                    r_st.append(f"background:{r['highlight']};padding:0 2px")
+                runs_html.append(f'<span style="{";".join(r_st)}">{esc}</span>' if r_st else esc)
+            body_parts.append(f'<p style="{";".join(p_styles)}">{"".join(runs_html)}</p>')
+
+    doc_html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>{html.escape(title_str)} — Предпросмотр</title>
+<style>
+@page {{ size: A4 portrait; margin: 18mm 15mm 18mm 22mm; }}
+body {{ background: #e2e8f0; font-family: "Times New Roman", "Segoe UI", serif; font-size: 12pt; line-height: 1.42; color: #111827; margin: 0; padding: 20px; }}
+.bar {{ max-width: 820px; margin: 0 auto 12px auto; display: flex; justify-content: space-between; align-items: center; font-family: "Segoe UI", Arial, sans-serif; font-size: 12px; color: #334155; }}
+.btn {{ background: #1d4ed8; color: #fff; border: none; border-radius: 7px; padding: 7px 14px; font-weight: 600; cursor: pointer; }}
+.sheet {{ max-width: 820px; margin: 0 auto; background: #fff; padding: 48px 56px; box-shadow: 0 6px 26px rgba(15,23,42,.12); border-radius: 4px; }}
+p {{ margin: 0 0 6px 0; }}
+table.doc-tbl {{ width: 100%; border-collapse: collapse; margin: 10px 0 14px 0; font-size: 10.5pt; font-family: "Segoe UI", Arial, sans-serif; }}
+table.doc-tbl th, table.doc-tbl td {{ border: 1px solid #94a3b8; padding: 5px 8px; vertical-align: top; text-align: left; }}
+table.doc-tbl th {{ background: #f1f5f9; font-weight: 700; }}
+.page-sep {{ display: flex; align-items: center; text-align: center; color: #64748b; font-family: "Segoe UI", Arial, sans-serif; font-size: 10px; margin: 18px 0; }}
+.page-sep::before, .page-sep::after {{ content: ""; flex: 1; border-bottom: 1px dashed #cbd5e1; }}
+.page-sep span {{ padding: 0 10px; }}
+@media print {{ body {{ background: #fff; padding: 0; }} .bar {{ display: none; }} .sheet {{ box-shadow: none; padding: 0; max-width: none; }} }}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span><strong>{html.escape(title_str)}</strong> ({html.escape(model.get('source_format', '').upper())}) — Юридический планер v{html.escape(APP_VERSION)}</span>
+  <button class="btn" onclick="window.print()">Печать / PDF</button>
+</div>
+<div class="sheet">
+{"".join(body_parts)}
+</div>
+</body>
+</html>"""
+
+    abs_out = os.path.abspath(output_html_path)
+    os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    with open(abs_out, "w", encoding="utf-8") as f:
+        f.write(doc_html)
+    return {"path": abs_out, "blocks_count": len(blocks), "source_format": model.get("source_format", "")}
+
+
+def is_msword_com_available() -> bool:
+    """Проверяет, установлен ли Microsoft Word (Word.Application COM) на Windows для опционального 1:1 рендера."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Word.Application"):
+            return True
+    except Exception:
+        return False
+
+
+def convert_word_to_pdf_cached(file_path: str, cache_key: str = "") -> str:
+    """
+    Конвертирует .doc или .docx в PDF через установленный Microsoft Word (COM/PowerShell) в кэш %TEMP%
+    для 100% оригинального визуального просмотра (колонтитулы, таблицы, печати) через pypdfium2 (v5.5).
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("Режим «Как в Word» доступен только в Windows с установленным Microsoft Word.")
+    if not file_path or not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Файл не найден: {file_path}")
+    if not is_msword_com_available():
+        raise RuntimeError(
+            "Microsoft Word не обнаружен на этом компьютере.\n"
+            "Используйте встроенный режим «Формат» (работает без MS Word)."
+        )
+
+    cache_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_WordPdfCache")
+    os.makedirs(cache_dir, exist_ok=True)
+    key = cache_key or hashlib.sha256(
+        f"{os.path.abspath(file_path)}:{os.path.getmtime(file_path)}:{os.path.getsize(file_path)}".encode("utf-8")
+    ).hexdigest()[:20]
+    out_pdf = os.path.join(cache_dir, f"word_preview_{key}.pdf")
+    if os.path.isfile(out_pdf) and os.path.getsize(out_pdf) > 500:
+        return out_pdf
+
+    abs_in = os.path.abspath(file_path).replace("'", "''")
+    abs_out = os.path.abspath(out_pdf).replace("'", "''")
+    ps_script = (
+        "$ErrorActionPreference='Stop';"
+        "$w = New-Object -ComObject Word.Application;"
+        "$w.Visible = $false; $w.DisplayAlerts = 0;"
+        "try {"
+        f"  $d = $w.Documents.Open('{abs_in}', $false, $true, $false);"
+        f"  $d.ExportAsFixedFormat('{abs_out}', 17);"
+        "  $d.Close($false);"
+        "} finally { $w.Quit($false); }"
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        creationflags=creationflags,
+    )
+    if proc.returncode != 0 or not os.path.isfile(out_pdf):
+        err_msg = (proc.stderr or proc.stdout or "").strip()[:240]
+        raise RuntimeError(f"Не удалось выполнить рендер через Microsoft Word: {err_msg or 'неизвестная ошибка'}")
+    return out_pdf
 
 def guess_doc_type(
     filename: str,

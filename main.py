@@ -59,7 +59,11 @@ from database import (
     SyncCancelledError,
     abort_sync_cancel,
     add_business_days_ru,
+    convert_word_to_pdf_cached,
+    export_rich_preview_html,
+    extract_document_rich_blocks,
     get_pdf_page_count,
+    is_msword_com_available,
     is_pypdf_available,
     is_pypdfium2_available,
     merge_documents_to_pdf,
@@ -14738,10 +14742,16 @@ class LibraryDialog(ctk.CTkToplevel):
         self._preview_photo_ref: Any = None
         self._search_after_id: Optional[str] = None
 
-        # Навигация по совпадениям (F3 / Shift+F3) и визуальный просмотр PDF (pypdfium2)
+        # Навигация по совпадениям (F3 / Shift+F3), форматированный предпросмотр и PDF/Word-страницы (v5.5)
         self._match_positions: list[tuple[str, str]] = []
         self._match_idx: int = -1
-        self._pdf_view_mode: str = "auto"  # auto | visual | text
+        self._preview_formatted: bool = (
+            self.parent_app.db.get_setting("library_preview_formatted", "1").strip() != "0"
+        )
+        self._rich_cache: dict[str, dict[str, Any]] = {}
+        self._pdf_view_mode: str = "auto"  # auto | visual | text | word_visual
+        self._active_visual_pdf_path: Optional[str] = None
+        self._word_pdf_cache_path: Optional[str] = None
         self._pdf_page_idx: int = 0
         self._pdf_total_pages: int = 0
         self._lib_fonts: dict[str, ctk.CTkFont] = {
@@ -14906,7 +14916,7 @@ class LibraryDialog(ctk.CTkToplevel):
             command=lambda: self._start_indexing(force=False),
         )
         self.btn_index.pack(side="left", padx=(0, 4))
-        attach_tooltip(self.btn_index, "Индексировать текст документов (DOCX, PDF, XLSX, TXT, RTF, ODT)\nПозволяет искать слова внутри содержимого файлов и выявлять дубликаты по SHA-256")
+        attach_tooltip(self.btn_index, "Индексировать текст документов (DOCX, DOC, PDF, XLSX, TXT, RTF, ODT)\nПозволяет искать слова внутри содержимого файлов и выявлять дубликаты по SHA-256")
 
         btn_autocls = ctk.CTkButton(
             h_btns,
@@ -15378,25 +15388,55 @@ class LibraryDialog(ctk.CTkToplevel):
         )
         self.lbl_preview_info.grid(row=0, column=0, sticky="w")
 
-        self.btn_reindex_one = ctk.CTkButton(
-            p_top, text="Обновить", image=get_ui_icon("refresh", "slate", 12), compound="left",
-            width=88, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+        self.btn_fmt_toggle = ctk.CTkButton(
+            p_top, text="Формат: Вкл" if self._preview_formatted else "Формат: Текст",
+            width=92, height=24, corner_radius=6, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e8f1fc", "#172438") if self._preview_formatted else "transparent",
+            hover_color=("#d5e6fa", "#1e314d") if self._preview_formatted else palette["card_hover_bg"],
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e") if self._preview_formatted else palette["surface_border"],
+            text_color=("#1e40af", "#93c5fd") if self._preview_formatted else palette["muted_text"],
+            state="disabled", command=self._toggle_formatted_preview,
+        )
+        self.btn_fmt_toggle.grid(row=0, column=1, padx=(4, 3))
+        attach_tooltip(
+            self.btn_fmt_toggle,
+            "Переключить форматирование предпросмотра (DOCX, DOC, PDF, RTF, ODT, XLSX)\n"
+            "Вкл: заголовки, жирный/курсив/подчёркивание, выравнивание, отступы, таблицы и страницы PDF\n"
+            "Текст: компактный сплошной текст без форматирования",
+        )
+
+        self.btn_open_a4 = ctk.CTkButton(
+            p_top, text="Лист A4", image=get_ui_icon("print", "slate", 12), compound="left",
+            width=74, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
             fg_color="transparent", border_width=1, border_color=palette["surface_border"],
             text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
+            state="disabled", command=self._open_rich_a4_preview,
+        )
+        self.btn_open_a4.grid(row=0, column=2, padx=(0, 3))
+        attach_tooltip(self.btn_open_a4, "Открыть документ в браузере как печатный лист A4 с сохранением таблиц и форматирования")
+
+        self.btn_reindex_one = ctk.CTkButton(
+            p_top, text="", image=get_ui_icon("refresh", "slate", 12),
+            width=26, height=24, corner_radius=6,
+            fg_color="transparent", border_width=1, border_color=palette["surface_border"],
+            hover_color=palette["card_hover_bg"],
             state="disabled", command=self._reindex_selected,
         )
-        self.btn_reindex_one.grid(row=0, column=1, padx=(4, 4))
+        self.btn_reindex_one.grid(row=0, column=3, padx=(0, 3))
+        attach_tooltip(self.btn_reindex_one, "Принудительно переиндексировать текст и обновить предпросмотр файла")
 
         self.btn_copy_preview = ctk.CTkButton(
-            p_top, text="Копировать", image=get_ui_icon("copy", "slate", 12), compound="left",
-            width=92, height=24, corner_radius=6, font=ctk.CTkFont(size=10),
+            p_top, text="", image=get_ui_icon("copy", "slate", 12),
+            width=26, height=24, corner_radius=6,
             fg_color="transparent", border_width=1, border_color=palette["surface_border"],
-            text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
+            hover_color=palette["card_hover_bg"],
             state="disabled", command=self._copy_preview_text,
         )
-        self.btn_copy_preview.grid(row=0, column=2)
+        self.btn_copy_preview.grid(row=0, column=4)
+        attach_tooltip(self.btn_copy_preview, "Копировать текст из окна предпросмотра в буфер обмена")
 
-        # Строка 1: контекстная панель навигации по совпадениям (F3) и/или страницам PDF (pypdfium2)
+        # Строка 1: контекстная панель навигации по совпадениям (F3), страницам PDF и рендеру «Как в Word»
         p_nav = ctk.CTkFrame(tab, fg_color="transparent")
         p_nav.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
         p_nav.grid_columnconfigure(1, weight=1)
@@ -15450,15 +15490,29 @@ class LibraryDialog(ctk.CTkToplevel):
         self.btn_pdf_next.pack(side="left", padx=(2, 4), pady=2)
 
         self.btn_pdf_toggle = ctk.CTkButton(
-            self.pdf_nav_bar, text="Вид: Скан", width=78, height=22, corner_radius=5,
+            self.pdf_nav_bar, text="Вид: Оригинал", width=96, height=22, corner_radius=5,
             font=ctk.CTkFont(size=10, weight="bold"),
             fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
             text_color=("#ffffff", "#ffffff"), command=self._toggle_pdf_preview_mode,
         )
         self.btn_pdf_toggle.pack(side="left", padx=(0, 3), pady=2)
-        attach_tooltip(self.btn_pdf_toggle, "Переключить между визуальным просмотром страниц PDF (pypdfium2) и извлечённым текстом")
+        attach_tooltip(self.btn_pdf_toggle, "Переключить между оригинальными страницами (PDF/Word) и форматированным текстом")
 
-        # Контейнер предпросмотра (переключается между картинкой/PDF-сканом и текстом)
+        self.btn_word_visual = ctk.CTkButton(
+            p_nav, text="Как в Word", image=get_ui_icon("eye", "blue", 12), compound="left",
+            width=96, height=24, corner_radius=6, font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1, border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._render_word_as_pdf_pages,
+        )
+        attach_tooltip(
+            self.btn_word_visual,
+            "Показать .doc / .docx в точности как в Microsoft Word (1:1 страницы с печатями, полями и таблицами)\n"
+            "Использует установленный Microsoft Word (COM) и кэширует результат для мгновенного повторного открытия",
+        )
+
+        # Контейнер предпросмотра (переключается между картинкой/PDF-страницей и форматированным текстом)
         self.preview_holder = ctk.CTkFrame(tab, fg_color=palette["input_bg"], corner_radius=8, border_width=1, border_color=palette["input_border"])
         self.preview_holder.grid(row=2, column=0, sticky="nsew", padx=6, pady=(0, 6))
         self.preview_holder.grid_columnconfigure(0, weight=1)
@@ -16206,6 +16260,8 @@ class LibraryDialog(ctk.CTkToplevel):
             self.btn_relink_doc.pack_forget()
         self.btn_del_doc.configure(state="normal")
         self._pdf_view_mode = "auto"
+        self._active_visual_pdf_path = None
+        self._word_pdf_cache_path = None
         self._pdf_page_idx = 0
         self._pdf_total_pages = 0
         self.btn_save_meta.configure(state="normal")
@@ -16244,7 +16300,7 @@ class LibraryDialog(ctk.CTkToplevel):
         self.lbl_doc_sub.configure(text="Выберите файл слева или добавьте новый документ в Библиотеку.")
         for b in (self.btn_open_file, self.btn_open_folder, self.btn_go_task, self.btn_copy_to_task,
                   self.btn_rename_doc, self.btn_relink_doc, self.btn_del_doc, self.btn_save_meta,
-                  self.btn_reindex_one, self.btn_copy_preview):
+                  self.btn_reindex_one, self.btn_copy_preview, self.btn_fmt_toggle, self.btn_open_a4):
             b.configure(state="disabled")
         self.btn_relink_doc.pack_forget()
         self._hide_preview_nav_bars()
@@ -16260,10 +16316,152 @@ class LibraryDialog(ctk.CTkToplevel):
         self._match_idx = -1
         self.match_nav_bar.grid_forget()
         self.pdf_nav_bar.grid_forget()
+        self.btn_word_visual.grid_forget()
+
+    def _sync_fmt_toggle_style(self) -> None:
+        palette = self.parent_app._get_palette()
+        if self._preview_formatted:
+            self.btn_fmt_toggle.configure(
+                text="Формат: Вкл",
+                fg_color=("#e8f1fc", "#172438"),
+                hover_color=("#d5e6fa", "#1e314d"),
+                border_color=("#9ebce4", "#304a6e"),
+                text_color=("#1e40af", "#93c5fd"),
+            )
+        else:
+            self.btn_fmt_toggle.configure(
+                text="Формат: Текст",
+                fg_color="transparent",
+                hover_color=palette["card_hover_bg"],
+                border_color=palette["surface_border"],
+                text_color=palette["muted_text"],
+            )
+
+    def _toggle_formatted_preview(self) -> None:
+        self._preview_formatted = not self._preview_formatted
+        self.parent_app.db.set_setting("library_preview_formatted", "1" if self._preview_formatted else "0")
+        self._sync_fmt_toggle_style()
+        if self._selected_doc:
+            if self._selected_doc["ext"] == ".pdf":
+                self._pdf_view_mode = "auto" if self._preview_formatted else "text"
+            elif self._pdf_view_mode == "word_visual":
+                self._pdf_view_mode = "auto"
+            self._render_preview(self._selected_doc)
+
+    def _get_cached_rich_blocks(self, doc: dict[str, Any]) -> dict[str, Any]:
+        try:
+            st = os.stat(doc["abs_path"])
+            ckey = f"{doc['uid']}:{int(st.st_mtime)}:{int(st.st_size)}"
+        except OSError:
+            ckey = doc["uid"]
+        cached = self._rich_cache.get(ckey)
+        if cached is not None:
+            return cached
+        res = extract_document_rich_blocks(doc["abs_path"], max_blocks=650)
+        if len(self._rich_cache) > 40:
+            self._rich_cache.clear()
+        self._rich_cache[ckey] = res
+        return res
+
+    @staticmethod
+    def _adapt_hex_for_theme(hex_col: str, is_light: bool) -> str:
+        """Адаптирует цвет шрифта оригинала к Светлой/Тёмной теме, чтобы текст всегда оставался контрастным."""
+        if not hex_col or not hex_col.startswith("#") or len(hex_col) != 7:
+            return ""
+        try:
+            r = int(hex_col[1:3], 16)
+            g = int(hex_col[3:5], 16)
+            b = int(hex_col[5:7], 16)
+        except ValueError:
+            return ""
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if not is_light and lum < 96:
+            return ""
+        if is_light and lum > 220:
+            return ""
+        return hex_col
+
+    @staticmethod
+    def _format_table_lines(rows: list[list[str]], max_col_width: int = 24) -> list[str]:
+        """Форматирует таблицу документа псевдографикой с аккуратными колонками и переносом."""
+        if not rows:
+            return []
+        max_cols = min(10, max(len(r) for r in rows))
+        widths = [3] * max_cols
+        for row in rows[:80]:
+            for c_i in range(max_cols):
+                val = (row[c_i] if c_i < len(row) else "").strip()
+                widths[c_i] = min(max_col_width, max(widths[c_i], len(val)))
+
+        top_b = "┌" + "┬".join("─" * (w + 2) for w in widths) + "┐"
+        mid_b = "├" + "┼".join("─" * (w + 2) for w in widths) + "┤"
+        bot_b = "└" + "┴".join("─" * (w + 2) for w in widths) + "┘"
+        lines = [top_b]
+        for r_i, row in enumerate(rows[:80]):
+            wrapped_cols: list[list[str]] = []
+            max_h = 1
+            for c_i in range(max_cols):
+                raw_v = " ".join((row[c_i] if c_i < len(row) else "").split())
+                w_lim = widths[c_i]
+                chunks = textwrap.wrap(raw_v, width=w_lim, break_long_words=True) or [""]
+                wrapped_cols.append(chunks[:4])
+                max_h = max(max_h, len(wrapped_cols[-1]))
+            for ln_i in range(max_h):
+                cells = [
+                    " " + (wrapped_cols[c_i][ln_i] if ln_i < len(wrapped_cols[c_i]) else "").ljust(widths[c_i]) + " "
+                    for c_i in range(max_cols)
+                ]
+                lines.append("│" + "│".join(cells) + "│")
+            if r_i == 0 and len(rows) > 1:
+                lines.append(mid_b)
+        lines.append(bot_b)
+        if len(rows) > 80:
+            lines.append(f"... [показаны первые 80 из {len(rows)} строк таблицы; откройте «Лист A4» для просмотра целиком]")
+        return lines
+
+    def _render_visual_pdf_file(self, pdf_path: str, badge_label: str, file_size_label: str, has_text: bool) -> bool:
+        try:
+            self.update_idletasks()
+            box_w = max(360, int(self.preview_holder.winfo_width()) - 24)
+            box_h = max(380, int(self.preview_holder.winfo_height()) - 24)
+            pil_page, total_pages = render_pdf_page_image(
+                pdf_path,
+                page_index=self._pdf_page_idx,
+                max_width=min(680, box_w),
+                max_height=min(820, box_h),
+            )
+            self._active_visual_pdf_path = pdf_path
+            self._pdf_total_pages = total_pages
+            self._pdf_page_idx = max(0, min(total_pages - 1, self._pdf_page_idx))
+            dw, dh = pil_page.size
+            ctk_img = ctk.CTkImage(light_image=pil_page, dark_image=pil_page, size=(dw, dh))
+            self._preview_photo_ref = ctk_img
+            self.preview_text_box.grid_forget()
+            self.preview_img_lbl.configure(image=ctk_img, text="")
+            self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+
+            self._show_pdf_nav_bar(
+                visual_active=True,
+                has_text=has_text,
+                total_pages=total_pages,
+            )
+            self.lbl_preview_info.configure(
+                text=f"{badge_label} • Стр. {self._pdf_page_idx + 1} из {total_pages} ({file_size_label})"
+            )
+            self.btn_copy_preview.configure(state="disabled")
+            return True
+        except Exception:
+            return False
 
     def _render_preview(self, doc: dict[str, Any]) -> None:
         self._preview_photo_ref = None
         self._hide_preview_nav_bars()
+        self._sync_fmt_toggle_style()
+
+        rich_exts = (".docx", ".doc", ".pdf", ".rtf", ".odt", ".xlsx", ".xlsm")
+        supports_rich = doc["exists"] and (doc["ext"] in rich_exts)
+        self.btn_fmt_toggle.configure(state="normal" if supports_rich else "disabled")
+        self.btn_open_a4.configure(state="normal" if supports_rich else "disabled")
 
         if not doc["exists"]:
             self.preview_img_lbl.grid_forget()
@@ -16297,9 +16495,9 @@ class LibraryDialog(ctk.CTkToplevel):
             except Exception:
                 pass
 
-        # 2. Ленивая индексация для текстовых и PDF-документов
-        if not doc["is_indexed"]:
-            self.parent_app.db.index_document(doc["source"], doc["doc_id"], force=False)
+        # 2. Ленивая индексация для текстовых, Word (.doc/.docx) и PDF-документов
+        if not doc["is_indexed"] or (doc["ext"] == ".doc" and not (doc.get("content_text") or "").strip()):
+            self.parent_app.db.index_document(doc["source"], doc["doc_id"], force=(doc["ext"] == ".doc" and not (doc.get("content_text") or "").strip()))
             fresh = self.parent_app.db.get_library_document(doc["source"], doc["doc_id"])
             if fresh is not None:
                 doc = fresh
@@ -16310,56 +16508,68 @@ class LibraryDialog(ctk.CTkToplevel):
                         break
 
         raw_text = doc.get("content_text") or ""
+        q = self.entry_search.get().strip()
         is_pdf = (doc["ext"] == ".pdf")
+        is_word = doc["ext"] in (".doc", ".docx")
         has_pdfium = is_pypdfium2_available() and (_PILImage is not None)
 
-        # 3. Визуальный предпросмотр PDF-сканов и страниц PDF через pypdfium2 (v5.4)
+        # 3a. Режим «Как в Word» (если пользователь запросил рендер 1:1 через MS Word COM -> PDF -> pypdfium2)
+        if is_word and has_pdfium and self._pdf_view_mode == "word_visual" and self._word_pdf_cache_path and os.path.isfile(self._word_pdf_cache_path):
+            if self._render_visual_pdf_file(
+                self._word_pdf_cache_path,
+                badge_label=f"Как в Word ({doc['ext'].upper()})",
+                file_size_label=doc["file_size_label"],
+                has_text=True,
+            ):
+                return
+
+        # 3b. Визуальный предпросмотр PDF (сканов И PDF с текстовым слоем при «Формат: Вкл» без активного поиска)
         want_visual_pdf = False
         if is_pdf and has_pdfium:
             if self._pdf_view_mode == "visual":
                 want_visual_pdf = True
-            elif self._pdf_view_mode == "auto" and not raw_text.strip():
-                want_visual_pdf = True
+            elif self._pdf_view_mode == "auto":
+                if not raw_text.strip():
+                    want_visual_pdf = True
+                elif self._preview_formatted and not q:
+                    want_visual_pdf = True
 
         if want_visual_pdf:
-            try:
-                self.update_idletasks()
-                box_w = max(360, int(self.preview_holder.winfo_width()) - 24)
-                box_h = max(380, int(self.preview_holder.winfo_height()) - 24)
-                pil_page, total_pages = render_pdf_page_image(
-                    doc["abs_path"],
-                    page_index=self._pdf_page_idx,
-                    max_width=min(640, box_w),
-                    max_height=min(760, box_h),
-                )
-                self._pdf_total_pages = total_pages
-                self._pdf_page_idx = max(0, min(total_pages - 1, self._pdf_page_idx))
-                dw, dh = pil_page.size
-                ctk_img = ctk.CTkImage(light_image=pil_page, dark_image=pil_page, size=(dw, dh))
-                self._preview_photo_ref = ctk_img
-                self.preview_text_box.grid_forget()
-                self.preview_img_lbl.configure(image=ctk_img, text="")
-                self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-
-                self._show_pdf_nav_bar(
-                    visual_active=True,
-                    has_text=bool(raw_text.strip()),
-                    total_pages=total_pages,
-                )
-                scan_tag = "PDF-скан" if not raw_text.strip() else "PDF (визуальный вид)"
-                self.lbl_preview_info.configure(
-                    text=f"{scan_tag} • Стр. {self._pdf_page_idx + 1} из {total_pages} ({doc['file_size_label']})"
-                )
-                self.btn_copy_preview.configure(state="disabled")
+            scan_tag = "PDF-скан" if not raw_text.strip() else "PDF (оригинал)"
+            if self._render_visual_pdf_file(
+                doc["abs_path"],
+                badge_label=scan_tag,
+                file_size_label=doc["file_size_label"],
+                has_text=bool(raw_text.strip()),
+            ):
                 return
-            except Exception:
-                pass
 
-        # 4. Текстовый предпросмотр (DOCX, PDF через pypdf, XLSX, ODT, RTF, TXT, HTML и др.)
+        # 4. Форматированный ИЛИ компактный текстовый предпросмотр (DOCX, DOC, PDF, XLSX, ODT, RTF, TXT, HTML)
         self.preview_img_lbl.grid_forget()
         self.preview_text_box.grid(row=0, column=0, sticky="nsew", padx=3, pady=3)
 
-        q = self.entry_search.get().strip()
+        if self._preview_formatted and supports_rich:
+            rich_model = self._get_cached_rich_blocks(doc)
+            if rich_model.get("blocks"):
+                hits = self._set_preview_rich(rich_model, highlight_query=q)
+                hit_info = f" • Совпадений: {hits}" if (q and hits > 0) else ""
+                fmt_lbl = (rich_model.get("source_format") or doc["ext"].lstrip(".")).upper()
+                self.lbl_preview_info.configure(
+                    text=f"Форматированный вид ({fmt_lbl}, {len(rich_model['blocks'])} бл.){hit_info}"
+                )
+                self.btn_copy_preview.configure(state="normal")
+                if is_pdf and has_pdfium:
+                    if self._pdf_total_pages <= 0:
+                        self._pdf_total_pages = get_pdf_page_count(doc["abs_path"])
+                    self._show_pdf_nav_bar(
+                        visual_active=False,
+                        has_text=True,
+                        total_pages=max(1, self._pdf_total_pages),
+                    )
+                elif is_word and has_pdfium and is_msword_com_available():
+                    self.btn_word_visual.grid(row=0, column=2, sticky="e")
+                return
+
         if raw_text.strip():
             preview_limit = 45000
             shown_txt = raw_text[:preview_limit]
@@ -16377,18 +16587,20 @@ class LibraryDialog(ctk.CTkToplevel):
                     has_text=True,
                     total_pages=max(1, self._pdf_total_pages),
                 )
+            elif is_word and has_pdfium and is_msword_com_available():
+                self.btn_word_visual.grid(row=0, column=2, sticky="e")
         else:
             if is_pdf and not is_pypdf_available() and not has_pdfium:
                 msg = (
                     "Для предпросмотра PDF требуются библиотеки pypdf и pypdfium2.\n"
-                    "Установите их командой: pip install pypdf pypdfium2 (или пересоберите .exe через build_exe.bat v5.4).\n\n"
+                    "Установите их командой: pip install pypdf pypdfium2 (или пересоберите .exe через build_exe.bat v5.5).\n\n"
                     "Нажмите «Открыть», чтобы просмотреть PDF в системной программе."
                 )
             elif is_pdf and not has_pdfium:
                 msg = (
                     "В данном PDF-файле отсутствует текстовый слой (это графический скан).\n"
                     "Для визуального просмотра сканов прямо в Библиотеке установите pypdfium2 (pip install pypdfium2) "
-                    "или пересоберите .exe через build_exe.bat v5.4.\n\n"
+                    "или пересоберите .exe через build_exe.bat v5.5.\n\n"
                     "Нажмите «Открыть» для просмотра оригинала."
                 )
             elif is_pdf:
@@ -16396,6 +16608,13 @@ class LibraryDialog(ctk.CTkToplevel):
                     "Не удалось отрисовать страницы данного PDF-файла (возможно, файл защищён паролем или повреждён).\n"
                     "Нажмите «Открыть», чтобы открыть файл в системной программе."
                 )
+            elif doc["ext"] == ".doc":
+                msg = (
+                    "Не удалось извлечь текст из данного файла .doc (возможно, файл защищён паролем, повреждён или содержит только вставленные изображения).\n"
+                    "Попробуйте кнопку «Как в Word» (если установлен Microsoft Word) или нажмите «Открыть»."
+                )
+                if has_pdfium and is_msword_com_available():
+                    self.btn_word_visual.grid(row=0, column=2, sticky="e")
             else:
                 msg = (
                     f"Формат {doc['ext'] or 'файла'} не поддерживает текстовый предпросмотр.\n"
@@ -16404,6 +16623,184 @@ class LibraryDialog(ctk.CTkToplevel):
             self._set_preview_text(msg, highlight_query="")
             self.lbl_preview_info.configure(text="Нет текстового слоя")
             self.btn_copy_preview.configure(state="disabled")
+
+    def _set_preview_rich(self, rich_model: dict[str, Any], highlight_query: str = "") -> int:
+        """Отрисовывает структурированный документ в preview_text_box с сохранением стилей, выравнивания, отступов и таблиц (v5.5)."""
+        tb = self.preview_text_box
+        inner = tb._textbox
+        is_light = self.parent_app.appearance_mode == "Light"
+
+        tb.configure(state="normal")
+        tb.delete("1.0", "end")
+        for tname in list(inner.tag_names()):
+            if tname.startswith(("rp_", "rr_", "rtbl_", "rsep_")) or tname in ("lib_hit", "lib_hit_cur"):
+                try:
+                    inner.tag_delete(tname)
+                except tk.TclError:
+                    pass
+
+        inner.tag_configure(
+            "rsep_page",
+            justify="center",
+            foreground="#64748b" if is_light else "#94a3b8",
+            font=("Segoe UI", 9, "italic"),
+            spacing1=8,
+            spacing3=8,
+        )
+        inner.tag_configure(
+            "rtbl_row",
+            font=("Consolas", 9),
+            lmargin1=6,
+            lmargin2=6,
+            foreground="#1e293b" if is_light else "#e2e8f0",
+            background="#f8fafc" if is_light else "#141c2b",
+            spacing1=1,
+            spacing3=1,
+        )
+        inner.tag_configure(
+            "rtbl_hdr",
+            font=("Consolas", 9, "bold"),
+            lmargin1=6,
+            lmargin2=6,
+            foreground="#0f295c" if is_light else "#bfdbfe",
+            background="#e8f1fc" if is_light else "#1d2d47",
+            spacing1=2,
+            spacing3=2,
+        )
+
+        p_tag_cache: dict[tuple[Any, ...], str] = {}
+        r_tag_cache: dict[tuple[Any, ...], str] = {}
+
+        def _get_p_tag(align: str, ind_f: int, ind_l: int, sb: int, sa: int) -> str:
+            tk_align = align if align in ("left", "center", "right") else "left"
+            key = (tk_align, ind_f, ind_l, sb, sa)
+            if key not in p_tag_cache:
+                tname = f"rp_{len(p_tag_cache)}"
+                inner.tag_configure(
+                    tname,
+                    justify=tk_align,
+                    lmargin1=8 + ind_l + ind_f,
+                    lmargin2=8 + ind_l,
+                    rmargin=8,
+                    spacing1=max(1, sb),
+                    spacing2=2,
+                    spacing3=max(2, sa),
+                )
+                p_tag_cache[key] = tname
+            return p_tag_cache[key]
+
+        def _get_r_tag(bold: bool, italic: bool, underline: bool, strike: bool, size_pt: int, color: str, hl: str) -> str:
+            eff_col = self._adapt_hex_for_theme(color, is_light)
+            eff_sz = max(9, min(17, int(size_pt)))
+            key = (bold, italic, underline, strike, eff_sz, eff_col, hl)
+            if key not in r_tag_cache:
+                tname = f"rr_{len(r_tag_cache)}"
+                styles = []
+                if bold:
+                    styles.append("bold")
+                if italic:
+                    styles.append("italic")
+                fnt = ("Segoe UI", eff_sz, " ".join(styles)) if styles else ("Segoe UI", eff_sz)
+                kw: dict[str, Any] = {
+                    "font": fnt,
+                    "underline": bool(underline),
+                    "overstrike": bool(strike),
+                }
+                if eff_col:
+                    kw["foreground"] = eff_col
+                if hl:
+                    kw["background"] = hl
+                    kw["foreground"] = "#0f172a"
+                inner.tag_configure(tname, **kw)
+                r_tag_cache[key] = tname
+            return r_tag_cache[key]
+
+        for blk in rich_model.get("blocks") or []:
+            kind = blk.get("kind")
+            if kind == "page_break":
+                lbl = str(blk.get("label") or "Новая страница")
+                inner.insert("end", f"────────  {lbl}  ────────\n", ("rsep_page",))
+            elif kind == "table":
+                t_lines = self._format_table_lines(blk.get("rows") or [])
+                has_hdr = bool(blk.get("has_header"))
+                for ln_i, ln_s in enumerate(t_lines):
+                    tag_t = "rtbl_hdr" if (has_hdr and ln_i == 1) else "rtbl_row"
+                    inner.insert("end", ln_s + "\n", (tag_t,))
+                inner.insert("end", "\n")
+            elif kind == "paragraph":
+                ptag = _get_p_tag(
+                    str(blk.get("align") or "left"),
+                    int(blk.get("indent_first_px") or 0),
+                    int(blk.get("indent_left_px") or 0),
+                    int(blk.get("space_before_px") or 0),
+                    int(blk.get("space_after_px") or 4),
+                )
+                if blk.get("list_prefix"):
+                    pref_tag = _get_r_tag(True, False, False, False, 11, "", "")
+                    inner.insert("end", str(blk["list_prefix"]), (ptag, pref_tag))
+                for r in blk.get("runs") or []:
+                    txt = r.get("text") or ""
+                    if not txt:
+                        continue
+                    rtag = _get_r_tag(
+                        bool(r.get("bold")),
+                        bool(r.get("italic")),
+                        bool(r.get("underline")),
+                        bool(r.get("strike")),
+                        int(r.get("size_pt") or 11),
+                        str(r.get("color") or ""),
+                        str(r.get("highlight") or ""),
+                    )
+                    inner.insert("end", txt, (ptag, rtag))
+                inner.insert("end", "\n", (ptag,))
+
+        if rich_model.get("truncated"):
+            inner.insert(
+                "end",
+                "\n... [документ большой — показана основная часть; нажмите «Лист A4» или «Открыть» для полного просмотра]\n",
+                ("rsep_page",),
+            )
+
+        hits = self._apply_search_highlights_to_preview(highlight_query)
+        tb.configure(state="disabled")
+        if self._match_positions:
+            self.match_nav_bar.grid(row=0, column=0, sticky="w", padx=(0, 6))
+            self._focus_match(0)
+        else:
+            self.match_nav_bar.grid_forget()
+            inner.see("1.0")
+        return hits
+
+    def _open_rich_a4_preview(self) -> None:
+        if not self._selected_doc or not self._selected_doc["exists"]:
+            return
+        doc = self._selected_doc
+        try:
+            tmp_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_PrintReports")
+            os.makedirs(tmp_dir, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_html = os.path.join(tmp_dir, f"preview_a4_{stamp}.html")
+            export_rich_preview_html(doc["abs_path"], out_html, doc_title=doc["filename"])
+            webbrowser.open(Path(out_html).resolve().as_uri())
+            self.parent_app._set_status(f"Открыт печатный лист A4 для «{doc['filename']}».")
+        except Exception as exc:
+            messagebox.showerror("Ошибка предпросмотра A4", str(exc), parent=self)
+
+    def _render_word_as_pdf_pages(self) -> None:
+        if not self._selected_doc or not self._selected_doc["exists"]:
+            return
+        doc = self._selected_doc
+        self.lbl_preview_info.configure(text="Конвертация через Microsoft Word...")
+        self.update_idletasks()
+        try:
+            pdf_path = convert_word_to_pdf_cached(doc["abs_path"], cache_key=(doc.get("sha256") or "")[:20])
+            self._word_pdf_cache_path = pdf_path
+            self._pdf_view_mode = "word_visual"
+            self._pdf_page_idx = 0
+            self._render_preview(doc)
+        except Exception as exc:
+            self.lbl_preview_info.configure(text="Ошибка рендера Word")
+            messagebox.showwarning("Режим «Как в Word»", str(exc), parent=self)
 
     def _show_pdf_nav_bar(self, visual_active: bool, has_text: bool, total_pages: int) -> None:
         self.pdf_nav_bar.grid(row=0, column=2, sticky="e")
@@ -16415,7 +16812,8 @@ class LibraryDialog(ctk.CTkToplevel):
             self.btn_pdf_prev.configure(state="normal" if self._pdf_page_idx > 0 else "disabled")
             self.btn_pdf_next.configure(state="normal" if self._pdf_page_idx < total_pages - 1 else "disabled")
             if has_text:
-                self.btn_pdf_toggle.configure(text="Вид: Текст", state="normal")
+                lbl_t = "Вид: Формат" if self._preview_formatted else "Вид: Текст"
+                self.btn_pdf_toggle.configure(text=lbl_t, state="normal")
                 self.btn_pdf_toggle.pack(side="left", padx=(0, 3), pady=2)
             else:
                 self.btn_pdf_toggle.pack_forget()
@@ -16423,36 +16821,40 @@ class LibraryDialog(ctk.CTkToplevel):
             self.btn_pdf_prev.pack_forget()
             self.lbl_pdf_page.pack_forget()
             self.btn_pdf_next.pack_forget()
-            self.btn_pdf_toggle.configure(text=f"Вид: Скан ({total_pages} стр.)", state="normal")
+            self.btn_pdf_toggle.configure(text=f"Вид: Оригинал ({total_pages} стр.)", state="normal")
             self.btn_pdf_toggle.pack(side="left", padx=3, pady=2)
 
     def _pdf_prev_page(self) -> None:
         if self._selected_doc and self._pdf_page_idx > 0:
             self._pdf_page_idx -= 1
-            self._pdf_view_mode = "visual"
+            if self._pdf_view_mode != "word_visual":
+                self._pdf_view_mode = "visual"
             self._render_preview(self._selected_doc)
 
     def _pdf_next_page(self) -> None:
         if self._selected_doc and self._pdf_page_idx < self._pdf_total_pages - 1:
             self._pdf_page_idx += 1
-            self._pdf_view_mode = "visual"
+            if self._pdf_view_mode != "word_visual":
+                self._pdf_view_mode = "visual"
             self._render_preview(self._selected_doc)
 
     def _toggle_pdf_preview_mode(self) -> None:
-        if not self._selected_doc or self._selected_doc["ext"] != ".pdf":
+        if not self._selected_doc:
             return
-        if self._pdf_view_mode == "visual":
+        if self._pdf_view_mode == "word_visual":
+            self._pdf_view_mode = "text"
+            self._render_preview(self._selected_doc)
+            return
+        if self._selected_doc["ext"] != ".pdf":
+            return
+        if self._pdf_view_mode == "visual" or (self._pdf_view_mode == "auto" and self._active_visual_pdf_path):
             self._pdf_view_mode = "text"
         else:
             self._pdf_view_mode = "visual"
         self._render_preview(self._selected_doc)
 
-    def _set_preview_text(self, text: str, highlight_query: str = "") -> int:
-        tb = self.preview_text_box
-        inner = tb._textbox
-        tb.configure(state="normal")
-        tb.delete("1.0", "end")
-        tb.insert("1.0", text)
+    def _apply_search_highlights_to_preview(self, highlight_query: str) -> int:
+        inner = self.preview_text_box._textbox
         inner.tag_remove("lib_hit", "1.0", "end")
         inner.tag_remove("lib_hit_cur", "1.0", "end")
         self._match_positions = []
@@ -16481,14 +16883,33 @@ class LibraryDialog(ctk.CTkToplevel):
                 start_idx = end_pos
                 if len(self._match_positions) >= 300:
                     break
+            try:
+                inner.tag_raise("lib_hit")
+            except tk.TclError:
+                pass
+        return len(self._match_positions)
 
+    def _set_preview_text(self, text: str, highlight_query: str = "") -> int:
+        tb = self.preview_text_box
+        inner = tb._textbox
+        tb.configure(state="normal")
+        tb.delete("1.0", "end")
+        for tname in list(inner.tag_names()):
+            if tname.startswith(("rp_", "rr_", "rtbl_", "rsep_")):
+                try:
+                    inner.tag_delete(tname)
+                except tk.TclError:
+                    pass
+        tb.insert("1.0", text)
+        hits = self._apply_search_highlights_to_preview(highlight_query)
         tb.configure(state="disabled")
         if self._match_positions:
             self.match_nav_bar.grid(row=0, column=0, sticky="w", padx=(0, 6))
             self._focus_match(0)
         else:
             self.match_nav_bar.grid_forget()
-        return len(self._match_positions)
+            inner.see("1.0")
+        return hits
 
     def _focus_match(self, idx: int) -> None:
         if not self._match_positions:
@@ -16502,7 +16923,10 @@ class LibraryDialog(ctk.CTkToplevel):
         tb.configure(state="normal")
         inner.tag_remove("lib_hit_cur", "1.0", "end")
         inner.tag_add("lib_hit_cur", start_p, end_p)
-        inner.tag_raise("lib_hit_cur", "lib_hit")
+        try:
+            inner.tag_raise("lib_hit_cur")
+        except tk.TclError:
+            pass
         inner.see(start_p)
         tb.configure(state="disabled")
         self.lbl_match_pos.configure(text=f"{idx + 1} из {total}")
