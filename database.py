@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.5"
+APP_VERSION: str = "5.6"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -113,6 +113,23 @@ DOC_TYPES: tuple[str, ...] = (
     "Доверенность / Уставные",
     "Скан / Схема / Фото",
     "Прочее",
+)
+
+# Подразделы раздела «Уставной фонд» в «Библиотеке документов» (v5.6)
+CHARTER_SECTIONS: tuple[str, ...] = (
+    "Устав и редакции",
+    "Приказы Минобрнауки / Учредителя",
+    "Внутренние приказы и ЛНА",
+    "ЕГРЮЛ / Регистрация / ИНН",
+    "Доверенности и полномочия",
+    "Прочие уставные",
+)
+
+# Статусы актуальности документов (в первую очередь для редакций Устава и приказов, v5.6)
+DOC_STATUSES: tuple[str, ...] = (
+    "Действующий",
+    "Архивный",
+    "Проект",
 )
 
 DIRECTORY_TYPES: tuple[str, ...] = ("category", "status", "priority", "counterparty", "doc_type")
@@ -2141,66 +2158,319 @@ table.doc-tbl th {{ background: #f1f5f9; font-weight: 700; }}
     return {"path": abs_out, "blocks_count": len(blocks), "source_format": model.get("source_format", "")}
 
 
-def is_msword_com_available() -> bool:
-    """Проверяет, установлен ли Microsoft Word (Word.Application COM) на Windows для опционального 1:1 рендера."""
+def _find_soffice_executable() -> Optional[str]:
+    """Ищет установленный LibreOffice (soffice.exe) как резервный конвертер .doc/.docx -> PDF."""
+    found = shutil.which("soffice")
+    if found and os.path.isfile(found):
+        return found
+    if sys.platform == "win32":
+        for env_k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_k, "")
+            if not base:
+                continue
+            for rel in (
+                os.path.join("LibreOffice", "program", "soffice.exe"),
+                os.path.join("Programs", "LibreOffice", "program", "soffice.exe"),
+            ):
+                cand = os.path.join(base, rel)
+                if os.path.isfile(cand):
+                    return cand
+    return None
+
+
+def _has_msword_registry_clsid() -> bool:
+    """Проверяет наличие зарегистрированного COM-класса Word.Application\\CLSID в реестре Windows."""
     if sys.platform != "win32":
         return False
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Word.Application"):
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application\CLSID"):
             return True
     except Exception:
         return False
 
 
+def is_msword_com_available() -> bool:
+    """Проверяет доступность рендера 1:1 для .doc/.docx (Microsoft Word COM или LibreOffice)."""
+    if sys.platform != "win32":
+        return False
+    return _has_msword_registry_clsid() or (_find_soffice_executable() is not None)
+
+
+def _decode_console_bytes(raw: bytes) -> str:
+    """Надёжно декодирует вывод консольных утилит Windows (UTF-8 / UTF-16LE / CP866 / CP1251)."""
+    if not raw:
+        return ""
+    if raw.startswith(b"\xff\xfe") or (len(raw) >= 4 and raw[1::2].count(0) > len(raw) // 4):
+        try:
+            return raw.decode("utf-16-le", errors="replace").lstrip("\ufeff").replace("\x00", "").strip()
+        except Exception:
+            pass
+    for enc in ("utf-8-sig", "utf-8", "cp1251", "cp866", "latin-1"):
+        try:
+            txt = raw.decode(enc)
+            if txt.strip():
+                return txt.strip()
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace").strip()
+
+
+def _build_word_com_powershell_script() -> str:
+    """
+    Формирует PowerShell-скрипт конвертации Word -> PDF (wdFormatPDF = 17):
+      - принимает пути через переменные окружения LP_WORD_IN / LP_WORD_OUT (0 проблем с кодировкой и кавычками);
+      - отключает макросы и диалоги (AutomationSecurity = 3, DisplayAlerts = 0);
+      - пробует ExportAsFixedFormat -> SaveAs2 -> SaveAs;
+      - всегда выводит точную причину ошибки в UTF-8 stderr и корректно завершает WINWORD.EXE.
+    """
+    return (
+        "$ErrorActionPreference = 'Stop'\n"
+        "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n"
+        "$inPath = $env:LP_WORD_IN\n"
+        "$outPath = $env:LP_WORD_OUT\n"
+        "$word = $null\n"
+        "$doc = $null\n"
+        "try {\n"
+        "  $word = New-Object -ComObject Word.Application\n"
+        "  $word.Visible = $false\n"
+        "  $word.DisplayAlerts = 0\n"
+        "  try { $word.ScreenUpdating = $false } catch {}\n"
+        "  try { $word.AutomationSecurity = 3 } catch {}\n"
+        "  $doc = $word.Documents.Open($inPath, $false, $true, $false, '', '', $true)\n"
+        "  if ($null -eq $doc) { throw 'Microsoft Word вернул пустой документ (возможно, сработал Защищённый просмотр или файл повреждён).' }\n"
+        "  $saved = $false\n"
+        "  $lastErr = ''\n"
+        "  try {\n"
+        "    $doc.ExportAsFixedFormat([string]$outPath, [int]17)\n"
+        "    if (Test-Path -LiteralPath $outPath) { $saved = $true }\n"
+        "  } catch { $lastErr = $_.Exception.Message }\n"
+        "  if (-not $saved) {\n"
+        "    try {\n"
+        "      $doc.SaveAs2([ref]([string]$outPath), [ref]([int]17))\n"
+        "      if (Test-Path -LiteralPath $outPath) { $saved = $true }\n"
+        "    } catch { $lastErr = $_.Exception.Message }\n"
+        "  }\n"
+        "  if (-not $saved) {\n"
+        "    try {\n"
+        "      $doc.SaveAs([ref]([string]$outPath), [ref]([int]17))\n"
+        "      if (Test-Path -LiteralPath $outPath) { $saved = $true }\n"
+        "    } catch { $lastErr = $_.Exception.Message }\n"
+        "  }\n"
+        "  if (-not $saved) {\n"
+        "    if (-not $lastErr) { $lastErr = 'PDF-файл не был создан после вызова ExportAsFixedFormat / SaveAs.' }\n"
+        "    throw $lastErr\n"
+        "  }\n"
+        "} catch {\n"
+        "  $msg = $_.Exception.Message\n"
+        "  if ($_.Exception.InnerException -and $_.Exception.InnerException.Message) {\n"
+        "    $msg = $msg + ' | ' + $_.Exception.InnerException.Message\n"
+        "  }\n"
+        "  [Console]::Error.WriteLine($msg)\n"
+        "  exit 1\n"
+        "} finally {\n"
+        "  if ($null -ne $doc) { try { $doc.Close($false) } catch {} }\n"
+        "  if ($null -ne $word) { try { $word.Quit($false) } catch {} }\n"
+        "  try { if ($null -ne $doc) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } } catch {}\n"
+        "  try { if ($null -ne $word) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } } catch {}\n"
+        "}\n"
+    )
+
+
+def _build_word_com_vbs_script() -> str:
+    """Резервный VBScript для cscript.exe (работает даже при блокировке PowerShell групповыми политиками)."""
+    return (
+        "On Error Resume Next\n"
+        "Dim fso, sh, inPath, outPath, w, d, errMsg\n"
+        "Set fso = CreateObject(\"Scripting.FileSystemObject\")\n"
+        "Set sh = CreateObject(\"WScript.Shell\")\n"
+        "inPath = sh.Environment(\"PROCESS\")(\"LP_WORD_IN\")\n"
+        "outPath = sh.Environment(\"PROCESS\")(\"LP_WORD_OUT\")\n"
+        "Set w = CreateObject(\"Word.Application\")\n"
+        "If Err.Number <> 0 Then\n"
+        "  WScript.StdErr.WriteLine \"CreateObject(Word.Application): \" & Err.Description\n"
+        "  WScript.Quit 1\n"
+        "End If\n"
+        "w.Visible = False\n"
+        "w.DisplayAlerts = 0\n"
+        "w.AutomationSecurity = 3\n"
+        "Err.Clear\n"
+        "Set d = w.Documents.Open(inPath, False, True, False, \"\", \"\", True)\n"
+        "If Err.Number <> 0 Or (d Is Nothing) Then\n"
+        "  errMsg = \"Documents.Open: \" & Err.Description\n"
+        "  w.Quit False\n"
+        "  WScript.StdErr.WriteLine errMsg\n"
+        "  WScript.Quit 1\n"
+        "End If\n"
+        "Err.Clear\n"
+        "d.ExportAsFixedFormat outPath, 17\n"
+        "If Not fso.FileExists(outPath) Then\n"
+        "  errMsg = Err.Description\n"
+        "  Err.Clear\n"
+        "  d.SaveAs2 outPath, 17\n"
+        "End If\n"
+        "If Not fso.FileExists(outPath) Then\n"
+        "  If Len(Err.Description) > 0 Then errMsg = Err.Description\n"
+        "  Err.Clear\n"
+        "  d.SaveAs outPath, 17\n"
+        "End If\n"
+        "If Not fso.FileExists(outPath) Then\n"
+        "  If Len(Err.Description) > 0 Then errMsg = Err.Description\n"
+        "  d.Close False\n"
+        "  w.Quit False\n"
+        "  WScript.StdErr.WriteLine \"Export PDF: \" & errMsg\n"
+        "  WScript.Quit 1\n"
+        "End If\n"
+        "d.Close False\n"
+        "w.Quit False\n"
+        "WScript.Quit 0\n"
+    )
+
+
 def convert_word_to_pdf_cached(file_path: str, cache_key: str = "") -> str:
     """
-    Конвертирует .doc или .docx в PDF через установленный Microsoft Word (COM/PowerShell) в кэш %TEMP%
-    для 100% оригинального визуального просмотра (колонтитулы, таблицы, печати) через pypdfium2 (v5.5).
+    Конвертирует .doc или .docx в PDF в кэш %TEMP% для 100% оригинального визуального просмотра
+    (колонтитулы, таблицы, печати) через pypdfium2 (v5.5).
+    Устойчивый многоуровневый конвейер:
+      1. Копирует файл во временный чистый ASCII-файл (снимает NTFS-метку Protected View / Zone.Identifier
+         и устраняет проблемы с кириллицей, пробелами, «№» и длинными путями в COM);
+      2. Пробует MS Word COM через PowerShell (-STA -EncodedCommand, ExportAsFixedFormat / SaveAs2 / SaveAs);
+      3. При ограничениях политики PowerShell откатывается на системный cscript.exe (VBScript COM);
+      4. При наличии LibreOffice (soffice.exe) использует резервную headless-конвертацию.
     """
     if sys.platform != "win32":
-        raise RuntimeError("Режим «Как в Word» доступен только в Windows с установленным Microsoft Word.")
+        raise RuntimeError("Режим «Как в Word» доступен только в Windows с установленным Microsoft Word или LibreOffice.")
     if not file_path or not os.path.isfile(file_path):
         raise FileNotFoundError(f"Файл не найден: {file_path}")
-    if not is_msword_com_available():
+    has_word = _has_msword_registry_clsid()
+    soffice_exe = _find_soffice_executable()
+    if not has_word and not soffice_exe:
         raise RuntimeError(
-            "Microsoft Word не обнаружен на этом компьютере.\n"
-            "Используйте встроенный режим «Формат» (работает без MS Word)."
+            "Microsoft Word (или LibreOffice) не обнаружен на этом компьютере.\n"
+            "Используйте встроенные режимы «Формат: Вкл» и «Лист A4» (работают без MS Word)."
         )
 
     cache_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_WordPdfCache")
     os.makedirs(cache_dir, exist_ok=True)
-    key = cache_key or hashlib.sha256(
+    key = (cache_key or hashlib.sha256(
         f"{os.path.abspath(file_path)}:{os.path.getmtime(file_path)}:{os.path.getsize(file_path)}".encode("utf-8")
-    ).hexdigest()[:20]
+    ).hexdigest()[:20]).strip()
     out_pdf = os.path.join(cache_dir, f"word_preview_{key}.pdf")
     if os.path.isfile(out_pdf) and os.path.getsize(out_pdf) > 500:
         return out_pdf
 
-    abs_in = os.path.abspath(file_path).replace("'", "''")
-    abs_out = os.path.abspath(out_pdf).replace("'", "''")
-    ps_script = (
-        "$ErrorActionPreference='Stop';"
-        "$w = New-Object -ComObject Word.Application;"
-        "$w.Visible = $false; $w.DisplayAlerts = 0;"
-        "try {"
-        f"  $d = $w.Documents.Open('{abs_in}', $false, $true, $false);"
-        f"  $d.ExportAsFixedFormat('{abs_out}', 17);"
-        "  $d.Close($false);"
-        "} finally { $w.Quit($false); }"
-    )
+    # Копируем исходный файл в чистый ASCII-файл (shutil.copyfile НЕ переносит NTFS :Zone.Identifier!)
+    ext = os.path.splitext(file_path)[1].lower() or ".doc"
+    if ext not in (".doc", ".docx", ".rtf", ".odt"):
+        ext = ".doc"
+    tmp_token = secrets.token_hex(6)
+    tmp_src = os.path.join(cache_dir, f"src_{tmp_token}{ext}")
+    tmp_pdf = os.path.join(cache_dir, f"out_{tmp_token}.pdf")
+    tmp_vbs = os.path.join(cache_dir, f"conv_{tmp_token}.vbs")
+
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        creationflags=creationflags,
-    )
-    if proc.returncode != 0 or not os.path.isfile(out_pdf):
-        err_msg = (proc.stderr or proc.stdout or "").strip()[:240]
-        raise RuntimeError(f"Не удалось выполнить рендер через Microsoft Word: {err_msg or 'неизвестная ошибка'}")
-    return out_pdf
+    errors_collected: list[str] = []
+
+    try:
+        shutil.copyfile(file_path, tmp_src)
+        env = dict(os.environ)
+        env["LP_WORD_IN"] = os.path.abspath(tmp_src)
+        env["LP_WORD_OUT"] = os.path.abspath(tmp_pdf)
+
+        def _check_pdf_ready() -> bool:
+            if os.path.isfile(tmp_pdf) and os.path.getsize(tmp_pdf) > 500:
+                try:
+                    os.replace(tmp_pdf, out_pdf)
+                except OSError:
+                    shutil.copyfile(tmp_pdf, out_pdf)
+                return True
+            return False
+
+        # Метод 1: PowerShell (-STA -EncodedCommand UTF-16LE) -> MS Word COM
+        if has_word:
+            ps_exe = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"),
+                "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+            )
+            if not os.path.isfile(ps_exe):
+                ps_exe = "powershell"
+            ps_b64 = base64.b64encode(_build_word_com_powershell_script().encode("utf-16-le")).decode("ascii")
+            try:
+                proc = subprocess.run(
+                    [ps_exe, "-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", ps_b64],
+                    capture_output=True,
+                    timeout=35,
+                    env=env,
+                    creationflags=creationflags,
+                )
+                if _check_pdf_ready():
+                    return out_pdf
+                msg_ps = _decode_console_bytes(proc.stderr) or _decode_console_bytes(proc.stdout)
+                errors_collected.append(f"Word/PowerShell (код {proc.returncode}): {msg_ps[:240] or 'PDF не создан'}")
+            except subprocess.TimeoutExpired:
+                errors_collected.append("Word/PowerShell: превышено время ожидания (35 сек — возможно, Word показал скрытый диалог активации или пароля).")
+            except Exception as exc:
+                errors_collected.append(f"Word/PowerShell: {exc}")
+
+            # Метод 2: Резервный VBScript (cscript.exe //NoLogo) -> MS Word COM
+            cscript_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cscript.exe")
+            if not os.path.isfile(cscript_exe):
+                cscript_exe = "cscript"
+            try:
+                with open(tmp_vbs, "w", encoding="cp1251", errors="ignore") as vf:
+                    vf.write(_build_word_com_vbs_script())
+                proc_v = subprocess.run(
+                    [cscript_exe, "//NoLogo", "//B", tmp_vbs],
+                    capture_output=True,
+                    timeout=35,
+                    env=env,
+                    creationflags=creationflags,
+                )
+                if _check_pdf_ready():
+                    return out_pdf
+                msg_v = _decode_console_bytes(proc_v.stderr) or _decode_console_bytes(proc_v.stdout)
+                if msg_v:
+                    errors_collected.append(f"Word/VBScript: {msg_v[:200]}")
+            except subprocess.TimeoutExpired:
+                errors_collected.append("Word/VBScript: превышено время ожидания (35 сек).")
+            except Exception as exc:
+                errors_collected.append(f"Word/VBScript: {exc}")
+
+        # Метод 3: Резервный LibreOffice (soffice.exe --headless --convert-to pdf)
+        if soffice_exe:
+            try:
+                proc_lo = subprocess.run(
+                    [soffice_exe, "--headless", "--norestore", "--convert-to", "pdf", "--outdir", cache_dir, tmp_src],
+                    capture_output=True,
+                    timeout=35,
+                    creationflags=creationflags,
+                )
+                lo_pdf = os.path.join(cache_dir, f"src_{tmp_token}.pdf")
+                if os.path.isfile(lo_pdf) and os.path.getsize(lo_pdf) > 500:
+                    try:
+                        os.replace(lo_pdf, out_pdf)
+                    except OSError:
+                        shutil.copyfile(lo_pdf, out_pdf)
+                    return out_pdf
+                msg_lo = _decode_console_bytes(proc_lo.stderr) or _decode_console_bytes(proc_lo.stdout)
+                if msg_lo:
+                    errors_collected.append(f"LibreOffice: {msg_lo[:200]}")
+            except Exception as exc:
+                errors_collected.append(f"LibreOffice: {exc}")
+
+        detail = "\n".join(errors_collected) if errors_collected else "Файл PDF не был создан."
+        raise RuntimeError(
+            f"Не удалось выполнить рендер 1:1 через Microsoft Word.\n\n"
+            f"Диагностика:\n{detail}\n\n"
+            f"Совет: используйте встроенные режимы «Формат: Вкл» или «Лист A4» (работают мгновенно без MS Word)."
+        )
+    finally:
+        for p_clean in (tmp_src, tmp_pdf, tmp_vbs, os.path.join(cache_dir, f"src_{tmp_token}.pdf")):
+            if os.path.isfile(p_clean):
+                try:
+                    os.remove(p_clean)
+                except OSError:
+                    pass
 
 def guess_doc_type(
     filename: str,
@@ -2236,6 +2506,117 @@ def guess_doc_type(
     if "запрос" in cat_low:
         return "Письмо / Запрос"
     return "Прочее"
+
+
+_CHARTER_MINISTRY_RE = re.compile(
+    r"минобрнаук|министерств\w*\s+наук|учредител|(?<![а-яёa-z])фано(?![а-яёa-z])|росимуществ\w*.*приказ|приказ\w*.*минобрнаук",
+    re.IGNORECASE,
+)
+_CHARTER_USTAV_RE = re.compile(
+    r"(?<![а-яёa-z])устав[а-яё]*(?![а-яёa-z])|изменен\w*[\s_]+в[\s_]+устав|редакц\w*[\s_]+устав|лист\w*[\s_]+запис\w*.*устав",
+    re.IGNORECASE,
+)
+_CHARTER_EGRUL_RE = re.compile(
+    r"(?<![а-яёa-z])егрюл(?![а-яёa-z])|выписк\w*[\s_]+из[\s_]+егрюл|(?<![а-яёa-z])огрн(?![а-яёa-z])|(?<![а-яёa-z])инн(?![а-яёa-z])"
+    r"|свидетельств\w*[\s_]+о[\s_]+(?:государственн\w*[\s_]+)?регистр"
+    r"|постановк\w*[\s_]+на[\s_]+уч[её]т|лист[\s_]+запис\w*[\s_]+егрюл|карточк\w*[\s_]+(?:предприят|учрежден|организац)|реквизит\w*[\s_]+(?:учрежден|организац)",
+    re.IGNORECASE,
+)
+_CHARTER_POA_RE = re.compile(
+    r"доверенност|полномоч\w*[\s_]+директор|назначен\w*[\s_]+(?:директор|руководител)|(?<![а-яёa-z])врио(?![а-яёa-z])|исполняющ\w*[\s_]+обязанност",
+    re.IGNORECASE,
+)
+_CHARTER_ORDER_RE = re.compile(
+    r"(?<![а-яёa-z])приказ[а-яё]*(?![а-яёa-z])|распоряжен\w*|локальн\w*[\s_]+нормативн|положен\w*[\s_]+о(?![а-яёa-z])|уч[её]тн\w*[\s_]+политик|штатн\w*[\s_]+расписан|(?<![а-яёa-z])регламент[а-яё]*(?![а-яёa-z])|инструкц\w*",
+    re.IGNORECASE,
+)
+_DOC_STATUS_DRAFT_RE = re.compile(
+    r"(?<![а-яёa-z])проект[а-яё]*(?![а-яёa-z])|черновик|(?<![a-z])draft(?![a-z])|на[\s_]+согласован",
+    re.IGNORECASE,
+)
+_DOC_STATUS_ARCHIVE_RE = re.compile(
+    r"архив|устарев|старая[\s_]+редакц|предыдущ\w*[\s_]+редакц|утратил\w*[\s_]+сил|недейств|отмен[её]н|(?<![a-z])old(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def guess_charter_section(
+    filename: str,
+    text_sample: str = "",
+    doc_type: str = "",
+    addressee: str = "",
+) -> str:
+    """
+    Определяет подраздел «Уставного фонда» для учредительных, регистрационных и распорядительных документов (v5.6).
+    Возвращает одно из значений CHARTER_SECTIONS или пустую строку, если файл не относится к уставному фонду.
+    """
+    fname = (filename or "").casefold()
+    txt = (text_sample or "")[:2500].casefold()
+    addr = (addressee or "").casefold()
+    dt = (doc_type or "").strip()
+
+    # Исключаем явные кадастровые выписки ЕГРН / судебные иски, чтобы не смешивать с ЕГРЮЛ и Уставом
+    if re.search(r"(?<![а-яёa-z])егрн(?![а-яёa-z])", fname) and not _CHARTER_USTAV_RE.search(fname):
+        return ""
+
+    # 1. Устав и редакции (приоритетнее приказов, если файл — сам устав или изменения в устав)
+    if _CHARTER_USTAV_RE.search(fname):
+        return "Устав и редакции"
+    if _CHARTER_MINISTRY_RE.search(fname) and re.search(r"приказ|распоряжен|утвержден", fname):
+        return "Приказы Минобрнауки / Учредителя"
+    if _CHARTER_EGRUL_RE.search(fname):
+        return "ЕГРЮЛ / Регистрация / ИНН"
+    if _CHARTER_POA_RE.search(fname):
+        if _CHARTER_MINISTRY_RE.search(fname) or _CHARTER_MINISTRY_RE.search(txt):
+            if re.search(r"приказ|назначен", fname + " " + txt[:600]):
+                return "Приказы Минобрнауки / Учредителя"
+        return "Доверенности и полномочия"
+    if _CHARTER_ORDER_RE.search(fname):
+        if _CHARTER_MINISTRY_RE.search(txt) or _CHARTER_MINISTRY_RE.search(addr):
+            return "Приказы Минобрнауки / Учредителя"
+        return "Внутренние приказы и ЛНА"
+
+    # 2. Проверка по тексту документа (если имя файла неинформативно)
+    if txt:
+        if _CHARTER_USTAV_RE.search(txt[:900]) and re.search(r"федеральн\w*\s+государственн|учрежден|общие\s+положен|утвержден", txt):
+            return "Устав и редакции"
+        if _CHARTER_MINISTRY_RE.search(txt[:1000]) and re.search(r"(?<![а-яёa-z])приказ(?![а-яёa-z])|приказываю", txt[:1200]):
+            return "Приказы Минобрнауки / Учредителя"
+        if _CHARTER_EGRUL_RE.search(txt[:900]):
+            return "ЕГРЮЛ / Регистрация / ИНН"
+        if re.search(r"(?<![а-яёa-z])доверенност", txt[:700]):
+            return "Доверенности и полномочия"
+        if dt == "Приказ / ЛНА" or re.search(r"(?<![а-яёa-z])приказ(?![а-яёa-z]).*приказываю|локальн\w*\s+нормативн\w*\s+акт", txt[:1200], re.DOTALL):
+            if _CHARTER_MINISTRY_RE.search(addr) or _CHARTER_MINISTRY_RE.search(txt[:1000]):
+                return "Приказы Минобрнауки / Учредителя"
+            return "Внутренние приказы и ЛНА"
+
+    # 3. Опора на уже выбранный вид документа
+    if dt == "Приказ / ЛНА":
+        if _CHARTER_MINISTRY_RE.search(addr):
+            return "Приказы Минобрнауки / Учредителя"
+        return "Внутренние приказы и ЛНА"
+    if dt == "Доверенность / Уставные":
+        return "Прочие уставные"
+    return ""
+
+
+def guess_doc_status(
+    filename: str,
+    text_sample: str = "",
+    is_charter: bool = False,
+) -> str:
+    """
+    Определяет статус действия документа (Действующий / Архивный / Проект) по имени и началу текста (v5.6).
+    Для документов «Уставного фонда» по умолчанию возвращает «Действующий».
+    """
+    fname = (filename or "").casefold()
+    head = (text_sample or "")[:900].casefold()
+    if _DOC_STATUS_DRAFT_RE.search(fname) or _DOC_STATUS_DRAFT_RE.search(head[:260]):
+        return "Проект"
+    if _DOC_STATUS_ARCHIVE_RE.search(fname) or re.search(r"утратил\w*\s+сил|недейств|отмен[её]н", head[:400]):
+        return "Архивный"
+    return "Действующий" if is_charter else ""
 
 
 _RU_MONTHS_GEN_MAP: dict[str, int] = {
@@ -4507,6 +4888,8 @@ class DatabaseManager:
                 ("content_text", "TEXT NOT NULL DEFAULT ''"),
                 ("indexed_mtime", "REAL NOT NULL DEFAULT 0.0"),
                 ("indexed_size", "INTEGER NOT NULL DEFAULT -1"),
+                ("charter_section", "TEXT NOT NULL DEFAULT ''"),
+                ("doc_status", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in att_cols:
                     conn.execute(f"ALTER TABLE attachments ADD COLUMN {col_name} {col_ddl}")
@@ -4528,15 +4911,35 @@ class DatabaseManager:
                     file_size     INTEGER NOT NULL DEFAULT 0,
                     sha256        TEXT NOT NULL DEFAULT '',
                     content_text  TEXT NOT NULL DEFAULT '',
-                    indexed_mtime REAL NOT NULL DEFAULT 0.0,
-                    indexed_size  INTEGER NOT NULL DEFAULT -1,
-                    updated_at    TEXT NOT NULL DEFAULT ''
+                    indexed_mtime   REAL NOT NULL DEFAULT 0.0,
+                    indexed_size    INTEGER NOT NULL DEFAULT -1,
+                    updated_at      TEXT NOT NULL DEFAULT '',
+                    charter_section TEXT NOT NULL DEFAULT '',
+                    doc_status      TEXT NOT NULL DEFAULT ''
                 );
+                """
+            )
 
+            # v5.6: автомиграция полей «Уставного фонда» для существующих таблиц library_documents
+            lib_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(library_documents)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("charter_section", "TEXT NOT NULL DEFAULT ''"),
+                ("doc_status", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in lib_cols:
+                    conn.execute(f"ALTER TABLE library_documents ADD COLUMN {col_name} {col_ddl}")
+
+            conn.executescript(
+                """
                 CREATE INDEX IF NOT EXISTS idx_attach_doc_type ON attachments(doc_type);
                 CREATE INDEX IF NOT EXISTS idx_attach_sha256   ON attachments(sha256);
+                CREATE INDEX IF NOT EXISTS idx_attach_charter  ON attachments(charter_section);
                 CREATE INDEX IF NOT EXISTS idx_libdoc_type     ON library_documents(doc_type);
                 CREATE INDEX IF NOT EXISTS idx_libdoc_sha256   ON library_documents(sha256);
+                CREATE INDEX IF NOT EXISTS idx_libdoc_charter  ON library_documents(charter_section);
                 """
             )
 
@@ -7824,6 +8227,13 @@ class DatabaseManager:
             os.makedirs(folder, exist_ok=True)
         return folder
 
+    def get_charter_attachments_dir(self, ensure_exists: bool = True) -> str:
+        """Возвращает выделенную подпапку Уставного фонда (attachments/library/charter/)."""
+        folder = os.path.join(self.attachments_dir, "library", "charter")
+        if ensure_exists:
+            os.makedirs(folder, exist_ok=True)
+        return folder
+
     @staticmethod
     def _normalize_tags_str(raw_tags: Optional[str]) -> str:
         """Приводит строку тегов к аккуратному виду без дубликатов: «аренда, бти, 2026»."""
@@ -7851,16 +8261,26 @@ class DatabaseManager:
         summary: str = "",
         tags: str = "",
         is_favorite: bool = False,
+        charter_section: str = "",
+        doc_status: str = "",
+        auto_charter: bool = False,
     ) -> dict[str, Any]:
         """
-        Добавляет самостоятельный документ (без привязки к задаче: устав, реквизиты,
-        доверенности, типовые формы) в папку attachments/library/ с индексацией текста.
+        Добавляет самостоятельный документ (без привязки к задаче: устав, приказы,
+        реквизиты, доверенности, типовые формы) в attachments/library/ (или
+        attachments/library/charter/ для документов Уставного фонда) с индексацией текста.
         """
         if not source_file_path or not os.path.isfile(source_file_path):
             raise FileNotFoundError(f"Файл не найден: {source_file_path}")
 
         iso_doc_date = parse_date_to_iso(doc_date) if (doc_date or "").strip() else ""
-        dest_dir = self.get_library_attachments_dir(ensure_exists=True)
+        clean_charter_in = " ".join((charter_section or "").split()).strip()
+        is_charter_target = bool(clean_charter_in) or bool(auto_charter)
+        dest_dir = (
+            self.get_charter_attachments_dir(ensure_exists=True)
+            if is_charter_target
+            else self.get_library_attachments_dir(ensure_exists=True)
+        )
         original_name = os.path.basename(source_file_path)
         stem, ext = os.path.splitext(original_name)
         candidate_name = original_name
@@ -7901,20 +8321,29 @@ class DatabaseManager:
         clean_tags = self._normalize_tags_str(", ".join(merged_tag_parts))
         fav_flag = 1 if is_favorite else 0
 
+        eff_charter = clean_charter_in
+        if not eff_charter and auto_charter:
+            eff_charter = guess_charter_section(candidate_name, extracted_txt, clean_type, clean_addr) or "Прочие уставные"
+        clean_status = " ".join((doc_status or "").split()).strip()
+        if not clean_status and eff_charter:
+            clean_status = guess_doc_status(candidate_name, extracted_txt, is_charter=True)
+
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO library_documents (
                     filename, rel_path, added_at, doc_type, addressee,
                     doc_number, doc_date, summary, tags, is_favorite,
-                    file_size, sha256, content_text, indexed_mtime, indexed_size, updated_at
+                    file_size, sha256, content_text, indexed_mtime, indexed_size, updated_at,
+                    charter_section, doc_status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     candidate_name, rel_path, added_at, clean_type, clean_addr,
                     clean_num, iso_doc_date, clean_sum, clean_tags, fav_flag,
                     f_size, f_sha, extracted_txt, f_mtime, f_size, updated_at,
+                    eff_charter, clean_status,
                 ),
             )
             lib_id = int(cur.lastrowid)
@@ -7996,6 +8425,9 @@ class DatabaseManager:
             "tags": str(row_dict.get("tags") or "").strip(),
             "tags_list": [t.strip() for t in str(row_dict.get("tags") or "").split(",") if t.strip()],
             "is_favorite": bool(row_dict.get("is_favorite") or 0),
+            "charter_section": str(row_dict.get("charter_section") or "").strip(),
+            "is_charter": bool(str(row_dict.get("charter_section") or "").strip()),
+            "doc_status": str(row_dict.get("doc_status") or "").strip(),
             "file_size": f_size,
             "file_size_label": format_file_size(f_size) if f_size > 0 else ("0 Б" if exists else "—"),
             "sha256": sha,
@@ -8066,6 +8498,9 @@ class DatabaseManager:
         only_missing: bool = False,
         only_missing_requisites: bool = False,
         only_scans_no_text: bool = False,
+        only_charter: bool = False,
+        charter_section: str = "",
+        doc_status: str = "",
         sort_by: str = "added_desc",
     ) -> list[dict[str, Any]]:
         """
@@ -8097,6 +8532,19 @@ class DatabaseManager:
                 continue
             if only_scans_no_text and not (item["exists"] and item["ext"] == ".pdf" and not item["has_text"]):
                 continue
+            if only_charter and not item["is_charter"]:
+                continue
+
+            if charter_section and charter_section != "Все":
+                if item["charter_section"] != charter_section:
+                    continue
+
+            if doc_status and doc_status != "Все":
+                if doc_status == "Без статуса":
+                    if item["doc_status"]:
+                        continue
+                elif item["doc_status"] != doc_status:
+                    continue
 
             if doc_type and doc_type != "Все":
                 if doc_type == "Без вида":
@@ -8138,6 +8586,8 @@ class DatabaseManager:
                         item["doc_date_ru"],
                         item["summary"],
                         item["tags"],
+                        item["charter_section"],
+                        item["doc_status"],
                         item["task_title"],
                         item["task_category"],
                         f"#{item['task_id']}" if item["task_id"] else "",
@@ -8182,10 +8632,16 @@ class DatabaseManager:
         by_tag: dict[str, int] = {}
         by_ext_group: dict[str, int] = {}
         by_year: dict[str, int] = {}
+        by_charter_section: dict[str, int] = {sec: 0 for sec in CHARTER_SECTIONS}
+        by_doc_status: dict[str, int] = {st: 0 for st in DOC_STATUSES}
 
         from_tasks = 0
         standalone = 0
         favorites = 0
+        charter_total = 0
+        charter_active = 0
+        charter_archived = 0
+        charter_draft = 0
         duplicates = 0
         missing = 0
         missing_requisites = 0
@@ -8203,6 +8659,19 @@ class DatabaseManager:
                 standalone += 1
             if it["is_favorite"]:
                 favorites += 1
+            c_sec = it["charter_section"]
+            c_st = it["doc_status"]
+            if c_sec:
+                charter_total += 1
+                by_charter_section[c_sec] = by_charter_section.get(c_sec, 0) + 1
+                if c_st == "Архивный":
+                    charter_archived += 1
+                elif c_st == "Проект":
+                    charter_draft += 1
+                else:
+                    charter_active += 1
+            if c_st:
+                by_doc_status[c_st] = by_doc_status.get(c_st, 0) + 1
             if it["is_duplicate"]:
                 duplicates += 1
                 if it["sha256"]:
@@ -8242,6 +8711,12 @@ class DatabaseManager:
             "from_tasks": from_tasks,
             "standalone": standalone,
             "favorites": favorites,
+            "charter_total": charter_total,
+            "charter_active": charter_active,
+            "charter_archived": charter_archived,
+            "charter_draft": charter_draft,
+            "by_charter_section": [(k, by_charter_section[k]) for k in by_charter_section],
+            "by_doc_status": [(k, by_doc_status[k]) for k in by_doc_status],
             "duplicates": duplicates,
             "duplicate_groups": dup_groups_cnt,
             "duplicate_extra_bytes": dup_extra_bytes,
@@ -8377,6 +8852,8 @@ class DatabaseManager:
         summary: Optional[str] = None,
         tags: Optional[str] = None,
         is_favorite: Optional[bool] = None,
+        charter_section: Optional[str] = None,
+        doc_status: Optional[str] = None,
     ) -> bool:
         """Обновляет каталожные метаданные документа Библиотеки (вид, адресат, №/дата, теги, заметка, избранное)."""
         src_norm = "library" if str(source).strip().lower() in ("library", "lib") else "task"
@@ -8406,6 +8883,12 @@ class DatabaseManager:
         if is_favorite is not None:
             sets.append("is_favorite = ?")
             params.append(1 if is_favorite else 0)
+        if charter_section is not None:
+            sets.append("charter_section = ?")
+            params.append(" ".join(charter_section.split()).strip())
+        if doc_status is not None:
+            sets.append("doc_status = ?")
+            params.append(" ".join(doc_status.split()).strip())
         if not sets:
             return False
         if src_norm == "library":
@@ -8434,6 +8917,8 @@ class DatabaseManager:
         add_tags: Optional[str] = None,
         remove_tag: Optional[str] = None,
         is_favorite: Optional[bool] = None,
+        charter_section: Optional[str] = None,
+        doc_status: Optional[str] = None,
     ) -> int:
         """Массово обновляет вид, адресата, теги или избранное для выбранных документов Библиотеки."""
         updated = 0
@@ -8459,6 +8944,8 @@ class DatabaseManager:
                 addressee=addressee,
                 tags=new_tags_val,
                 is_favorite=is_favorite,
+                charter_section=charter_section,
+                doc_status=doc_status,
             )
             if ok:
                 updated += 1
@@ -8516,6 +9003,8 @@ class DatabaseManager:
             doc_date=doc["doc_date"],
             summary=doc["summary"],
             tags=doc["tags"],
+            charter_section=doc.get("charter_section", ""),
+            doc_status=doc.get("doc_status", ""),
         )
         return new_att
 
@@ -8532,6 +9021,7 @@ class DatabaseManager:
         numbers_filled = 0
         dates_filled = 0
         tags_enriched = 0
+        charter_classified = 0
 
         for it in docs:
             cur_dt = (it["doc_type"] or "").strip()
@@ -8562,7 +9052,24 @@ class DatabaseManager:
                 if missing_t:
                     new_tags = self._normalize_tags_str(", ".join([*it["tags_list"], *missing_t]))
 
-            if any(x is not None for x in (new_dt, new_addr, new_num, new_date, new_tags)):
+            eff_dt_for_charter = new_dt if new_dt is not None else cur_dt
+            eff_addr_for_charter = new_addr if new_addr is not None else it["addressee"]
+            cur_charter = (it.get("charter_section") or "").strip()
+            new_charter: Optional[str] = None
+            if (not cur_charter) if only_empty else True:
+                g_ch = guess_charter_section(
+                    it["filename"], it["content_text"], eff_dt_for_charter, eff_addr_for_charter
+                )
+                if g_ch and g_ch != cur_charter:
+                    new_charter = g_ch
+
+            eff_charter_after = new_charter if new_charter is not None else cur_charter
+            cur_status = (it.get("doc_status") or "").strip()
+            new_status: Optional[str] = None
+            if eff_charter_after and not cur_status:
+                new_status = guess_doc_status(it["filename"], it["content_text"], is_charter=True)
+
+            if any(x is not None for x in (new_dt, new_addr, new_num, new_date, new_tags, new_charter, new_status)):
                 self.update_library_document_meta(
                     it["source"],
                     it["doc_id"],
@@ -8571,6 +9078,8 @@ class DatabaseManager:
                     doc_number=new_num,
                     doc_date=new_date,
                     tags=new_tags,
+                    charter_section=new_charter,
+                    doc_status=new_status,
                 )
                 if new_dt is not None:
                     classified += 1
@@ -8582,6 +9091,8 @@ class DatabaseManager:
                     dates_filled += 1
                 if new_tags is not None:
                     tags_enriched += 1
+                if new_charter is not None:
+                    charter_classified += 1
 
         return {
             "classified": classified,
@@ -8589,6 +9100,7 @@ class DatabaseManager:
             "numbers_filled": numbers_filled,
             "dates_filled": dates_filled,
             "tags_enriched": tags_enriched,
+            "charter_classified": charter_classified,
             "total": len(docs),
         }
 
@@ -8694,7 +9206,11 @@ class DatabaseManager:
 
         src_norm = "library" if doc["source"] == "library" else "task"
         dest_dir = (
-            self.get_library_attachments_dir(ensure_exists=True)
+            (
+                self.get_charter_attachments_dir(ensure_exists=True)
+                if doc.get("is_charter")
+                else self.get_library_attachments_dir(ensure_exists=True)
+            )
             if src_norm == "library"
             else self.get_task_attachments_dir(int(doc["task_id"]), ensure_exists=True)
         )

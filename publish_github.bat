@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.5"
+if not defined APP_VERSION set "APP_VERSION=5.6"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.6" goto :write_v56_msg
 if "%APP_VERSION%"=="5.5" goto :write_v55_msg
 if "%APP_VERSION%"=="5.4" goto :write_v54_msg
 if "%APP_VERSION%"=="5.3" goto :write_v53_msg
@@ -112,13 +113,23 @@ if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
+:write_v56_msg
+echo Release v5.6: Charter Fund ("Уставной фонд") in Library, document lifecycle statuses and smart contextual upload> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.6:>> "%COMMIT_MSG_FILE%"
+echo - feat(library,charter): dedicated "Уставные и приказы" shelf and "Уставной фонд" catalog section with 6 subsections (Устав и редакции, Приказы Минобрнауки / Учредителя, Внутренние приказы и ЛНА, ЕГРЮЛ / Регистрация / ИНН, Доверенности и полномочия, Прочие уставные)>> "%COMMIT_MSG_FILE%"
+echo - feat(library,status): document validity status (Действующий / Архивный / Проект) with color badges on cards, quick relevance filter bar and bulk editing support>> "%COMMIT_MSG_FILE%"
+echo - feat(library,ux): smart contextual Add and Drag-and-Drop directly into active charter subsection (attachments/library/charter/), auto-classification of charter documents and SQLite auto-migration>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.6, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
 :write_v55_msg
-echo Release v5.5: Library Rich Preview and Legacy .doc support (pure-Python OLE2/CFBF + PieceTable .doc parser, formatted preview for DOCX/DOC/PDF/RTF/ODT/XLSX, visual PDF original default, A4 HTML sheet preview and optional MS Word 1:1 render)> "%COMMIT_MSG_FILE%"
+echo Release v5.5: Library Rich Preview, Legacy .doc support and exclusive/Ctrl+click Catalog filters> "%COMMIT_MSG_FILE%"
 echo.>> "%COMMIT_MSG_FILE%"
 echo Изменения релиза v5.5:>> "%COMMIT_MSG_FILE%"
-echo - feat(library,doc): add pure-Python legacy .doc support (_parse_ole2_streams, _extract_ole2_doc_raw_stream_text, _extract_doc_text) with magic-byte auto-detection (OLE2 MS-DOC PieceTable CP1251/UTF-16LE, RTF-as-.doc, DOCX-as-.doc, HTML/XML-as-.doc, Word 6/95 fallback), full-text indexing, search, auto-requisites and Diff support>> "%COMMIT_MSG_FILE%"
-echo - feat(library,preview): add universal rich document formatter (extract_document_rich_blocks) for DOCX (styles, numbering, alignment, indents, bold/italic/underline/strike, sizes, colors, highlights, tables), PDF (pypdf visitor_text geometry/fonts + original pypdfium2 pages by default when not searching), DOC, RTF, ODT and XLSX>> "%COMMIT_MSG_FILE%"
-echo - feat(library,ui): add persistent "Формат: Вкл / Текст" toggle (library_preview_formatted) with contrast-safe theme color adaptation and F3/Shift+F3 match navigation inside formatted preview, printable "Лист A4" HTML preview (export_rich_preview_html) and optional Windows "Как в Word" 1:1 render (convert_word_to_pdf_cached)>> "%COMMIT_MSG_FILE%"
+echo - feat(library,doc): pure-Python legacy .doc support (OLE2/CFBF PieceTable CP1251/UTF-16LE, RTF/DOCX/HTML auto-detect), full-text search, auto-requisites and Diff>> "%COMMIT_MSG_FILE%"
+echo - feat(library,preview): universal rich formatter for DOCX/DOC/PDF/RTF/ODT/XLSX, visual PDF default, printable A4 HTML and async hardened Windows "Как в Word" 1:1 render>> "%COMMIT_MSG_FILE%"
+echo - fix(library,filters): exclusive single-click switching across catalog sections, Ctrl+click multi-filter stacking, removable active-filter chips bar and wraplength empty state>> "%COMMIT_MSG_FILE%"
 echo - chore(release): bump APP_VERSION to 5.5, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
