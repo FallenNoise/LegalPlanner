@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.6"
+if not defined APP_VERSION set "APP_VERSION=5.7"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.7" goto :write_v57_msg
 if "%APP_VERSION%"=="5.6" goto :write_v56_msg
 if "%APP_VERSION%"=="5.5" goto :write_v55_msg
 if "%APP_VERSION%"=="5.4" goto :write_v54_msg
@@ -111,6 +112,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v57_msg
+echo Release v5.7: Strict Charter Fund auto-classify (+EGRN), context menu, batch shelf move, saved collections and edition auto-archive> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.7:>> "%COMMIT_MSG_FILE%"
+echo - feat(library,charter): add 7th subsection "ЕГРН", strict non-charter stop-list and one-click reset_charter cleanup in Auto-classify>> "%COMMIT_MSG_FILE%"
+echo - feat(library,ux): add right-click context menu, Shift+click range selection, batch shelf/status bar, drag-to-shelf, "Мои подборки", quick meta bar with citation copy and keyboard navigation>> "%COMMIT_MSG_FILE%"
+echo - feat(library,diff): add automatic previous-edition lookup (Diff) and one-click auto-archiving prompt for old Charter editions>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.7, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v56_msg

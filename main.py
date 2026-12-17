@@ -64,6 +64,7 @@ from database import (
     convert_word_to_pdf_cached,
     export_rich_preview_html,
     extract_document_rich_blocks,
+    format_library_doc_citation,
     get_pdf_page_count,
     is_msword_com_available,
     is_pypdf_available,
@@ -14789,7 +14790,19 @@ class LibraryDialog(ctk.CTkToplevel):
         self._filter_missing_req: bool = False
         self._filter_scans_no_text: bool = False
         self._ctrl_held: bool = False
+        self._shift_held: bool = False
+        self._last_checked_uid: Optional[str] = None
         self._last_facets: dict[str, Any] = {}
+        self._shelf_drop_targets: list[tuple[Any, str, str]] = []
+        self._drag_doc: Optional[dict[str, Any]] = None
+        self._drag_uids: list[str] = []
+        self._drag_active: bool = False
+        self._drag_start_xy: tuple[int, int] = (0, 0)
+        self._drag_ghost: Optional[tk.Toplevel] = None
+        self._highlighted_drop_btn: Optional[Any] = None
+        self._highlighted_drop_orig: Optional[tuple[Any, Any]] = None
+        self._ctx_menu: Optional[tk.Menu] = None
+        self._suppress_quick_meta: bool = False
 
         self._docs: list[dict[str, Any]] = []
         self._visible_limit: int = self.PAGE_SIZE
@@ -14855,7 +14868,17 @@ class LibraryDialog(ctk.CTkToplevel):
         self.bind("<KeyPress-Control_R>", lambda _e: setattr(self, "_ctrl_held", True), add="+")
         self.bind("<KeyRelease-Control_L>", lambda _e: setattr(self, "_ctrl_held", False), add="+")
         self.bind("<KeyRelease-Control_R>", lambda _e: setattr(self, "_ctrl_held", False), add="+")
-        self.bind("<FocusOut>", lambda _e: setattr(self, "_ctrl_held", False), add="+")
+        self.bind("<KeyPress-Shift_L>", lambda _e: setattr(self, "_shift_held", True), add="+")
+        self.bind("<KeyPress-Shift_R>", lambda _e: setattr(self, "_shift_held", True), add="+")
+        self.bind("<KeyRelease-Shift_L>", lambda _e: setattr(self, "_shift_held", False), add="+")
+        self.bind("<KeyRelease-Shift_R>", lambda _e: setattr(self, "_shift_held", False), add="+")
+        self.bind("<FocusOut>", lambda _e: (setattr(self, "_ctrl_held", False), setattr(self, "_shift_held", False)), add="+")
+        self.bind("<Up>", lambda e: self._on_list_nav_key(-1, e), add="+")
+        self.bind("<Down>", lambda e: self._on_list_nav_key(1, e), add="+")
+        self.bind("<space>", self._on_list_space_key, add="+")
+        self.bind("<Return>", self._on_list_enter_key, add="+")
+        self.bind("<Control-a>", self._on_list_ctrl_a, add="+")
+        self.bind("<Control-A>", self._on_list_ctrl_a, add="+")
         _bind_dialog_ru_hotkeys(self)
 
         self._win32_drop_cb: Optional[Any] = None
@@ -14866,8 +14889,14 @@ class LibraryDialog(ctk.CTkToplevel):
         self.after(180, self._init_win32_drag_drop)
 
     def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
+        if self._drag_active:
+            self._cancel_card_drag()
+            return
         if self.focus_get() is self.entry_search._entry and self.entry_search.get().strip():
             self._clear_search()
+            return
+        if self._checked_uids:
+            self._toggle_select_all(False)
             return
         self._on_close()
 
@@ -15144,11 +15173,27 @@ class LibraryDialog(ctk.CTkToplevel):
             hover_color=palette["card_hover_bg"],
             command=self._reset_all_filters,
         )
-        btn_reset_flt.grid(row=0, column=1, sticky="e")
+        btn_save_coll = ctk.CTkButton(
+            left_hdr,
+            text="",
+            image=get_ui_icon("pin", "amber", 12),
+            width=26,
+            height=24,
+            corner_radius=6,
+            fg_color=("#fbf3e4", "#2a2216"),
+            hover_color=("#f5e5c7", "#3a2f20"),
+            border_width=1,
+            border_color=("#e2c89d", "#54422a"),
+            command=self._save_current_collection,
+        )
+        btn_save_coll.grid(row=0, column=1, sticky="e", padx=(0, 4))
+        attach_tooltip(btn_save_coll, "Закрепить текущий набор фильтров и поиска в «Мои подборки»\nПозволяет возвращаться к нужному срезу в 1 клик")
+
+        btn_reset_flt.grid(row=0, column=2, sticky="e")
 
         ctk.CTkLabel(
             left_wrap,
-            text="Клик — переключить • Ctrl+клик — совместить",
+            text="Клик — выбор • Ctrl — совместить • Drag — на полку",
             font=ctk.CTkFont(size=10),
             text_color=palette["muted_text"],
             anchor="w",
@@ -15171,7 +15216,7 @@ class LibraryDialog(ctk.CTkToplevel):
             border_color=palette["surface_border"],
         )
         mid_wrap.grid_columnconfigure(0, weight=1)
-        mid_wrap.grid_rowconfigure(5, weight=1)
+        mid_wrap.grid_rowconfigure(6, weight=1)
 
         # Строка поиска + область поиска
         search_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
@@ -15323,12 +15368,93 @@ class LibraryDialog(ctk.CTkToplevel):
         self.active_filters_bar.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 4))
         self.active_filters_bar.grid_remove()
 
+        # Всплывающая панель пакетного переноса и смены статуса (появляется при выборе >= 1 документа, v5.7)
+        self.batch_action_bar = ctk.CTkFrame(
+            mid_wrap,
+            corner_radius=8,
+            border_width=1,
+            fg_color=("#eff6ff", "#172438"),
+            border_color=("#93c5fd", "#304a6e"),
+        )
+        self.batch_action_bar.grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 5))
+        self.batch_action_bar.grid_remove()
+
+        self.lbl_batch_cnt = ctk.CTkLabel(
+            self.batch_action_bar,
+            text="Выбрано: 0",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#1e40af", "#93c5fd"),
+        )
+        self.lbl_batch_cnt.pack(side="left", padx=(8, 6), pady=4)
+
+        self.var_batch_shelf = tk.StringVar(value=CHARTER_SECTIONS[0])
+        w_bs, _o_bs = create_bordered_option_menu(
+            self.batch_action_bar,
+            values=list(CHARTER_SECTIONS) + ["(убрать из Уставного фонда)"],
+            variable=self.var_batch_shelf,
+            theme_mode=self.parent_app.appearance_mode,
+            width=185,
+            height=24,
+        )
+        w_bs.pack(side="left", padx=(0, 4), pady=4)
+
+        btn_b_move = ctk.CTkButton(
+            self.batch_action_bar,
+            text="На полку",
+            height=24,
+            width=70,
+            corner_radius=6,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            command=self._apply_batch_shelf_move,
+        )
+        btn_b_move.pack(side="left", padx=(0, 4), pady=4)
+        attach_tooltip(btn_b_move, "Перенести все отмеченные документы на выбранную полку «Уставного фонда» (или убрать с полки)")
+
+        btn_b_rm = ctk.CTkButton(
+            self.batch_action_bar,
+            text="Снять полку",
+            height=24,
+            width=80,
+            corner_radius=6,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fef2f2", "#3b1720"),
+            hover_color=("#fee2e2", "#591e2b"),
+            border_color=("#fca5a5", "#7f1d1d"),
+            text_color=("#b91c1c", "#fda4af"),
+            command=lambda: self._apply_quick_batch_meta(charter_section="", doc_status="", desc="убраны из Уставного фонда"),
+        )
+        btn_b_rm.pack(side="left", padx=(0, 6), pady=4)
+        attach_tooltip(btn_b_rm, "Быстро убрать все отмеченные документы из «Уставного фонда» (сами файлы не удаляются)")
+
+        for st_lbl, st_val, st_fg, st_hov, st_tc in (
+            ("Действ.", "Действующий", ("#dcfce7", "#143326"), ("#bbf7d0", "#1b4d37"), ("#166534", "#86efac")),
+            ("Архив", "Архивный", ("#e2e8f0", "#263247"), ("#cbd5e1", "#334155"), ("#334155", "#cbd5e1")),
+            ("Проект", "Проект", ("#fef3c7", "#3b2a12"), ("#fde68a", "#4f3a18"), ("#92400e", "#fde68a")),
+        ):
+            btn_st_b = ctk.CTkButton(
+                self.batch_action_bar,
+                text=st_lbl,
+                height=24,
+                width=52,
+                corner_radius=6,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=st_fg,
+                hover_color=st_hov,
+                text_color=st_tc,
+                command=lambda sv=st_val: self._apply_quick_batch_meta(doc_status=sv, desc=f"статус «{sv}»"),
+            )
+            btn_st_b.pack(side="left", padx=(0, 3), pady=4)
+            attach_tooltip(btn_st_b, f"Назначить всем отмеченным документам статус «{st_val}»")
+
         self.scroll_docs = SmoothScrollableFrame(
             mid_wrap,
             corner_radius=8,
             fg_color=palette["scroll_bg"],
         )
-        self.scroll_docs.grid(row=5, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_docs.grid(row=6, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.scroll_docs.grid_columnconfigure(0, weight=1)
 
         # --- ПРАВАЯ КОЛОНКА: Карточка метаданных и встроенный предпросмотр ---
@@ -15340,7 +15466,7 @@ class LibraryDialog(ctk.CTkToplevel):
             border_color=palette["surface_border"],
         )
         right_wrap.grid_columnconfigure(0, weight=1)
-        right_wrap.grid_rowconfigure(3, weight=1)
+        right_wrap.grid_rowconfigure(4, weight=1)
 
         # Шапка выбранного файла и действия
         self.lbl_doc_name = ctk.CTkLabel(
@@ -15432,6 +15558,88 @@ class LibraryDialog(ctk.CTkToplevel):
         )
         attach_tooltip(self.btn_relink_doc, "Указать новый путь к перемещённому/отсутствующему файлу без потери его тегов, реквизитов и аннотации")
 
+        # Быстрая панель полки, статуса, цитирования и Diff прошлой редакции (всегда видна над вкладками, v5.7)
+        self.quick_meta_bar = ctk.CTkFrame(
+            right_wrap,
+            corner_radius=8,
+            border_width=1,
+            fg_color=palette["scroll_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.quick_meta_bar.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 6))
+        self.quick_meta_bar.grid_columnconfigure(0, weight=1)
+
+        q_row = ctk.CTkFrame(self.quick_meta_bar, fg_color="transparent")
+        q_row.grid(row=0, column=0, sticky="ew", padx=6, pady=4)
+        q_row.grid_columnconfigure(0, weight=3)
+        q_row.grid_columnconfigure(1, weight=2)
+
+        q_ch_vals = ["(не в Уставном фонде)"] + list(CHARTER_SECTIONS)
+        self.var_q_charter = tk.StringVar(value=q_ch_vals[0])
+        w_qch, self.opt_q_charter = create_bordered_option_menu(
+            q_row,
+            values=q_ch_vals,
+            variable=self.var_q_charter,
+            theme_mode=self.parent_app.appearance_mode,
+            height=26,
+            command=self._on_quick_charter_change,
+        )
+        w_qch.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        attach_tooltip(self.opt_q_charter, "Быстрая смена полки «Уставного фонда» без выхода из Предпросмотра")
+
+        q_st_vals = ["(без статуса)"] + list(DOC_STATUSES)
+        self.var_q_status = tk.StringVar(value=q_st_vals[0])
+        w_qst, self.opt_q_status = create_bordered_option_menu(
+            q_row,
+            values=q_st_vals,
+            variable=self.var_q_status,
+            theme_mode=self.parent_app.appearance_mode,
+            height=26,
+            command=self._on_quick_status_change,
+        )
+        w_qst.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        attach_tooltip(self.opt_q_status, "Быстрая смена статуса актуальности документа (Действующий / Архивный / Проект)")
+
+        self.btn_copy_citation = ctk.CTkButton(
+            q_row,
+            text="Ссылка",
+            image=get_ui_icon("clipboard", "teal", 13),
+            compound="left",
+            width=74,
+            height=26,
+            corner_radius=6,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#cee9ed", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            state="disabled",
+            command=self._copy_selected_citation,
+        )
+        self.btn_copy_citation.grid(row=0, column=2, padx=(0, 4))
+        attach_tooltip(self.btn_copy_citation, "Копировать готовую юридическую ссылку для письма / служебной записки\nНапример: Приказ Минобрнауки России от 24.11.2026 № 1086")
+
+        self.btn_diff_prev = ctk.CTkButton(
+            q_row,
+            text="Diff ред.",
+            image=get_ui_icon("diff", "indigo", 13),
+            compound="left",
+            width=76,
+            height=26,
+            corner_radius=6,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#eceffd", "#1d2238"),
+            hover_color=("#dce2fb", "#272e4c"),
+            border_color=("#b4bfe8", "#3c4673"),
+            text_color=("#3730a3", "#a5b4fc"),
+            state="disabled",
+            command=self._compare_selected_with_previous,
+        )
+        self.btn_diff_prev.grid(row=0, column=3)
+        attach_tooltip(self.btn_diff_prev, "Сравнить этот документ с предыдущей/архивной редакцией в том же разделе (Diff HTML)")
+
         # Вкладки правой панели: «Предпросмотр» и «Реквизиты и каталог»
         self.right_tabs = DistinctTabView(
             right_wrap,
@@ -15445,7 +15653,7 @@ class LibraryDialog(ctk.CTkToplevel):
             tab_font=ctk.CTkFont(size=12, weight="bold"),
             gap=6,
         )
-        self.right_tabs.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.right_tabs.grid(row=4, column=0, sticky="nsew", padx=10, pady=(0, 10))
         tab_prev = self.right_tabs.add("Предпросмотр", style_key="blue")
         tab_meta = self.right_tabs.add("Каталог и реквизиты", style_key="amber")
         self.right_tabs.set_tab_icons("Предпросмотр", *get_ui_icon_pair("eye", "blue", 15))
@@ -15766,6 +15974,9 @@ class LibraryDialog(ctk.CTkToplevel):
     def _render_catalog(self) -> None:
         for ch in self.scroll_catalog.winfo_children():
             ch.destroy()
+        self._shelf_drop_targets = []
+        self._highlighted_drop_btn = None
+        self._highlighted_drop_orig = None
 
         palette = self.parent_app._get_palette()
         facets = self.parent_app.db.get_library_facets()
@@ -15795,7 +16006,14 @@ class LibraryDialog(ctk.CTkToplevel):
             ).grid(row=row_i, column=0, sticky="ew", padx=6, pady=(10 if row_i > 0 else 2, 3))
             row_i += 1
 
-        def _add_item(label: str, count: int, active: bool, cmd: Callable[[], None], tone: str = "normal") -> None:
+        def _add_item(
+            label: str,
+            count: int,
+            active: bool,
+            cmd: Callable[[], None],
+            tone: str = "normal",
+            drop_spec: Optional[tuple[str, str]] = None,
+        ) -> Any:
             nonlocal row_i
             if active:
                 fg = ("#2563eb", "#1d4ed8")
@@ -15832,11 +16050,16 @@ class LibraryDialog(ctk.CTkToplevel):
                 command=cmd,
             )
             btn.grid(row=row_i, column=0, sticky="ew", padx=3, pady=1)
+            if drop_spec is not None:
+                self._shelf_drop_targets.append((btn, drop_spec[0], drop_spec[1]))
             if label == "Все документы":
                 attach_tooltip(btn, f"{label} ({count})\nПоказать всю Библиотеку и сбросить полки каталога")
+            elif drop_spec is not None:
+                attach_tooltip(btn, f"{label} ({count})\nКлик — открыть • Ctrl+клик — совместить\nМожно перетащить сюда документ мышью")
             else:
                 attach_tooltip(btn, f"{label} ({count})\nКлик — открыть раздел • Ctrl+клик — совместить с текущим фильтром")
             row_i += 1
+            return btn
 
         no_sub = not any(
             (self._filter_charter_section, self._filter_doc_status, self._filter_doc_type,
@@ -15848,7 +16071,10 @@ class LibraryDialog(ctk.CTkToplevel):
         _add_item("Уставные и приказы", facets.get("charter_total", 0), self._shelf_mode == "charter", lambda: self._select_shelf("charter"), tone="charter")
         _add_item("Из задач", facets["from_tasks"], self._shelf_mode == "task", lambda: self._select_shelf("task"))
         _add_item("Общие (без задачи)", facets["standalone"], self._shelf_mode == "library", lambda: self._select_shelf("library"))
-        _add_item("Избранное", facets["favorites"], self._shelf_mode == "favorites", lambda: self._select_shelf("favorites"))
+        _add_item(
+            "Избранное", facets["favorites"], self._shelf_mode == "favorites",
+            lambda: self._select_shelf("favorites"), drop_spec=("favorites", "1"),
+        )
         if facets["duplicates"] > 0 or self._shelf_mode == "duplicates":
             _add_item(
                 "Дубликаты", facets["duplicates"], self._shelf_mode == "duplicates",
@@ -15862,12 +16088,60 @@ class LibraryDialog(ctk.CTkToplevel):
 
         _add_section("Уставной фонд")
         for sec_name, sec_cnt in facets.get("by_charter_section", [(s, 0) for s in CHARTER_SECTIONS]):
-            _add_item(sec_name, sec_cnt, self._filter_charter_section == sec_name, lambda v=sec_name: self._toggle_facet("charter_section", v))
+            _add_item(
+                sec_name, sec_cnt, self._filter_charter_section == sec_name,
+                lambda v=sec_name: self._toggle_facet("charter_section", v),
+                drop_spec=("charter_section", sec_name),
+            )
+
+        saved_colls = self.parent_app.db.get_library_saved_collections()
+        if saved_colls:
+            _add_section("Мои подборки")
+            for c_idx, coll in enumerate(saved_colls):
+                c_name = str(coll.get("name") or "").strip()
+                c_row = ctk.CTkFrame(self.scroll_catalog, fg_color="transparent")
+                c_row.grid(row=row_i, column=0, sticky="ew", padx=3, pady=1)
+                c_row.grid_columnconfigure(0, weight=1)
+                disp_c = c_name if len(c_name) <= 21 else (c_name[:19] + "...")
+                btn_c = ctk.CTkButton(
+                    c_row,
+                    text=f" {disp_c}",
+                    image=get_ui_icon("pin", "amber", 12),
+                    compound="left",
+                    height=25,
+                    corner_radius=6,
+                    anchor="w",
+                    font=self._lib_fonts["cat_item"],
+                    fg_color=("#fbf3e4", "#2a2216"),
+                    hover_color=("#f5e5c7", "#3a2f20"),
+                    text_color=("#92400e", "#fbbf24"),
+                    command=lambda co=dict(coll): self._apply_saved_collection(co),
+                )
+                btn_c.grid(row=0, column=0, sticky="ew", padx=(0, 2))
+                attach_tooltip(btn_c, f"Подборка «{c_name}»\nКлик — применить сохранённый набор фильтров")
+                btn_cdel = ctk.CTkButton(
+                    c_row,
+                    text="",
+                    image=get_ui_icon("close", "slate", 11),
+                    width=22,
+                    height=25,
+                    corner_radius=6,
+                    fg_color="transparent",
+                    hover_color=("#fee2e2", "#3b1720"),
+                    command=lambda idx_d=c_idx, nm=c_name: self._delete_saved_collection(idx_d, nm),
+                )
+                btn_cdel.grid(row=0, column=1)
+                attach_tooltip(btn_cdel, f"Удалить подборку «{c_name}»")
+                row_i += 1
 
         if facets["by_doc_type"]:
             _add_section("По видам документов")
             for name, cnt in facets["by_doc_type"]:
-                _add_item(name, cnt, self._filter_doc_type == name, lambda v=name: self._toggle_facet("doc_type", v))
+                _add_item(
+                    name, cnt, self._filter_doc_type == name,
+                    lambda v=name: self._toggle_facet("doc_type", v),
+                    drop_spec=("doc_type", name),
+                )
 
         if facets["by_addressee"]:
             _add_section("По адресатам")
@@ -16479,8 +16753,11 @@ class LibraryDialog(ctk.CTkToplevel):
             attach_tooltip(fav_btn, "Убрать из Избранного" if doc["is_favorite"] else "Добавить в Избранное")
 
             for w_click in click_targets:
-                w_click.bind("<Button-1>", lambda _e, d=doc: self._select_doc(d))
+                w_click.bind("<ButtonPress-1>", lambda e, d=doc: self._on_card_press(e, d))
+                w_click.bind("<B1-Motion>", self._on_card_drag_motion)
+                w_click.bind("<ButtonRelease-1>", self._on_card_release)
                 w_click.bind("<Double-Button-1>", lambda _e, d=doc: self._open_doc_file(d))
+                w_click.bind("<Button-3>", lambda e, d=doc: self._show_doc_context_menu(e, d))
 
         self._rendered_count = end_idx
         remaining = len(self._docs) - self._rendered_count
@@ -16530,15 +16807,44 @@ class LibraryDialog(ctk.CTkToplevel):
         self._visible_limit = len(self._docs)
         self._render_docs_list(append_from=prev)
 
+    def _is_shift_pressed(self) -> bool:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                return bool(ctypes.windll.user32.GetAsyncKeyState(0x10) & 0x8000)
+            except Exception:
+                pass
+        return bool(getattr(self, "_shift_held", False))
+
     def _on_check_doc(self, uid: str, var: tk.BooleanVar) -> None:
-        if var.get():
+        target_state = bool(var.get())
+        if self._is_shift_pressed() and self._last_checked_uid and self._last_checked_uid != uid:
+            uids_order = [d["uid"] for d in self._docs]
+            if self._last_checked_uid in uids_order and uid in uids_order:
+                i1 = uids_order.index(self._last_checked_uid)
+                i2 = uids_order.index(uid)
+                lo, hi = (i1, i2) if i1 <= i2 else (i2, i1)
+                for cur_u in uids_order[lo : hi + 1]:
+                    if target_state:
+                        self._checked_uids.add(cur_u)
+                    else:
+                        self._checked_uids.discard(cur_u)
+                    if cur_u in self._check_vars:
+                        self._check_vars[cur_u].set(target_state)
+                self._last_checked_uid = uid
+                self._update_bulk_buttons()
+                return
+
+        if target_state:
             self._checked_uids.add(uid)
         else:
             self._checked_uids.discard(uid)
+        self._last_checked_uid = uid
         self._update_bulk_buttons()
 
     def _toggle_select_all(self, flag: bool) -> None:
         self._checked_uids.clear()
+        self._last_checked_uid = None
         if flag:
             for d in self._docs:
                 self._checked_uids.add(d["uid"])
@@ -16549,6 +16855,12 @@ class LibraryDialog(ctk.CTkToplevel):
     def _update_bulk_buttons(self) -> None:
         n = len(self._checked_uids)
         self.btn_bulk.configure(text=f"Правка ({n})")
+        if hasattr(self, "batch_action_bar") and self.batch_action_bar.winfo_exists():
+            if n > 0:
+                self.lbl_batch_cnt.configure(text=f"Выбрано: {n}")
+                self.batch_action_bar.grid()
+            else:
+                self.batch_action_bar.grid_remove()
         self.btn_dossier.configure(text=f"Досье ({n})" if n > 0 else "Досье (.zip)")
         if n == 2:
             self.btn_diff.configure(
@@ -16659,6 +16971,26 @@ class LibraryDialog(ctk.CTkToplevel):
 
         self.var_meta_fav.set(bool(doc["is_favorite"]))
 
+        # Синхронизация быстрой панели над вкладками (v5.7)
+        self._suppress_quick_meta = True
+        try:
+            q_ch_vals = ["(не в Уставном фонде)"] + list(CHARTER_SECTIONS)
+            if doc_ch and doc_ch not in q_ch_vals:
+                q_ch_vals.append(doc_ch)
+            self.opt_q_charter.configure(values=q_ch_vals, state="normal")
+            self.var_q_charter.set(doc_ch if doc_ch else "(не в Уставном фонде)")
+
+            q_st_vals = ["(без статуса)"] + list(DOC_STATUSES)
+            if doc_st and doc_st not in q_st_vals:
+                q_st_vals.append(doc_st)
+            self.opt_q_status.configure(values=q_st_vals, state="normal")
+            self.var_q_status.set(doc_st if doc_st else "(без статуса)")
+            self.btn_copy_citation.configure(state="normal")
+            prev_ed = self.parent_app.db.find_previous_edition(doc["source"], doc["doc_id"])
+            self.btn_diff_prev.configure(state="normal" if (doc["exists"] and prev_ed is not None) else "disabled")
+        finally:
+            self._suppress_quick_meta = False
+
         self._render_preview(doc)
 
     def _clear_selected_doc(self) -> None:
@@ -16668,8 +17000,17 @@ class LibraryDialog(ctk.CTkToplevel):
         self.lbl_doc_sub.configure(text="Выберите файл слева или добавьте новый документ в Библиотеку.")
         for b in (self.btn_open_file, self.btn_open_folder, self.btn_go_task, self.btn_copy_to_task,
                   self.btn_rename_doc, self.btn_relink_doc, self.btn_del_doc, self.btn_save_meta,
-                  self.btn_reindex_one, self.btn_copy_preview, self.btn_fmt_toggle, self.btn_open_a4):
+                  self.btn_reindex_one, self.btn_copy_preview, self.btn_fmt_toggle, self.btn_open_a4,
+                  self.btn_copy_citation, self.btn_diff_prev):
             b.configure(state="disabled")
+        self._suppress_quick_meta = True
+        try:
+            self.var_q_charter.set("(не в Уставном фонде)")
+            self.var_q_status.set("(без статуса)")
+            self.opt_q_charter.configure(state="disabled")
+            self.opt_q_status.configure(state="disabled")
+        finally:
+            self._suppress_quick_meta = False
         self.btn_relink_doc.pack_forget()
         self._hide_preview_nav_bars()
         self.preview_img_lbl.grid_forget()
@@ -17391,8 +17732,11 @@ class LibraryDialog(ctk.CTkToplevel):
             charter_section=charter_sec,
             doc_status=doc_st,
         )
+        saved_uid = str(self._selected_doc["uid"])
         self._reload_all(preserve_selection=True)
         self.parent_app._set_status(f"Метаданные документа «{saved_filename}» сохранены.")
+        if charter_sec == "Устав и редакции" and doc_st == "Действующий":
+            self._maybe_offer_archive_old_editions(charter_sec, exclude_uid=saved_uid, new_name=saved_filename)
 
     def _quick_add_doc_type(self) -> None:
         def _on_created(new_name: str) -> None:
@@ -17632,21 +17976,604 @@ class LibraryDialog(ctk.CTkToplevel):
             self._selected_uid = last_uid
             self._reload_all(preserve_selection=True)
             self.parent_app._set_status(f"Добавлено в {dest_desc}: {added} файл(ов).")
+            if last_uid and self._selected_doc and self._selected_doc.get("charter_section") == "Устав и редакции" and self._selected_doc.get("doc_status") == "Действующий":
+                self._maybe_offer_archive_old_editions(
+                    "Устав и редакции", exclude_uid=last_uid, new_name=self._selected_doc["filename"]
+                )
 
     def _run_auto_classify(self) -> None:
-        res = self.parent_app.db.auto_classify_library_documents(only_empty=True)
+        ans = messagebox.askyesnocancel(
+            "Авторазбор документов Библиотеки",
+            "Выберите режим авторазбора:\n\n"
+            "• «Да» — ОЧИСТИТЬ ошибочные попадания в «Уставном фонде» (письма, дорожные карты, протоколы, соглашения) и строго переразобрать «Уставной фонд» заново (файлы из папки charter/ сохраняются).\n\n"
+            "• «Нет» — Обычный авторазбор: заполнить только пустые реквизиты, виды и подразделы без изменения уже назначенных.\n\n"
+            "• «Отмена» — ничего не менять.",
+            parent=self,
+        )
+        if ans is None:
+            return
+        res = self.parent_app.db.auto_classify_library_documents(
+            only_empty=True,
+            reset_charter=bool(ans),
+        )
         self._reload_all(preserve_selection=True)
+        cleared_line = (
+            f"Убрано ошибочных из «Уставного фонда»: {res.get('charter_cleared', 0)}\n"
+            if ans
+            else ""
+        )
         messagebox.showinfo(
             "Авторазбор и реквизиты завершены",
             f"Проверено документов: {res['total']}\n"
             f"Назначен вид документа: {res['classified']}\n"
             f"Отнесено в «Уставной фонд»: {res.get('charter_classified', 0)}\n"
+            f"{cleared_line}"
             f"Заполнен адресат из задач: {res['addressee_filled']}\n"
             f"Извлечено номеров (№): {res['numbers_filled']}\n"
             f"Извлечено дат документа: {res['dates_filled']}\n"
             f"Добавлено кадастровых / судебных тегов: {res['tags_enriched']}",
             parent=self,
         )
+
+    # -------------------------------------------------------------------------
+    # v5.7: ПКМ-меню, пакетный перенос, Drag-на-полку, подборки, быстрая строка, Diff и автоархивация
+    # -------------------------------------------------------------------------
+
+    def _is_text_input_focused(self) -> bool:
+        fw = self.focus_get()
+        return isinstance(fw, (tk.Entry, tk.Text, ttk.Entry))
+
+    def _on_list_nav_key(self, step: int, _event: tk.Event) -> Optional[str]:
+        if self._is_text_input_focused() or not self._docs:
+            return None
+        cur_idx = next((i for i, d in enumerate(self._docs) if d["uid"] == self._selected_uid), -1)
+        new_idx = 0 if cur_idx < 0 else max(0, min(len(self._docs) - 1, cur_idx + step))
+        if new_idx >= self._rendered_count:
+            self._visible_limit = max(self._visible_limit, new_idx + 10)
+            self._render_docs_list(append_from=self._rendered_count)
+        self._select_doc(self._docs[new_idx])
+        return "break"
+
+    def _on_list_space_key(self, _event: tk.Event) -> Optional[str]:
+        if self._is_text_input_focused() or not self._selected_uid:
+            return None
+        uid = self._selected_uid
+        if uid in self._check_vars:
+            new_v = not bool(self._check_vars[uid].get())
+            self._check_vars[uid].set(new_v)
+            self._on_check_doc(uid, self._check_vars[uid])
+        return "break"
+
+    def _on_list_enter_key(self, _event: tk.Event) -> Optional[str]:
+        if self._is_text_input_focused() or not self._selected_doc:
+            return None
+        if self._selected_doc.get("exists"):
+            self._open_selected_file()
+        return "break"
+
+    def _on_list_ctrl_a(self, _event: tk.Event) -> Optional[str]:
+        if self._is_text_input_focused():
+            return None
+        self._toggle_select_all(True)
+        return "break"
+
+    def _apply_batch_shelf_move(self) -> None:
+        raw = self.var_batch_shelf.get().strip()
+        if raw.startswith("("):
+            self._apply_quick_batch_meta(charter_section="", doc_status="", desc="убраны из Уставного фонда")
+        else:
+            self._apply_quick_batch_meta(
+                charter_section=raw,
+                doc_status="Действующий",
+                desc=f"перенесены на полку «{raw}»",
+            )
+
+    def _apply_quick_batch_meta(
+        self,
+        charter_section: Optional[str] = None,
+        doc_status: Optional[str] = None,
+        doc_type: Optional[str] = None,
+        is_favorite: Optional[bool] = None,
+        target_pairs: Optional[list[tuple[str, int]]] = None,
+        desc: str = "обновлены",
+    ) -> None:
+        pairs = target_pairs if target_pairs is not None else self._get_checked_pairs()
+        if not pairs:
+            return
+        cnt = self.parent_app.db.bulk_update_library_documents_meta(
+            pairs,
+            doc_type=doc_type,
+            is_favorite=is_favorite,
+            charter_section=charter_section,
+            doc_status=doc_status,
+        )
+        self._reload_all(preserve_selection=True)
+        self.parent_app._set_status(f"Документов обработано ({cnt}): {desc}.")
+
+    def _maybe_offer_archive_old_editions(
+        self,
+        charter_section: str,
+        exclude_uid: str,
+        new_name: str,
+    ) -> None:
+        others = self.parent_app.db.get_other_active_charter_docs(charter_section, exclude_uid=exclude_uid)
+        if not others:
+            return
+        preview_names = "\n".join(f"• {d['filename']}" for d in others[:5])
+        if len(others) > 5:
+            preview_names += f"\n... и ещё {len(others) - 5}"
+        want_arch = messagebox.askyesno(
+            "Перевести предыдущую редакцию в «Архивный»?",
+            f"Документ «{new_name}» теперь имеет статус «Действующий» в подразделе «{charter_section}».\n\n"
+            f"Найдены предыдущие действующие редакции ({len(others)}):\n{preview_names}\n\n"
+            f"Перевести их в статус «Архивный»?",
+            parent=self,
+        )
+        if want_arch:
+            pairs = [(d["source"], d["doc_id"]) for d in others]
+            self.parent_app.db.bulk_update_library_documents_meta(pairs, doc_status="Архивный")
+            self._reload_all(preserve_selection=True)
+            self.parent_app._set_status(f"Предыдущие редакции ({len(pairs)}) переведены в статус «Архивный».")
+
+    def _on_quick_charter_change(self, chosen: str) -> None:
+        if self._suppress_quick_meta or not self._selected_doc:
+            return
+        ch_val = "" if chosen.startswith("(") else chosen.strip()
+        st_val: Optional[str] = None
+        if ch_val and not (self._selected_doc.get("doc_status") or "").strip():
+            st_val = "Действующий"
+        elif not ch_val:
+            st_val = ""
+        saved_uid = str(self._selected_doc["uid"])
+        saved_name = str(self._selected_doc["filename"])
+        self.parent_app.db.update_library_document_meta(
+            self._selected_doc["source"],
+            self._selected_doc["doc_id"],
+            charter_section=ch_val,
+            doc_status=st_val,
+        )
+        self._reload_all(preserve_selection=True)
+        self.parent_app._set_status(
+            f"«{saved_name}» → {('полка «' + ch_val + '»') if ch_val else 'убран из Уставного фонда'}."
+        )
+        eff_st = st_val if st_val is not None else (self._selected_doc.get("doc_status") or "")
+        if ch_val == "Устав и редакции" and eff_st == "Действующий":
+            self._maybe_offer_archive_old_editions(ch_val, exclude_uid=saved_uid, new_name=saved_name)
+
+    def _on_quick_status_change(self, chosen: str) -> None:
+        if self._suppress_quick_meta or not self._selected_doc:
+            return
+        st_val = "" if chosen.startswith("(") else chosen.strip()
+        saved_uid = str(self._selected_doc["uid"])
+        saved_name = str(self._selected_doc["filename"])
+        ch_sec = str(self._selected_doc.get("charter_section") or "")
+        self.parent_app.db.update_library_document_meta(
+            self._selected_doc["source"],
+            self._selected_doc["doc_id"],
+            doc_status=st_val,
+        )
+        self._reload_all(preserve_selection=True)
+        self.parent_app._set_status(
+            f"«{saved_name}» → статус {('«' + st_val + '»') if st_val else 'сброшен'}."
+        )
+        if ch_sec == "Устав и редакции" and st_val == "Действующий":
+            self._maybe_offer_archive_old_editions(ch_sec, exclude_uid=saved_uid, new_name=saved_name)
+
+    def _copy_selected_citation(self, doc: Optional[dict[str, Any]] = None) -> None:
+        target = doc if doc is not None else self._selected_doc
+        if not target:
+            return
+        citation = format_library_doc_citation(target)
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(citation)
+            self.parent_app._set_status(f"Скопирована ссылка: {citation}")
+        except tk.TclError:
+            pass
+
+    def _compare_selected_with_previous(self, doc: Optional[dict[str, Any]] = None) -> None:
+        target = doc if doc is not None else self._selected_doc
+        if not target:
+            return
+        prev_ed = self.parent_app.db.find_previous_edition(target["source"], target["doc_id"])
+        if prev_ed is None:
+            messagebox.showinfo(
+                "Предыдущая редакция не найдена",
+                "В этом разделе нет другого текстового документа для автоматического сравнения.\n"
+                "Вы можете отметить любые 2 файла галочками и нажать «Сравнить» на верхней панели.",
+                parent=self,
+            )
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_html = os.path.join(tempfile.gettempdir(), f"LegalPlanner_Diff_{stamp}.html")
+        try:
+            res = self.parent_app.db.compare_library_documents(
+                (prev_ed["source"], prev_ed["doc_id"]),
+                (target["source"], target["doc_id"]),
+                out_html,
+            )
+            opened = False
+            try:
+                opened = webbrowser.open(Path(res["path"]).as_uri(), new=2)
+            except Exception:
+                opened = False
+            if not opened:
+                open_path_in_os(res["path"])
+            self.parent_app._set_status(
+                f"Сравнение редакций: «{prev_ed['filename']}» → «{target['filename']}» (сходство {res['similarity_pct']}%)."
+            )
+        except Exception as exc:
+            messagebox.showerror("Ошибка сравнения редакций", str(exc), parent=self)
+
+    def _show_doc_context_menu(self, event: tk.Event, doc: dict[str, Any]) -> str:
+        self._select_doc(doc)
+        palette = self.parent_app._get_palette()
+        if self._ctx_menu is not None:
+            try:
+                self._ctx_menu.destroy()
+            except tk.TclError:
+                pass
+
+        # Если отмечено >1 документов и ПКМ на одном из них — применяем ко всей группе!
+        batch_mode = (len(self._checked_uids) > 1 and doc["uid"] in self._checked_uids)
+        target_pairs = self._get_checked_pairs() if batch_mode else [(doc["source"], doc["doc_id"])]
+        scope_sfx = f" (отмеченные: {len(target_pairs)})" if batch_mode else ""
+
+        menu_kw: dict[str, Any] = {
+            "tearoff": 0,
+            "bg": palette["menu_bg"],
+            "fg": palette["menu_fg"],
+            "activebackground": palette["menu_active_bg"],
+            "activeforeground": palette["menu_active_fg"],
+            "font": ("Segoe UI", 9),
+        }
+        menu = tk.Menu(self, **menu_kw)
+        self._ctx_menu = menu
+
+        if batch_mode:
+            menu.add_command(label=f"Пакетные действия — выбрано {len(target_pairs)} док.", state="disabled")
+            menu.add_separator()
+
+        # Подменю 1: Полка «Уставного фонда»
+        sub_ch = tk.Menu(menu, **menu_kw)
+        cur_ch = doc.get("charter_section") or ""
+        for sec in CHARTER_SECTIONS:
+            mark = "● " if (not batch_mode and cur_ch == sec) else "   "
+            def _do_ch(s: str = sec) -> None:
+                st_auto: Optional[str] = "Действующий" if (batch_mode or not (doc.get("doc_status") or "").strip()) else None
+                self._apply_quick_batch_meta(
+                    charter_section=s,
+                    doc_status=st_auto,
+                    target_pairs=target_pairs,
+                    desc=f"полка «{s}»",
+                )
+                if not batch_mode and s == "Устав и редакции" and (st_auto == "Действующий" or doc.get("doc_status") == "Действующий"):
+                    self._maybe_offer_archive_old_editions(s, exclude_uid=doc["uid"], new_name=doc["filename"])
+            sub_ch.add_command(label=f"{mark}{sec}", command=_do_ch)
+        sub_ch.add_separator()
+        sub_ch.add_command(
+            label="   Убрать из Уставного фонда",
+            command=lambda: self._apply_quick_batch_meta(
+                charter_section="", doc_status="", target_pairs=target_pairs, desc="убраны из Уставного фонда"
+            ),
+        )
+        menu.add_cascade(label=f"Уставной фонд (полка){scope_sfx}", menu=sub_ch)
+
+        # Подменю 2: Статус действия
+        sub_st = tk.Menu(menu, **menu_kw)
+        cur_st = doc.get("doc_status") or ""
+        for st_val in DOC_STATUSES:
+            mark = "● " if (not batch_mode and cur_st == st_val) else "   "
+            def _do_st(sv: str = st_val) -> None:
+                self._apply_quick_batch_meta(
+                    doc_status=sv, target_pairs=target_pairs, desc=f"статус «{sv}»"
+                )
+                if not batch_mode and cur_ch == "Устав и редакции" and sv == "Действующий":
+                    self._maybe_offer_archive_old_editions(cur_ch, exclude_uid=doc["uid"], new_name=doc["filename"])
+            sub_st.add_command(label=f"{mark}{st_val}", command=_do_st)
+        sub_st.add_separator()
+        sub_st.add_command(
+            label="   Сбросить статус",
+            command=lambda: self._apply_quick_batch_meta(
+                doc_status="", target_pairs=target_pairs, desc="статус сброшен"
+            ),
+        )
+        menu.add_cascade(label=f"Статус действия{scope_sfx}", menu=sub_st)
+
+        # Подменю 3: Вид документа
+        sub_dt = tk.Menu(menu, **menu_kw)
+        cur_dt = doc.get("doc_type") or ""
+        for dt_name in self.parent_app.db.get_directory_names("doc_type"):
+            mark = "● " if (not batch_mode and cur_dt == dt_name) else "   "
+            sub_dt.add_command(
+                label=f"{mark}{dt_name}",
+                command=lambda dn=dt_name: self._apply_quick_batch_meta(
+                    doc_type=dn, target_pairs=target_pairs, desc=f"вид «{dn}»"
+                ),
+            )
+        menu.add_cascade(label=f"Вид документа{scope_sfx}", menu=sub_dt)
+
+        menu.add_separator()
+        if batch_mode:
+            menu.add_command(
+                label=f"Добавить в Избранное ({len(target_pairs)})",
+                command=lambda: self._apply_quick_batch_meta(is_favorite=True, target_pairs=target_pairs, desc="добавлены в Избранное"),
+            )
+            menu.add_command(
+                label=f"Убрать из Избранного ({len(target_pairs)})",
+                command=lambda: self._apply_quick_batch_meta(is_favorite=False, target_pairs=target_pairs, desc="убраны из Избранного"),
+            )
+            menu.add_command(label=f"Групповая правка ({len(target_pairs)})...", command=self._open_bulk_meta)
+            menu.add_command(label=f"Собрать «Досье» ({len(target_pairs)})...", command=self._open_dossier_dialog)
+            if len(target_pairs) == 2:
+                menu.add_command(label="Сравнить 2 отмеченных (Diff)", command=self._compare_checked_docs)
+        else:
+            menu.add_command(
+                label="Убрать из Избранного" if doc["is_favorite"] else "Добавить в Избранное",
+                command=lambda d=doc: self._toggle_fav(d),
+            )
+            menu.add_command(
+                label="Копировать реквизиты (ссылку для письма)",
+                command=lambda d=doc: self._copy_selected_citation(d),
+            )
+            menu.add_command(
+                label="Сравнить с прошлой редакцией (Diff)",
+                state="normal" if doc["exists"] else "disabled",
+                command=lambda d=doc: self._compare_selected_with_previous(d),
+            )
+            menu.add_separator()
+            menu.add_command(label="Открыть файл", state="normal" if doc["exists"] else "disabled", command=lambda d=doc: self._open_doc_file(d))
+            menu.add_command(label="Показать в папке", command=self._open_selected_folder)
+            if doc["task_id"] is not None:
+                menu.add_command(label=f"Перейти к задаче #{doc['task_id']}", command=self._goto_selected_task)
+            menu.add_command(label="Копировать в задачу...", state="normal" if doc["exists"] else "disabled", command=self._copy_selected_to_task)
+            menu.add_command(label="Переименовать файл...", state="normal" if doc["exists"] else "disabled", command=self._rename_selected_doc)
+            menu.add_separator()
+            menu.add_command(label="Удалить документ...", command=self._delete_selected_doc)
+
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
+        return "break"
+
+    # --- Drag & Drop карточек прямо на полки каталога слева (Вариант А) ---
+
+    def _on_card_press(self, event: tk.Event, doc: dict[str, Any]) -> None:
+        self._select_doc(doc)
+        self._drag_doc = doc
+        if len(self._checked_uids) > 1 and doc["uid"] in self._checked_uids:
+            self._drag_uids = list(self._checked_uids)
+        else:
+            self._drag_uids = [doc["uid"]]
+        self._drag_active = False
+        self._drag_start_xy = (int(event.x_root), int(event.y_root))
+
+    def _on_card_drag_motion(self, event: tk.Event) -> None:
+        if self._drag_doc is None:
+            return
+        xr, yr = int(event.x_root), int(event.y_root)
+        if not self._drag_active:
+            if abs(xr - self._drag_start_xy[0]) + abs(yr - self._drag_start_xy[1]) < 12:
+                return
+            self._drag_active = True
+            self._show_drag_ghost(xr, yr)
+        else:
+            if self._drag_ghost is not None and self._drag_ghost.winfo_exists():
+                self._drag_ghost.geometry(f"+{xr + 14}+{yr + 10}")
+        self._update_drop_target_highlight(xr, yr)
+
+    def _show_drag_ghost(self, xr: int, yr: int) -> None:
+        self._destroy_drag_ghost()
+        cnt = len(self._drag_uids)
+        if cnt > 1:
+            txt = f"Перенести на полку: {cnt} док."
+        else:
+            fn = str((self._drag_doc or {}).get("filename") or "")
+            txt = f"Перенести: {fn if len(fn) <= 34 else fn[:31] + '...'}"
+        g = tk.Toplevel(self)
+        g.overrideredirect(True)
+        try:
+            g.wm_attributes("-topmost", True)
+            g.wm_attributes("-alpha", 0.92)
+        except tk.TclError:
+            pass
+        lbl = tk.Label(
+            g, text=f"  {txt}  ",
+            bg="#1d4ed8", fg="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            padx=8, pady=5, bd=1, relief="solid",
+        )
+        lbl.pack()
+        g.geometry(f"+{xr + 14}+{yr + 10}")
+        self._drag_ghost = g
+
+    def _destroy_drag_ghost(self) -> None:
+        if self._drag_ghost is not None:
+            try:
+                if self._drag_ghost.winfo_exists():
+                    self._drag_ghost.destroy()
+            except tk.TclError:
+                pass
+            self._drag_ghost = None
+
+    def _find_drop_target_at(self, xr: int, yr: int) -> Optional[tuple[Any, str, str]]:
+        for btn, kind, val in self._shelf_drop_targets:
+            try:
+                if not btn.winfo_exists() or not btn.winfo_ismapped():
+                    continue
+                bx = btn.winfo_rootx()
+                by = btn.winfo_rooty()
+                bw = btn.winfo_width()
+                bh = btn.winfo_height()
+                if bx <= xr <= bx + bw and by <= yr <= by + bh:
+                    return (btn, kind, val)
+            except tk.TclError:
+                continue
+        return None
+
+    def _clear_drop_highlight(self) -> None:
+        if self._highlighted_drop_btn is not None:
+            try:
+                if self._highlighted_drop_btn.winfo_exists() and self._highlighted_drop_orig is not None:
+                    self._highlighted_drop_btn.configure(
+                        fg_color=self._highlighted_drop_orig[0],
+                        text_color=self._highlighted_drop_orig[1],
+                    )
+            except tk.TclError:
+                pass
+            self._highlighted_drop_btn = None
+            self._highlighted_drop_orig = None
+
+    def _update_drop_target_highlight(self, xr: int, yr: int) -> None:
+        hit = self._find_drop_target_at(xr, yr)
+        hit_btn = hit[0] if hit is not None else None
+        if hit_btn is self._highlighted_drop_btn:
+            return
+        self._clear_drop_highlight()
+        if hit_btn is not None:
+            try:
+                self._highlighted_drop_orig = (hit_btn.cget("fg_color"), hit_btn.cget("text_color"))
+                hit_btn.configure(fg_color=("#16a34a", "#15803d"), text_color=("#ffffff", "#ffffff"))
+                self._highlighted_drop_btn = hit_btn
+            except tk.TclError:
+                pass
+
+    def _cancel_card_drag(self) -> None:
+        self._clear_drop_highlight()
+        self._destroy_drag_ghost()
+        self._drag_doc = None
+        self._drag_uids = []
+        self._drag_active = False
+
+    def _on_card_release(self, event: tk.Event) -> None:
+        was_drag = self._drag_active
+        drag_uids = list(self._drag_uids)
+        drag_doc = self._drag_doc
+        hit = self._find_drop_target_at(int(event.x_root), int(event.y_root)) if was_drag else None
+        self._cancel_card_drag()
+        if not was_drag or hit is None or not drag_uids:
+            return
+        _btn, kind, val = hit
+        pairs: list[tuple[str, int]] = []
+        for u in drag_uids:
+            if ":" in u:
+                pref, raw_id = u.split(":", 1)
+                if raw_id.isdigit():
+                    pairs.append(("library" if pref == "lib" else "task", int(raw_id)))
+        if not pairs:
+            return
+        if kind == "charter_section":
+            st_auto = "Действующий" if (len(pairs) > 1 or not ((drag_doc or {}).get("doc_status") or "").strip()) else None
+            self._apply_quick_batch_meta(
+                charter_section=val,
+                doc_status=st_auto,
+                target_pairs=pairs,
+                desc=f"перенесены на полку «{val}»",
+            )
+            eff_st = st_auto if st_auto is not None else ((drag_doc or {}).get("doc_status") or "")
+            if len(pairs) == 1 and drag_doc and val == "Устав и редакции" and eff_st == "Действующий":
+                self._maybe_offer_archive_old_editions(val, exclude_uid=drag_doc["uid"], new_name=drag_doc["filename"])
+        elif kind == "doc_type":
+            self._apply_quick_batch_meta(doc_type=val, target_pairs=pairs, desc=f"вид «{val}»")
+        elif kind == "favorites":
+            self._apply_quick_batch_meta(is_favorite=True, target_pairs=pairs, desc="добавлены в Избранное")
+
+    # --- Закреплённые подборки фильтров «Мои подборки» (Вариант А) ---
+
+    def _save_current_collection(self) -> None:
+        q = self.entry_search.get().strip()
+        has_any = any((
+            self._shelf_mode != "all", self._filter_charter_section, self._filter_doc_status,
+            self._filter_doc_type, self._filter_addressee, self._filter_category,
+            self._filter_tag, self._filter_ext_group, self._filter_year,
+            self._filter_missing_req, self._filter_scans_no_text, bool(q),
+        ))
+        if not has_any:
+            messagebox.showinfo(
+                "Задайте фильтр для подборки",
+                "Выберите полку, подраздел, статус, адресата или введите поиск — затем нажмите значок булавки, чтобы закрепить этот срез в «Моих подборках».",
+                parent=self,
+            )
+            return
+
+        default_parts = [
+            p for p in (
+                self._filter_charter_section or ("Уставной фонд" if self._shelf_mode == "charter" else ""),
+                self._filter_doc_status,
+                self._filter_doc_type,
+                self._filter_addressee,
+                self._filter_tag,
+                q,
+            ) if p
+        ]
+        default_name = " — ".join(default_parts)[:42] or "Моя подборка"
+        dlg = ctk.CTkInputDialog(
+            text="Название закреплённой подборки (появится в каталоге слева):",
+            title="Сохранить подборку фильтров",
+        )
+        try:
+            dlg._entry.insert(0, default_name)
+        except Exception:
+            pass
+        name = (dlg.get_input() or "").strip()
+        if not name:
+            return
+        snap = {
+            "name": name,
+            "shelf_mode": self._shelf_mode,
+            "charter_section": self._filter_charter_section,
+            "doc_status": self._filter_doc_status,
+            "doc_type": self._filter_doc_type,
+            "addressee": self._filter_addressee,
+            "category": self._filter_category,
+            "tag": self._filter_tag,
+            "ext_group": self._filter_ext_group,
+            "year": self._filter_year,
+            "missing_req": self._filter_missing_req,
+            "scans": self._filter_scans_no_text,
+            "search_query": q,
+            "scope_label": self.var_scope_label.get(),
+        }
+        colls = self.parent_app.db.get_library_saved_collections()
+        colls = [c for c in colls if str(c.get("name", "")).casefold() != name.casefold()]
+        colls.append(snap)
+        self.parent_app.db.save_library_saved_collections(colls)
+        self._render_catalog()
+        self.parent_app._set_status(f"Подборка «{name}» закреплена в каталоге.")
+
+    def _apply_saved_collection(self, coll: dict[str, Any]) -> None:
+        self._shelf_mode = str(coll.get("shelf_mode") or "all")
+        self._filter_charter_section = str(coll.get("charter_section") or "")
+        self._filter_doc_status = str(coll.get("doc_status") or "")
+        self._filter_doc_type = str(coll.get("doc_type") or "")
+        self._filter_addressee = str(coll.get("addressee") or "")
+        self._filter_category = str(coll.get("category") or "")
+        self._filter_tag = str(coll.get("tag") or "")
+        self._filter_ext_group = str(coll.get("ext_group") or "")
+        self._filter_year = str(coll.get("year") or "")
+        self._filter_missing_req = bool(coll.get("missing_req", False))
+        self._filter_scans_no_text = bool(coll.get("scans", False))
+        self.entry_search.delete(0, "end")
+        sq = str(coll.get("search_query") or "")
+        if sq:
+            self.entry_search.insert(0, sq)
+        sc_lbl = str(coll.get("scope_label") or "")
+        if sc_lbl in dict(self.SCOPE_OPTIONS):
+            self.var_scope_label.set(sc_lbl)
+        self._reload_all(preserve_selection=False)
+        self.parent_app._set_status(f"Открыта подборка «{coll.get('name', '')}».")
+
+    def _delete_saved_collection(self, idx: int, name: str) -> None:
+        colls = self.parent_app.db.get_library_saved_collections()
+        if 0 <= idx < len(colls):
+            colls.pop(idx)
+            self.parent_app.db.save_library_saved_collections(colls)
+            self._render_catalog()
+            self.parent_app._set_status(f"Подборка «{name}» удалена.")
 
     def _open_bulk_meta(self) -> None:
         items = self._get_checked_pairs()

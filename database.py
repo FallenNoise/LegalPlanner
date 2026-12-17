@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.6"
+APP_VERSION: str = "5.7"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -115,12 +115,13 @@ DOC_TYPES: tuple[str, ...] = (
     "Прочее",
 )
 
-# Подразделы раздела «Уставной фонд» в «Библиотеке документов» (v5.6)
+# Подразделы раздела «Уставной фонд» в «Библиотеке документов» (v5.6–v5.7)
 CHARTER_SECTIONS: tuple[str, ...] = (
     "Устав и редакции",
     "Приказы Минобрнауки / Учредителя",
     "Внутренние приказы и ЛНА",
     "ЕГРЮЛ / Регистрация / ИНН",
+    "ЕГРН",
     "Доверенности и полномочия",
     "Прочие уставные",
 )
@@ -2509,25 +2510,56 @@ def guess_doc_type(
 
 
 _CHARTER_MINISTRY_RE = re.compile(
-    r"минобрнаук|министерств\w*\s+наук|учредител|(?<![а-яёa-z])фано(?![а-яёa-z])|росимуществ\w*.*приказ|приказ\w*.*минобрнаук",
+    r"минобрнаук|министерств\w*[\s_]+наук|учредител|(?<![а-яёa-z])фано(?![а-яёa-z])",
     re.IGNORECASE,
 )
-_CHARTER_USTAV_RE = re.compile(
-    r"(?<![а-яёa-z])устав[а-яё]*(?![а-яёa-z])|изменен\w*[\s_]+в[\s_]+устав|редакц\w*[\s_]+устав|лист\w*[\s_]+запис\w*.*устав",
+_NON_CHARTER_FILENAME_RE = re.compile(
+    r"письм|запрос|ответ\b|уведомлен|обращен|сопроводительн|дорожн\w*[\s_]+карт"
+    r"|план[\s_]+мероприят|график\b|протокол|решени\w*[\s_]+осу|решени\w*[\s_]+суд"
+    r"|определени\w*[\s_]+суд|постановлени\w*[\s_]+суд|договор|соглашени|контракт"
+    r"|доп\.?[\s_]+соглаш|претенз|исков|(?<![а-яёa-z])иск(?![а-яёa-z])|отзыв[\s_]+на"
+    r"|ходатайств|жалоб|(?<![а-яёa-z])акт(?![а-яёa-z])|справк|записк|докладн|служебн"
+    r"|отчет|отчёт|расчет|расчёт|смет|таблиц|реестр[\s_]+|перечень|список|заявлен|заявк"
+    r"|(?<![а-яёa-z])мип(?![а-яёa-z])|уходов\w*[\s_]+работ|предписан|пояснен",
     re.IGNORECASE,
 )
-_CHARTER_EGRUL_RE = re.compile(
-    r"(?<![а-яёa-z])егрюл(?![а-яёa-z])|выписк\w*[\s_]+из[\s_]+егрюл|(?<![а-яёa-z])огрн(?![а-яёa-z])|(?<![а-яёa-z])инн(?![а-яёa-z])"
-    r"|свидетельств\w*[\s_]+о[\s_]+(?:государственн\w*[\s_]+)?регистр"
-    r"|постановк\w*[\s_]+на[\s_]+уч[её]т|лист[\s_]+запис\w*[\s_]+егрюл|карточк\w*[\s_]+(?:предприят|учрежден|организац)|реквизит\w*[\s_]+(?:учрежден|организац)",
+_NON_CHARTER_DOC_TYPES: frozenset[str] = frozenset({
+    "Письмо / Запрос",
+    "Договор / Доп. соглашение",
+    "Претензия / Иск",
+    "Судебный акт",
+    "Акт / Протокол / Предписание",
+    "Отчёт / Расчёт",
+})
+_LETTER_HEADER_RE = re.compile(
+    r"(?:исх\.?\s*№|вх\.?\s*№|уважаем\w+|на\s+ваш\s+запрос|в\s+ответ\s+на|дорожная\s+карта|"
+    r"протокол\s+общего\s+собрания|решение\s+общего\s+собрания|договор\s+аренды|дополнительное\s+соглашение)",
     re.IGNORECASE,
 )
-_CHARTER_POA_RE = re.compile(
-    r"доверенност|полномоч\w*[\s_]+директор|назначен\w*[\s_]+(?:директор|руководител)|(?<![а-яёa-z])врио(?![а-яёa-z])|исполняющ\w*[\s_]+обязанност",
+_CHARTER_EGRN_FNAME_RE = re.compile(
+    r"(?<![а-яёa-z])егрн(?![а-яёa-z])|выписк\w*[\s_]+из[\s_]+егрн|кадастров\w*[\s_]+выписк"
+    r"|выписк\w*[\s_]+об[\s_]+основн\w*[\s_]+характеристик|выписк\w*[\s_]+о[\s_]+переход\w*[\s_]+прав",
     re.IGNORECASE,
 )
-_CHARTER_ORDER_RE = re.compile(
-    r"(?<![а-яёa-z])приказ[а-яё]*(?![а-яёa-z])|распоряжен\w*|локальн\w*[\s_]+нормативн|положен\w*[\s_]+о(?![а-яёa-z])|уч[её]тн\w*[\s_]+политик|штатн\w*[\s_]+расписан|(?<![а-яёa-z])регламент[а-яё]*(?![а-яёa-z])|инструкц\w*",
+_CHARTER_EGRUL_FNAME_RE = re.compile(
+    r"(?<![а-яёa-z])егрюл(?![а-яёa-z])|выписк\w*[\s_]+из[\s_]+егрюл|лист[\s_]+запис\w*[\s_]+егрюл"
+    r"|свидетельств\w*[\s_]+о[\s_]+(?:государственн\w*[\s_]+)?регистр|свидетельств\w*[\s_]+(?:инн|огрн)"
+    r"|постановк\w*[\s_]+на[\s_]+уч[её]т|карточк\w*[\s_]+(?:предприят|учрежден|организац)|реквизит\w*[\s_]+(?:учрежден|организац)"
+    r"|(?<![а-яёa-z])инн[\s_]+огрн(?![а-яёa-z])|(?<![а-яёa-z])огрн[\s_]+инн(?![а-яёa-z])",
+    re.IGNORECASE,
+)
+_CHARTER_USTAV_FNAME_RE = re.compile(
+    r"(?<![а-яёa-z])устав[а-яё]*(?![а-яёa-z])|изменен\w*[\s_]+в[\s_]+устав|редакц\w*[\s_]+устав",
+    re.IGNORECASE,
+)
+_CHARTER_ORDER_FNAME_RE = re.compile(
+    r"(?<![а-яёa-z])приказ[а-яё]*(?![а-яёa-z])|распоряжен\w*|локальн\w*[\s_]+нормативн"
+    r"|^\s*(?:\d+[\._\-\s]+)?положен\w*[\s_]+о(?![а-яёa-z])|уч[её]тн\w*[\s_]+политик"
+    r"|штатн\w*[\s_]+расписан|^\s*(?:\d+[\._\-\s]+)?регламент[а-яё]*(?![а-яёa-z])|должностн\w*[\s_]+инструкц",
+    re.IGNORECASE,
+)
+_CHARTER_POA_FNAME_RE = re.compile(
+    r"доверенност|полномоч\w*[\s_]+директор|(?<![а-яёa-z])врио(?![а-яёa-z])",
     re.IGNORECASE,
 )
 _DOC_STATUS_DRAFT_RE = re.compile(
@@ -2547,57 +2579,76 @@ def guess_charter_section(
     addressee: str = "",
 ) -> str:
     """
-    Определяет подраздел «Уставного фонда» для учредительных, регистрационных и распорядительных документов (v5.6).
-    Возвращает одно из значений CHARTER_SECTIONS или пустую строку, если файл не относится к уставному фонду.
+    Строго определяет подраздел «Уставного фонда» (v5.7):
+    относит туда только реальные уставы/редакции, приказы Минобрнауки/учредителя,
+    внутренние приказы/ЛНА, выписки ЕГРЮЛ/свидетельства, выписки ЕГРН и доверенности.
+    Письма, дорожные карты, протоколы/решения ОСУ, договоры, соглашения, акты и иски исключаются.
     """
     fname = (filename or "").casefold()
-    txt = (text_sample or "")[:2500].casefold()
+    stem = os.path.splitext(fname)[0].strip()
+    txt_head = (text_sample or "")[:1200]
+    txt_low = txt_head.casefold()
     addr = (addressee or "").casefold()
     dt = (doc_type or "").strip()
 
-    # Исключаем явные кадастровые выписки ЕГРН / судебные иски, чтобы не смешивать с ЕГРЮЛ и Уставом
-    if re.search(r"(?<![а-яёa-z])егрн(?![а-яёa-z])", fname) and not _CHARTER_USTAV_RE.search(fname):
+    # 0. Жёсткий стоп-лист по имени файла и виду документа (письма, дорожные карты, протоколы, договоры, соглашения)
+    if _NON_CHARTER_FILENAME_RE.search(stem):
+        return ""
+    if dt in _NON_CHARTER_DOC_TYPES:
         return ""
 
-    # 1. Устав и редакции (приоритетнее приказов, если файл — сам устав или изменения в устав)
-    if _CHARTER_USTAV_RE.search(fname):
-        return "Устав и редакции"
-    if _CHARTER_MINISTRY_RE.search(fname) and re.search(r"приказ|распоряжен|утвержден", fname):
-        return "Приказы Минобрнауки / Учредителя"
-    if _CHARTER_EGRUL_RE.search(fname):
-        return "ЕГРЮЛ / Регистрация / ИНН"
-    if _CHARTER_POA_RE.search(fname):
-        if _CHARTER_MINISTRY_RE.search(fname) or _CHARTER_MINISTRY_RE.search(txt):
-            if re.search(r"приказ|назначен", fname + " " + txt[:600]):
-                return "Приказы Минобрнауки / Учредителя"
-        return "Доверенности и полномочия"
-    if _CHARTER_ORDER_RE.search(fname):
-        if _CHARTER_MINISTRY_RE.search(txt) or _CHARTER_MINISTRY_RE.search(addr):
+    # 1. Точное определение по имени файла (наивысший приоритет)
+    # Приказ/распоряжение (в т.ч. об утверждении Устава или порядке учёта ЕГРН/ЕГРЮЛ) -> Приказы
+    starts_with_order = bool(re.match(r"^\s*(?:\d+[\._\-\s]+)?(?:проект[\s_]+)?(?:приказ|распоряжен)", stem))
+    if starts_with_order:
+        if _CHARTER_MINISTRY_RE.search(stem) or _CHARTER_MINISTRY_RE.search(txt_low[:700]) or _CHARTER_MINISTRY_RE.search(addr):
             return "Приказы Минобрнауки / Учредителя"
         return "Внутренние приказы и ЛНА"
 
-    # 2. Проверка по тексту документа (если имя файла неинформативно)
-    if txt:
-        if _CHARTER_USTAV_RE.search(txt[:900]) and re.search(r"федеральн\w*\s+государственн|учрежден|общие\s+положен|утвержден", txt):
-            return "Устав и редакции"
-        if _CHARTER_MINISTRY_RE.search(txt[:1000]) and re.search(r"(?<![а-яёa-z])приказ(?![а-яёa-z])|приказываю", txt[:1200]):
+    if _CHARTER_EGRN_FNAME_RE.search(stem):
+        return "ЕГРН"
+    if _CHARTER_EGRUL_FNAME_RE.search(stem):
+        return "ЕГРЮЛ / Регистрация / ИНН"
+
+    if _CHARTER_USTAV_FNAME_RE.search(stem):
+        return "Устав и редакции"
+    if _CHARTER_POA_FNAME_RE.search(stem):
+        return "Доверенности и полномочия"
+    if _CHARTER_ORDER_FNAME_RE.search(stem):
+        if _CHARTER_MINISTRY_RE.search(stem) or _CHARTER_MINISTRY_RE.search(txt_low[:700]) or _CHARTER_MINISTRY_RE.search(addr):
             return "Приказы Минобрнауки / Учредителя"
-        if _CHARTER_EGRUL_RE.search(txt[:900]):
+        return "Внутренние приказы и ЛНА"
+
+    # 2. Строгая проверка шапки/заголовка текста (если имя файла обезличено: scan001.pdf и т. п.)
+    if txt_low:
+        first_600 = txt_low[:600]
+        if _LETTER_HEADER_RE.search(first_600):
+            return ""
+        if re.search(r"выписк\w*\s+из\s+единого\s+государственного\s+реестра\s+недвижимости", first_600):
+            return "ЕГРН"
+        if re.search(
+            r"(?:выписк\w*|лист\s+записи)\s+(?:из\s+)?единого\s+государственного\s+реестра\s+юридических\s+лиц"
+            r"|свидетельств\w*\s+о\s+(?:государственной\s+регистрации\s+юридического\s+лица|постановке\s+на\s+уч[её]т)",
+            first_600,
+        ):
             return "ЕГРЮЛ / Регистрация / ИНН"
-        if re.search(r"(?<![а-яёa-z])доверенност", txt[:700]):
-            return "Доверенности и полномочия"
-        if dt == "Приказ / ЛНА" or re.search(r"(?<![а-яёa-z])приказ(?![а-яёa-z]).*приказываю|локальн\w*\s+нормативн\w*\s+акт", txt[:1200], re.DOTALL):
-            if _CHARTER_MINISTRY_RE.search(addr) or _CHARTER_MINISTRY_RE.search(txt[:1000]):
+        # Заголовок самого документа «УСТАВ» / «ИЗМЕНЕНИЯ В УСТАВ» на отдельной строке (а не «на основании Устава»)
+        if re.search(r"(?m)^\s*[«\"']?(?:устав|изменения\s+в\s+устав)\b", first_600):
+            if not re.search(r"на\s+основании\s+устав|согласно\s+устав|в\s+соответствии\s+с\s+устав", first_600):
+                return "Устав и редакции"
+        # Заголовок «ПРИКАЗ» / «РАСПОРЯЖЕНИЕ» на отдельной строке + «приказываю»
+        if re.search(r"(?m)^\s*(?:приказ|распоряжение)\b", txt_low[:700]) and re.search(r"приказываю|обязываю|утвердить", txt_low):
+            if _CHARTER_MINISTRY_RE.search(txt_low[:700]) or _CHARTER_MINISTRY_RE.search(addr):
                 return "Приказы Минобрнауки / Учредителя"
             return "Внутренние приказы и ЛНА"
+        if re.search(r"(?m)^\s*доверенность\b", first_600):
+            return "Доверенности и полномочия"
 
-    # 3. Опора на уже выбранный вид документа
+    # 3. Опора на явно проставленный вид документа «Приказ / ЛНА»
     if dt == "Приказ / ЛНА":
-        if _CHARTER_MINISTRY_RE.search(addr):
+        if _CHARTER_MINISTRY_RE.search(addr) or _CHARTER_MINISTRY_RE.search(txt_low[:700]):
             return "Приказы Минобрнауки / Учредителя"
         return "Внутренние приказы и ЛНА"
-    if dt == "Доверенность / Уставные":
-        return "Прочие уставные"
     return ""
 
 
@@ -2617,6 +2668,60 @@ def guess_doc_status(
     if _DOC_STATUS_ARCHIVE_RE.search(fname) or re.search(r"утратил\w*\s+сил|недейств|отмен[её]н", head[:400]):
         return "Архивный"
     return "Действующий" if is_charter else ""
+
+
+def format_library_doc_citation(doc: dict[str, Any]) -> str:
+    """
+    Формирует готовую юридическую ссылку на документ для вставки в письма, справки и служебные записки (v5.7).
+    Пример: «Приказ Минобрнауки России от 24.11.2026 № 1086» или «Устав (от 15.05.2025 № 120)».
+    """
+    ch_sec = str(doc.get("charter_section") or "").strip()
+    doc_type = str(doc.get("doc_type") or "").strip()
+    addr = str(doc.get("addressee") or "").strip()
+    num = str(doc.get("doc_number") or "").strip()
+    date_ru = str(doc.get("doc_date_ru") or "").strip()
+    fname = str(doc.get("filename") or "").strip()
+    stem = os.path.splitext(fname)[0].replace("_", " ").strip()
+    tags_list = [str(t).strip() for t in (doc.get("tags_list") or []) if str(t).strip()]
+
+    req_parts: list[str] = []
+    if date_ru:
+        req_parts.append(f"от {date_ru}")
+    if num:
+        req_parts.append(f"№ {num}")
+    req_str = " ".join(req_parts)
+
+    if ch_sec == "Приказы Минобрнауки / Учредителя":
+        issuer = addr if addr and re.search(r"минобрнаук|министерств|учредител|росимуществ", addr, re.I) else "Минобрнауки России"
+        base = f"Приказ {issuer}"
+        return f"{base} {req_str}".strip()
+    if ch_sec == "Устав и редакции":
+        base = "Устав"
+        if re.search(r"изменен", stem, re.I):
+            base = "Изменения в Устав"
+        st_lbl = str(doc.get("doc_status") or "").strip()
+        tail = f" ({req_str})" if req_str else ""
+        if st_lbl == "Архивный":
+            tail += " [архивная редакция]"
+        return f"{base}{tail}".strip()
+    if ch_sec == "Внутренние приказы и ЛНА":
+        base = "Приказ" if re.search(r"приказ", stem, re.I) else (stem if len(stem) <= 55 else "Локальный нормативный акт")
+        return f"{base} {req_str}".strip()
+    if ch_sec == "ЕГРЮЛ / Регистрация / ИНН":
+        base = "Выписка из ЕГРЮЛ" if re.search(r"егрюл", stem, re.I) else (stem if len(stem) <= 55 else "Регистрационный документ")
+        return f"{base} {req_str}".strip()
+    if ch_sec == "ЕГРН":
+        cads = [t for t in tags_list if re.fullmatch(r"\d{2}:\d{2}:\d{6,7}:\d{1,6}", t)]
+        cad_part = f" по объекту {cads[0]}" if cads else ""
+        return f"Выписка из ЕГРН{cad_part} {req_str}".strip()
+    if ch_sec == "Доверенности и полномочия":
+        return f"Доверенность {req_str}".strip()
+
+    # Общий документ
+    base_name = doc_type.split("/")[0].strip() if doc_type and doc_type != "Прочее" else stem
+    if addr and base_name.lower() in ("письмо", "запрос", "договор", "претензия", "акт"):
+        base_name = f"{base_name} ({addr})"
+    return f"{base_name} {req_str}".strip() if req_str else (stem or fname)
 
 
 _RU_MONTHS_GEN_MAP: dict[str, int] = {
@@ -9008,10 +9113,17 @@ class DatabaseManager:
         )
         return new_att
 
-    def auto_classify_library_documents(self, only_empty: bool = True) -> dict[str, int]:
+    def auto_classify_library_documents(
+        self,
+        only_empty: bool = True,
+        reset_charter: bool = False,
+    ) -> dict[str, int]:
         """
-        Автоматически классифицирует документы Библиотеки и извлекает юридические реквизиты (v5.3):
+        Автоматически классифицирует документы Библиотеки и извлекает юридические реквизиты (v5.3–v5.7):
           - назначает Вид документа по имени, тексту и категории задачи;
+          - строго определяет подраздел «Уставного фонда» и статус действия;
+          - при reset_charter=True очищает ошибочные попадания в «Уставной фонд» (кроме файлов,
+            физически сохранённых пользователем в attachments/library/charter/) и заново классифицирует;
           - подтягивает пустой Адресат из задачи;
           - парсит № документа, дату документа, кадастровые номера и номера судебных дел (в теги).
         """
@@ -9022,6 +9134,7 @@ class DatabaseManager:
         dates_filled = 0
         tags_enriched = 0
         charter_classified = 0
+        charter_cleared = 0
 
         for it in docs:
             cur_dt = (it["doc_type"] or "").strip()
@@ -9055,8 +9168,22 @@ class DatabaseManager:
             eff_dt_for_charter = new_dt if new_dt is not None else cur_dt
             eff_addr_for_charter = new_addr if new_addr is not None else it["addressee"]
             cur_charter = (it.get("charter_section") or "").strip()
+            in_charter_dir = "/library/charter/" in str(it.get("rel_path") or "").replace("\\", "/")
             new_charter: Optional[str] = None
-            if (not cur_charter) if only_empty else True:
+            cur_status = (it.get("doc_status") or "").strip()
+            new_status: Optional[str] = None
+
+            if reset_charter:
+                g_ch = guess_charter_section(
+                    it["filename"], it["content_text"], eff_dt_for_charter, eff_addr_for_charter
+                )
+                if in_charter_dir and not g_ch:
+                    g_ch = cur_charter or "Прочие уставные"
+                if g_ch != cur_charter:
+                    new_charter = g_ch
+                if not g_ch and cur_status:
+                    new_status = ""
+            elif (not cur_charter) if only_empty else True:
                 g_ch = guess_charter_section(
                     it["filename"], it["content_text"], eff_dt_for_charter, eff_addr_for_charter
                 )
@@ -9064,9 +9191,7 @@ class DatabaseManager:
                     new_charter = g_ch
 
             eff_charter_after = new_charter if new_charter is not None else cur_charter
-            cur_status = (it.get("doc_status") or "").strip()
-            new_status: Optional[str] = None
-            if eff_charter_after and not cur_status:
+            if eff_charter_after and not cur_status and new_status is None:
                 new_status = guess_doc_status(it["filename"], it["content_text"], is_charter=True)
 
             if any(x is not None for x in (new_dt, new_addr, new_num, new_date, new_tags, new_charter, new_status)):
@@ -9092,7 +9217,10 @@ class DatabaseManager:
                 if new_tags is not None:
                     tags_enriched += 1
                 if new_charter is not None:
-                    charter_classified += 1
+                    if new_charter:
+                        charter_classified += 1
+                    elif cur_charter:
+                        charter_cleared += 1
 
         return {
             "classified": classified,
@@ -9101,8 +9229,97 @@ class DatabaseManager:
             "dates_filled": dates_filled,
             "tags_enriched": tags_enriched,
             "charter_classified": charter_classified,
+            "charter_cleared": charter_cleared,
             "total": len(docs),
         }
+
+    # -------------------------------------------------------------------------
+    # v5.7: Закреплённые подборки («Мои подборки») и поиск прошлой редакции (Diff)
+    # -------------------------------------------------------------------------
+
+    def get_library_saved_collections(self) -> list[dict[str, Any]]:
+        """Возвращает сохранённые пользовательские подборки фильтров Библиотеки («Мои подборки»)."""
+        raw = self.get_setting("library_saved_collections", "").strip()
+        if not raw:
+            return []
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for it in data:
+            if isinstance(it, dict) and str(it.get("name") or "").strip():
+                out.append(it)
+        return out
+
+    def save_library_saved_collections(self, collections: list[dict[str, Any]]) -> None:
+        """Сохраняет список пользовательских подборок Библиотеки в таблицу settings."""
+        clean = [it for it in (collections or []) if isinstance(it, dict) and str(it.get("name") or "").strip()]
+        self.set_setting("library_saved_collections", json.dumps(clean, ensure_ascii=False))
+
+    def get_other_active_charter_docs(
+        self,
+        charter_section: str,
+        exclude_uid: str = "",
+    ) -> list[dict[str, Any]]:
+        """Возвращает другие действующие документы в указанном подразделе Уставного фонда (для автоархивации редакций)."""
+        if not charter_section:
+            return []
+        docs = self.get_library_documents(
+            charter_section=charter_section,
+            doc_status="Действующий",
+            sort_by="doc_date_desc",
+        )
+        return [d for d in docs if d["uid"] != exclude_uid]
+
+    def find_previous_edition(self, source: str, doc_id: int) -> Optional[dict[str, Any]]:
+        """
+        Подбирает наиболее вероятную предыдущую редакцию выбранного документа для быстрого Diff-сравнения (v5.7):
+          1. В том же подразделе Уставного фонда (приоритет: Архивные, затем по дате документа/добавления);
+          2. Резервно — среди документов того же Вида документа со схожим названием.
+        """
+        cur = self.get_library_document(source, doc_id)
+        if cur is None:
+            return None
+        cur_uid = cur["uid"]
+        cur_ch = cur.get("charter_section") or ""
+        cur_dt = cur.get("doc_type") or ""
+        cur_date_key = cur.get("doc_date") or cur.get("added_at_sort") or ""
+        cur_stem = os.path.splitext(cur.get("filename") or "")[0].casefold()
+
+        def _is_text_comparable(d: dict[str, Any]) -> bool:
+            return bool(d.get("exists")) and d.get("ext") not in IMAGE_PREVIEW_EXTS and d.get("ext_group") != "Архивы"
+
+        candidates: list[dict[str, Any]] = []
+        if cur_ch:
+            pool = self.get_library_documents(charter_section=cur_ch, sort_by="doc_date_desc")
+            candidates = [d for d in pool if d["uid"] != cur_uid and _is_text_comparable(d)]
+
+        if not candidates and cur_dt:
+            pool = self.get_library_documents(doc_type=cur_dt, sort_by="doc_date_desc")
+            candidates = [d for d in pool if d["uid"] != cur_uid and _is_text_comparable(d)]
+
+        if not candidates:
+            return None
+
+        def _rank(d: dict[str, Any]) -> tuple[int, int, float, tuple[int, ...]]:
+            d_st = d.get("doc_status") or ""
+            # Если текущий — Действующий/Проект, предпочитаем Архивный; иначе любой другой
+            if cur.get("doc_status") in ("Действующий", "Проект", ""):
+                st_pref = 0 if d_st == "Архивный" else 1
+            else:
+                st_pref = 0 if d_st == "Действующий" else 1
+            d_key = d.get("doc_date") or d.get("added_at_sort") or ""
+            older_pref = 0 if (cur_date_key and d_key and d_key < cur_date_key) else 1
+            d_stem = os.path.splitext(d.get("filename") or "")[0].casefold()
+            sim = difflib.SequenceMatcher(None, cur_stem, d_stem).ratio()
+            neg_date = tuple(-ord(ch) for ch in d_key.ljust(19, "\x00")[:19]) if d_key else (0,)
+            return (st_pref, older_pref, -round(sim, 3), neg_date)
+
+        candidates.sort(key=_rank)
+        return candidates[0]
 
     def rename_library_document(
         self,
