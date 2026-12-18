@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.7"
+if not defined APP_VERSION set "APP_VERSION=5.8"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.8" goto :write_v58_msg
 if "%APP_VERSION%"=="5.7" goto :write_v57_msg
 if "%APP_VERSION%"=="5.6" goto :write_v56_msg
 if "%APP_VERSION%"=="5.5" goto :write_v55_msg
@@ -112,6 +113,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v58_msg
+echo Release v5.8: Multi-counterparty picker in Task Card, original Halloween (Oct 31) and Birthday (Jul 9, 1987) themes with live age counter> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.8:>> "%COMMIT_MSG_FILE%"
+echo - feat(card,counterparty): support selecting and entering multiple counterparties/objects via "; " with checkboxes, quick add from search, removable chips and multi-token directory counts/rename/delete>> "%COMMIT_MSG_FILE%"
+echo - feat(themes,halloween): add original Halloween Dark/Light themes (Oct 31) with spiderwebs, jack-o-lantern festoons, animated flying bats, pumpkin icon/medallion and Oct 28-Nov 1 auto-suggest>> "%COMMIT_MSG_FILE%"
+echo - feat(themes,birthday): add personal Birthday Dark/Light themes (Jul 9, 1987) with live age counter (current age, upcoming age and countdown), bunting/balloons/confetti engine, cake icon/medallion and Jul 7-11 auto-suggest>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.8 (24 themes, 11 effect engines, 66 HiDPI icons), update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v57_msg

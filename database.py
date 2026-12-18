@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.7"
+APP_VERSION: str = "5.8"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -304,6 +304,76 @@ def format_file_size(num_bytes: int) -> str:
     if size < 1024 * 1024 * 1024:
         return f"{size / (1024 * 1024):.2f} МБ"
     return f"{size / (1024 * 1024 * 1024):.2f} ГБ"
+
+ENTITY_REF_SEPARATOR: str = "; "
+
+
+def parse_entity_refs(raw: Optional[str]) -> list[str]:
+    """
+    Разбирает поле «Контрагент / № договора / № дела / Кадастровый №» (entity_ref)
+    на список отдельных записей (разделитель «;» или перенос строки) с удалением
+    пустых значений и регистронезависимых дубликатов (v5.8).
+    Запятые внутри наименований (например, «ООО «Ромашка», г. Краснодар») сохраняются.
+    """
+    if not raw:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in re.split(r"[;\r\n]+", str(raw)):
+        cleaned = " ".join(part.split()).strip()
+        if not cleaned:
+            continue
+        cf = cleaned.casefold()
+        if cf not in seen:
+            seen.add(cf)
+            out.append(cleaned)
+    return out
+
+
+def format_entity_refs(items: list[str]) -> str:
+    """Объединяет список контрагентов/объектов в каноническую строку через «; » без дубликатов (v5.8)."""
+    if not items:
+        return ""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw_item in items:
+        for tok in parse_entity_refs(raw_item):
+            cf = tok.casefold()
+            if cf not in seen:
+                seen.add(cf)
+                out.append(tok)
+    return ENTITY_REF_SEPARATOR.join(out)
+
+
+def merge_entity_refs(existing: Optional[str], additions: list[str]) -> str:
+    """Добавляет новые записи контрагентов/объектов к существующему значению entity_ref без дублей (v5.8)."""
+    base = parse_entity_refs(existing)
+    return format_entity_refs(base + list(additions or []))
+
+
+def replace_entity_ref_token(raw: Optional[str], old_name: str, new_name: str) -> tuple[str, bool]:
+    """
+    Заменяет отдельную запись old_name на new_name внутри (возможно, составного) значения entity_ref.
+    Если new_name == "", удаляет old_name из списка. Возвращает (новое_значение, было_ли_изменение).
+    """
+    tokens = parse_entity_refs(raw)
+    if not tokens:
+        return "", False
+    old_clean = " ".join((old_name or "").split()).strip()
+    new_clean = " ".join((new_name or "").split()).strip()
+    old_cf = old_clean.casefold()
+    changed = False
+    updated_tokens: list[str] = []
+    for tok in tokens:
+        if tok.casefold() == old_cf:
+            changed = True
+            if new_clean:
+                updated_tokens.append(new_clean)
+        else:
+            updated_tokens.append(tok)
+    if not changed:
+        return str(raw or "").strip(), False
+    return format_entity_refs(updated_tokens), True
 
 
 # =============================================================================
@@ -7463,17 +7533,17 @@ class DatabaseManager:
             for (ent,) in conn.execute(
                 "SELECT DISTINCT entity_ref FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != '' ORDER BY id ASC"
             ).fetchall():
-                clean_ent = " ".join(str(ent).split())
-                if clean_ent and clean_ent.casefold() not in cp_cf:
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
-                        VALUES ('counterparty', ?, 'teal', ?, 0, ?)
-                        """,
-                        (clean_ent, cp_pos, ts_now),
-                    )
-                    cp_cf.add(clean_ent.casefold())
-                    cp_pos += 1
+                for clean_ent in parse_entity_refs(str(ent)):
+                    if clean_ent and clean_ent.casefold() not in cp_cf:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO directories (dir_type, name, color_key, position, is_system, created_at)
+                            VALUES ('counterparty', ?, 'teal', ?, 0, ?)
+                            """,
+                            (clean_ent, cp_pos, ts_now),
+                        )
+                        cp_cf.add(clean_ent.casefold())
+                        cp_pos += 1
 
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('directories_seeded', '1')"
@@ -7538,22 +7608,38 @@ class DatabaseManager:
                 ).fetchall():
                     key_s = str(r["k"])
                     tasks_counts[key_s] = tasks_counts.get(key_s, 0) + int(r["c"] or 0)
+            elif dt == "counterparty":
+                # v5.8: учитываем каждое значение внутри составного поля entity_ref (через «; »)
+                cp_active_cf: dict[str, int] = {}
+                cp_trash_cf: dict[str, int] = {}
+                for r in conn.execute(
+                    "SELECT entity_ref, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != ''"
+                ).fetchall():
+                    is_tr = bool(str(r["deleted_at"] or "").strip())
+                    for tok in parse_entity_refs(str(r["entity_ref"] or "")):
+                        cf = tok.casefold()
+                        if is_tr:
+                            cp_trash_cf[cf] = cp_trash_cf.get(cf, 0) + 1
+                        else:
+                            cp_active_cf[cf] = cp_active_cf.get(cf, 0) + 1
+                for row_cp in rows:
+                    nm_cp = str(row_cp["name"])
+                    cf_cp = nm_cp.casefold()
+                    tasks_counts[nm_cp] = cp_active_cf.get(cf_cp, 0)
+                    trash_counts[nm_cp] = cp_trash_cf.get(cf_cp, 0)
             else:
                 col_map = {
                     "category": "category",
                     "status": "status",
                     "priority": "priority",
-                    "counterparty": "entity_ref",
                 }
                 col_name = col_map[dt]
-                extra_where = f"WHERE COALESCE({col_name}, '') != ''" if dt == "counterparty" else ""
                 for r in conn.execute(
                     f"""
                     SELECT {col_name} AS k,
                            SUM(CASE WHEN COALESCE(deleted_at, '') = '' THEN 1 ELSE 0 END) AS active_c,
                            SUM(CASE WHEN COALESCE(deleted_at, '') != '' THEN 1 ELSE 0 END) AS trash_c
                     FROM tasks
-                    {extra_where}
                     GROUP BY {col_name}
                     """
                 ).fetchall():
@@ -7732,8 +7818,13 @@ class DatabaseManager:
                     updated_tasks = int(c1.rowcount)
                     updated_templates = int(c2.rowcount)
                 elif dt == "counterparty":
-                    c1 = conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (clean_new, old_name))
-                    updated_tasks = int(c1.rowcount)
+                    for tr in conn.execute(
+                        "SELECT id, entity_ref FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != ''"
+                    ).fetchall():
+                        new_ent, changed = replace_entity_ref_token(tr["entity_ref"], old_name, clean_new)
+                        if changed:
+                            conn.execute("UPDATE tasks SET entity_ref = ? WHERE id = ?", (new_ent, int(tr["id"])))
+                            updated_tasks += 1
                 elif dt == "doc_type":
                     c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
                     c2 = conn.execute("UPDATE library_documents SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
@@ -7817,7 +7908,14 @@ class DatabaseManager:
                 t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE priority = ?", (name,)).fetchone()[0])
                 tpl_cnt = int(conn.execute("SELECT COUNT(*) FROM task_templates WHERE priority = ?", (name,)).fetchone()[0])
             elif dt == "counterparty":
-                t_cnt = int(conn.execute("SELECT COUNT(*) FROM tasks WHERE entity_ref = ?", (name,)).fetchone()[0])
+                name_cf = name.casefold()
+                t_cnt = sum(
+                    1
+                    for (eref,) in conn.execute(
+                        "SELECT entity_ref FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != ''"
+                    ).fetchall()
+                    if any(tok.casefold() == name_cf for tok in parse_entity_refs(eref))
+                )
             elif dt == "doc_type":
                 t_cnt = (
                     int(conn.execute("SELECT COUNT(*) FROM attachments WHERE doc_type = ?", (name,)).fetchone()[0])
@@ -7844,9 +7942,13 @@ class DatabaseManager:
                         reassigned_templates = int(conn.execute("UPDATE task_templates SET priority = ? WHERE priority = ?", (repl, name)).rowcount)
                 elif dt == "counterparty" and replacement_name is not None:
                     repl = replacement_name.strip()
-                    reassigned_tasks = int(
-                        conn.execute("UPDATE tasks SET entity_ref = ? WHERE entity_ref = ?", (repl, name)).rowcount
-                    )
+                    for tr in conn.execute(
+                        "SELECT id, entity_ref FROM tasks WHERE COALESCE(TRIM(entity_ref), '') != ''"
+                    ).fetchall():
+                        new_ent, changed = replace_entity_ref_token(tr["entity_ref"], name, repl)
+                        if changed:
+                            conn.execute("UPDATE tasks SET entity_ref = ? WHERE id = ?", (new_ent, int(tr["id"])))
+                            reassigned_tasks += 1
                 elif dt == "doc_type" and replacement_name is not None:
                     repl = replacement_name.strip()
                     c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (repl, name))

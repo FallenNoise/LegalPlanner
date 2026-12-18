@@ -72,7 +72,11 @@ from database import (
     merge_documents_to_pdf,
     render_pdf_page_image,
     is_ru_non_working_day,
+    ENTITY_REF_SEPARATOR,
+    format_entity_refs,
     format_file_size,
+    merge_entity_refs,
+    parse_entity_refs,
     get_base_dir,
     get_default_db_path,
     get_resource_path,
@@ -290,7 +294,7 @@ TASK_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 # =============================================================================
-# Система тем оформления (20 тем) и высокопроизводительный движок эффектов (v4.9)
+# Система тем оформления (24 темы) и высокопроизводительный движок эффектов (v5.8)
 # =============================================================================
 
 FESTIVE_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
@@ -474,6 +478,46 @@ FESTIVE_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
         ("#F2F5F2", "#C9D4CA"),  # Мягкий шалфей
         ("#F8F3ED", "#DECBB8"),  # Пудровый песок
     ),
+    "halloween_dark": (
+        ("#221736", "#7c4dff"),  # Полночный аметист
+        ("#2c1d18", "#ea580c"),  # Тыквенный фонарь
+        ("#182924", "#2e9e6f"),  # Ведьминский изумруд
+        ("#2e1828", "#b94a86"),  # Сумеречная слива
+        ("#201e33", "#6366f1"),  # Лунный индиго
+        ("#2d2118", "#d97706"),  # Медная свеча
+        ("#1f2430", "#64748b"),  # Туманный сланец
+        ("#2a1924", "#c2415c"),  # Бархатный гранат
+    ),
+    "halloween_light": (
+        ("#fff4e6", "#ea580c"),  # Тыквенный крем
+        ("#f3ecff", "#7c3aed"),  # Мистическая лаванда
+        ("#ebf8f1", "#16a34a"),  # Шалфейный эликсир
+        ("#fdf2e9", "#d97706"),  # Тёплый янтарь
+        ("#f7eef8", "#a21caf"),  # Пыльная слива
+        ("#eef2ff", "#4f46e5"),  # Лунная дымка
+        ("#fef5e7", "#ca8a04"),  # Свечной пергамент
+        ("#fceef2", "#be123c"),  # Пряная вишня
+    ),
+    "birthday_dark": (
+        ("#162545", "#d4af37"),  # Праздничный сапфир и золото
+        ("#291b38", "#c084fc"),  # Сиреневое конфетти
+        ("#162c2b", "#2dd4bf"),  # Бирюзовый серпантин
+        ("#2e2216", "#f59e0b"),  # Золотое шампанское
+        ("#2e192a", "#f472b6"),  # Ягодный мусс
+        ("#1a2640", "#38bdf8"),  # Небесный шар
+        ("#1a2b20", "#4ade80"),  # Мятная лента
+        ("#2b1e24", "#fb7185"),  # Розовый салют
+    ),
+    "birthday_light": (
+        ("#fff9e6", "#d97706"),  # Золотой крем
+        ("#eef5ff", "#2563eb"),  # Небесный праздник
+        ("#fdf0f7", "#db2777"),  # Розовое конфетти
+        ("#ecfdf5", "#059669"),  # Мятный шар
+        ("#f5f0ff", "#7c3aed"),  # Лавандовый бант
+        ("#fff3e8", "#ea580c"),  # Персиковый десерт
+        ("#eaf9fc", "#0284c7"),  # Голубой серпантин
+        ("#fefce8", "#ca8a04"),  # Ванильная искра
+    ),
 }
 
 THEME_REGISTRY: dict[str, dict[str, Any]] = {}
@@ -490,6 +534,9 @@ THEME_ALIASES: dict[str, str] = {
     "constitution_dec12": "constitution_dark",
     "official": "official_dark",
     "corporate_custom": "official_dark",
+    "halloween": "halloween_dark",
+    "birthday": "birthday_dark",
+    "bday": "birthday_dark",
 }
 
 # Реестр праздничных движков: effect_key -> (init_fn, build_scene_fn, step_scene_fn)
@@ -598,6 +645,85 @@ def list_registered_themes(category: Optional[str] = None) -> list[dict[str, Any
     return items
 
 
+
+BIRTHDAY_DATE: date = date(1987, 7, 9)
+
+
+def _ru_plural(n: int, form1: str, form2: str, form5: str) -> str:
+    """Склонение русских существительных по числу (1 год, 2 года, 5 лет)."""
+    val = abs(int(n)) % 100
+    if 11 <= val <= 19:
+        return form5
+    rem = val % 10
+    if rem == 1:
+        return form1
+    if 2 <= rem <= 4:
+        return form2
+    return form5
+
+
+def get_birthday_age_info(today: Optional[date] = None) -> dict[str, Any]:
+    """
+    Рассчитывает точный текущий возраст и сколько исполнится в ближайший День рождения
+    (дата рождения: 09.07.1987) с корректным русским склонением.
+    """
+    d = today if today is not None else date.today()
+    b = BIRTHDAY_DATE
+    had_birthday_this_year = (d.month, d.day) >= (b.month, b.day)
+    is_today = (d.month == b.month) and (d.day == b.day)
+    current_age = max(0, d.year - b.year - (0 if had_birthday_this_year else 1))
+    next_age = current_age + 1
+    next_year = d.year + 1 if had_birthday_this_year else d.year
+    next_bday = date(next_year, b.month, b.day)
+    days_until = 0 if is_today else max(0, (next_bday - d).days)
+
+    cur_w = _ru_plural(current_age, "год", "года", "лет")
+    next_w = _ru_plural(next_age, "год", "года", "лет")
+    days_w = _ru_plural(days_until, "день", "дня", "дней")
+    next_bday_ru = next_bday.strftime("%d.%m.%Y")
+
+    if is_today:
+        badge_text = f"С Днём рождения! Сегодня исполнилось {current_age} {cur_w} • В следующем году: {next_age} {next_w}"
+        subtitle_text = f"С Днём рождения! 9 июля • Сейчас: {current_age} {cur_w} (исполнится {next_age} {next_w})"
+        banner_text = f"С Днём рождения (9 июля)! Сегодня исполнилось {current_age} {cur_w}! Включить праздничную тему?"
+    else:
+        badge_text = (
+            f"День рождения (09.07.1987) • Сейчас: {current_age} {cur_w} • "
+            f"Исполнится: {next_age} {next_w} ({next_bday_ru}, через {days_until} {days_w})"
+        )
+        subtitle_text = (
+            f"День рождения (9 июля) • Сейчас: {current_age} {cur_w} • "
+            f"Исполнится: {next_age} {next_w} (через {days_until} {days_w})"
+        )
+        banner_text = (
+            f"Скоро День рождения (9 июля)! Сейчас {current_age} {cur_w}, исполнится {next_age} {next_w} "
+            f"(через {days_until} {days_w}). Включить праздничную тему?"
+            if days_until <= 10
+            else f"С прошедшим Днём рождения (9 июля)! Сейчас {current_age} {cur_w}, в следующем году исполнится {next_age} {next_w}. Включить тему?"
+        )
+
+    return {
+        "birth_date": b,
+        "birth_date_ru": b.strftime("%d.%m.%Y"),
+        "current_age": current_age,
+        "next_age": next_age,
+        "current_age_label": f"{current_age} {cur_w}",
+        "next_age_label": f"{next_age} {next_w}",
+        "is_birthday_today": is_today,
+        "next_birthday_date": next_bday,
+        "next_birthday_ru": next_bday_ru,
+        "days_until": days_until,
+        "days_until_label": f"{days_until} {days_w}",
+        "badge_text": badge_text,
+        "subtitle_text": subtitle_text,
+        "banner_text": banner_text,
+        "card_description": (
+            f"Персональная праздничная тема (09.07.1987): сейчас {current_age} {cur_w}, "
+            f"исполнится {next_age} {next_w} ({next_bday_ru}). Флажки, воздушные шары и конфетти"
+        ),
+    }
+
+
 def list_festive_holiday_groups() -> list[dict[str, Any]]:
     """Группирует праздничные темы по праздникам с парами Тёмная / Светлая."""
     groups: list[dict[str, Any]] = []
@@ -605,11 +731,17 @@ def list_festive_holiday_groups() -> list[dict[str, Any]]:
     for spec in list_registered_themes(category="festive"):
         gid = str(spec.get("holiday_group") or spec["key"])
         if gid not in by_id:
+            desc_val = spec.get("description") or ""
+            season_val = spec.get("season_label") or ""
+            if gid == "birthday":
+                b_info = get_birthday_age_info()
+                desc_val = b_info["card_description"]
+                season_val = f"9 июля • {b_info['current_age_label']} → {b_info['next_age_label']}"
             grp: dict[str, Any] = {
                 "group_id": gid,
                 "title": spec.get("holiday_title") or spec["name"],
-                "season_label": spec.get("season_label") or "",
-                "description": spec.get("description") or "",
+                "season_label": season_val,
+                "description": desc_val,
                 "icon_kind": spec.get("icon_kind") or "sparkles",
                 "icon_tone": spec.get("icon_tone") or "teal",
                 "dark": None,
@@ -694,6 +826,29 @@ def detect_holiday_theme_for_date(today: Optional[date] = None) -> Optional[dict
             "icon_kind": "flag",
             "icon_tone": "blue",
             "dismiss_id": f"{y}:june12",
+        }
+    if m == 7 and 7 <= day <= 11:
+        b_info = get_birthday_age_info(d)
+        return {
+            "group_id": "birthday",
+            "dark_key": "birthday_dark",
+            "light_key": "birthday_light",
+            "title": "День рождения",
+            "banner_text": b_info["banner_text"],
+            "icon_kind": "cake",
+            "icon_tone": "amber",
+            "dismiss_id": f"{y}:birthday",
+        }
+    if (m == 10 and day >= 28) or (m == 11 and day <= 1):
+        return {
+            "group_id": "halloween",
+            "dark_key": "halloween_dark",
+            "light_key": "halloween_light",
+            "title": "Хэллоуин",
+            "banner_text": "Хэллоуин (31 октября)! Включить атмосферную тему с тыквами-фонарями и летучими мышами?",
+            "icon_kind": "pumpkin",
+            "icon_tone": "peach",
+            "dismiss_id": f"{y}:halloween",
         }
     if (m == 9 and day >= 15) or m == 10 or (m == 11 and day <= 15):
         return {
@@ -1817,13 +1972,329 @@ def _step_official_scene(canvas: tk.Canvas, width: int, height: int, state: dict
     _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1, dt_scale=dt_scale)
 
 
-# Регистрация всех 9 высокопроизводительных праздничных движков
+
+def _bat_polygon(cx: float, cy: float, span: float, wing_up: float = 0.0) -> list[float]:
+    """Силуэт летучей мыши для атмосферной анимации темы «Хэллоуин»."""
+    s = span
+    wy = -s * (0.28 + 0.34 * wing_up)
+    return [
+        cx, cy - s * 0.14,
+        cx + s * 0.12, cy - s * 0.30,
+        cx + s * 0.22, cy - s * 0.12,
+        cx + s * 0.62, cy + wy - s * 0.12,
+        cx + s * 1.00, cy + wy,
+        cx + s * 0.72, cy + s * 0.22,
+        cx + s * 0.44, cy + s * 0.14,
+        cx + s * 0.18, cy + s * 0.30,
+        cx, cy + s * 0.20,
+        cx - s * 0.18, cy + s * 0.30,
+        cx - s * 0.44, cy + s * 0.14,
+        cx - s * 0.72, cy + s * 0.22,
+        cx - s * 1.00, cy + wy,
+        cx - s * 0.62, cy + wy - s * 0.12,
+        cx - s * 0.22, cy - s * 0.12,
+        cx - s * 0.12, cy - s * 0.30,
+    ]
+
+
+def _init_halloween_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    cnt = _scaled_count(28, 18, w, h, density)
+    rng = random.Random(3110 + (1 if is_light else 0))
+    bat_cols = ("#2e1065", "#3b0764", "#1e1b4b") if is_light else ("#a855f7", "#c084fc", "#4c1d95")
+    ember_cols = ("#ea580c", "#d97706", "#7c3aed", "#c2410c") if is_light else ("#fb923c", "#f97316", "#c084fc", "#fde047")
+    items: list[dict[str, Any]] = []
+    for i in range(cnt):
+        kind = "bat" if (i % 3 == 0) else ("pumpkin_mini" if (i % 7 == 1) else "ember")
+        items.append(
+            {
+                "kind": kind,
+                "x": rng.uniform(12, w - 12),
+                "y": rng.uniform(10, h - 10),
+                "r": rng.uniform(7.5, 11.5) if kind == "bat" else (rng.uniform(4.8, 6.4) if kind == "pumpkin_mini" else rng.uniform(2.0, 3.8)),
+                "vx": rng.uniform(0.65, 1.35) * (1 if i % 2 == 0 else -1) if kind == "bat" else rng.uniform(-0.25, 0.25),
+                "vy": rng.uniform(0.18, 0.45) if kind == "bat" else rng.uniform(0.32, 0.72),
+                "phase": rng.uniform(0.0, math.tau),
+                "amp": rng.uniform(0.28, 0.75),
+                "col": bat_cols[i % len(bat_cols)] if kind == "bat" else ember_cols[i % len(ember_cols)],
+                "ids": (),
+            }
+        )
+    bulbs_dark = (
+        ("#f97316", "#7c2d12", "#fef08a"),
+        ("#a855f7", "#4c1d95", "#f3e8ff"),
+        ("#eab308", "#713f12", "#fef9c3"),
+        ("#22c55e", "#14532d", "#dcfce7"),
+    )
+    bulbs_light = (
+        ("#ea580c", "#fdba74", "#fef3c7"),
+        ("#7c3aed", "#c4b5fd", "#f3e8ff"),
+        ("#d97706", "#fcd34d", "#fef9c3"),
+        ("#15803d", "#86efac", "#dcfce7"),
+    )
+    return {
+        "particles": items,
+        "bulbs": [],
+        "bulb_colors": bulbs_light if is_light else bulbs_dark,
+        "is_light": bool(is_light),
+    }
+
+
+def _build_halloween_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+
+    # Угловые паутинки по краям экрана (не мешают контенту)
+    web_col = "#8b5cf6" if lm else "#6d28d9"
+    web_r = min(74.0, max(32.0, h * 0.22)) if h >= 120 else min(34.0, h * 0.85)
+    corners = [(0.0, 0.0, 1.0, 1.0), (float(w), 0.0, -1.0, 1.0)]
+    if h >= 220:
+        corners.extend([(0.0, float(h), 1.0, -1.0), (float(w), float(h), -1.0, -1.0)])
+    for cx, cy, sx, sy in corners:
+        for deg in (0, 22, 45, 68, 90):
+            rad = math.radians(deg)
+            canvas.create_line(cx, cy, cx + sx * math.cos(rad) * web_r, cy + sy * math.sin(rad) * web_r, fill=web_col, width=1.0)
+        for ring in (0.36, 0.66, 0.94):
+            rr = web_r * ring
+            pts_arc: list[float] = []
+            for deg in (0, 22, 45, 68, 90):
+                rad = math.radians(deg)
+                pts_arc.extend([cx + sx * math.cos(rad) * rr, cy + sy * math.sin(rad) * rr])
+            canvas.create_line(pts_arc, fill=web_col, width=0.9, smooth=True)
+
+    # Тёмно-фиолетовая гирлянда-фестон со светящимися тыквами-фонарями и мистическими огнями
+    top_pts, left_pts, right_pts, anchors = _perimeter_festoon_points(
+        w, h, top_span=138.0, top_sag=15.0, side_span=152.0, side_sag=8.5, include_sides=True
+    )
+    wire_col = "#4c1d95" if lm else "#3b0764"
+    trim_col = "#ea580c" if lm else "#f97316"
+    for pts, wd in ((top_pts, 2.5), (left_pts, 2.0), (right_pts, 2.0)):
+        if len(pts) >= 4:
+            canvas.create_line(pts, fill=wire_col, width=wd, smooth=True)
+            canvas.create_line(pts, fill=trim_col, width=0.8, smooth=True)
+
+    bulbs: list[dict[str, Any]] = []
+    pal = state["bulb_colors"]
+    for idx, (ax, ay, nx, ny, is_side) in enumerate(anchors):
+        main_col, dim_col, core_col = pal[idx % len(pal)]
+        cx, cy = ax + nx * 7.2, ay + ny * 7.2
+        if (idx % 3) == 1 and not is_side:
+            # Светящаяся тыква-фонарь Джек-о-Лантерн
+            canvas.create_rectangle(cx - 1.4, cy - 8.2, cx + 1.4, cy - 5.0, fill="#15803d", outline="")
+            halo_id = canvas.create_oval(cx - 9.4, cy - 7.8, cx + 9.4, cy + 7.8, fill="", outline=dim_col, width=1.4)
+            body_id = canvas.create_oval(cx - 6.8, cy - 5.4, cx + 6.8, cy + 5.6, fill="#f97316", outline="#fed7aa", width=1.0)
+            canvas.create_polygon([cx - 3.6, cy - 1.8, cx - 1.2, cy - 1.8, cx - 2.4, cy - 3.6], fill="#fef08a", outline="")
+            canvas.create_polygon([cx + 1.2, cy - 1.8, cx + 3.6, cy - 1.8, cx + 2.4, cy - 3.6], fill="#fef08a", outline="")
+            canvas.create_line(cx - 3.2, cy + 1.8, cx - 1.2, cy + 3.0, cx + 1.2, cy + 3.0, cx + 3.2, cy + 1.8, fill="#fef08a", width=1.2)
+            bulbs.append({"idx": idx, "halo_id": halo_id, "body_id": body_id, "main": "#f97316", "dim": "#9a3412", "core": "#fde047", "last_state": -1})
+        else:
+            # Мистический фонарик (фиолетовый / тыквенный / ведьминский зелёный)
+            canvas.create_rectangle(ax - 1.5, ay - 1.0, ax + 1.5, ay + 2.0, fill=wire_col, outline="")
+            halo_id = canvas.create_oval(cx - 6.8, cy - 6.8, cx + 6.8, cy + 6.8, fill="", outline=dim_col, width=1.2)
+            body_id = canvas.create_oval(cx - 3.3, cy - 4.3, cx + 3.3, cy + 4.3, fill=main_col, outline=core_col, width=1.0)
+            bulbs.append({"idx": idx, "halo_id": halo_id, "body_id": body_id, "main": main_col, "dim": dim_col, "core": core_col, "last_state": -1})
+    state["bulbs"] = bulbs
+
+    # Частицы: парящие летучие мыши, мини-тыквы и мистические искры
+    for it in state["particles"]:
+        px, py, r = it["x"], it["y"], it["r"]
+        k = it["kind"]
+        if k == "bat":
+            b_id = canvas.create_polygon(_bat_polygon(px, py, r, 0.2), fill=it["col"], outline="#fde047" if not lm else "#1e1b4b", width=0.6)
+            it["ids"] = (b_id,)
+        elif k == "pumpkin_mini":
+            p_id = canvas.create_oval(px - r, py - r * 0.82, px + r, py + r * 0.82, fill="#f97316", outline="#fef08a" if not lm else "#9a3412", width=0.8)
+            s_id = canvas.create_line(px, py - r * 0.82, px + 1.2, py - r * 1.25, fill="#16a34a", width=1.4)
+            it["ids"] = (p_id, s_id)
+        else:
+            d_id = canvas.create_polygon(_diamond4_polygon(px, py, r * 1.3), fill=it["col"], outline="")
+            it["ids"] = (d_id,)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_halloween_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False, dt_scale: float = 1.0) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    w, h = max(240, int(width)), max(28, int(height))
+    dt = max(0.35, min(2.6, float(dt_scale)))
+    for p in state.get("particles", ()):
+        if p["kind"] == "bat":
+            dx = p["vx"] * dt
+            dy = math.sin(tick * 0.14 + p["phase"]) * p["amp"] * 1.3 * dt
+            nx = p["x"] + dx
+            ny = p["y"] + dy
+            if nx > w + 16:
+                nx = -14.0
+                ny = max(14.0, min(h - 14.0, (ny + h * 0.37) % max(24, h - 20)))
+            elif nx < -16:
+                nx = w + 14.0
+                ny = max(14.0, min(h - 14.0, (ny + h * 0.37) % max(24, h - 20)))
+            p["x"], p["y"] = nx, ny
+            flap = math.sin(tick * 0.42 + p["phase"])
+            if p["ids"]:
+                canvas.coords(p["ids"][0], *_bat_polygon(nx, ny, p["r"], flap))
+        else:
+            dx = (p["vx"] + math.sin(tick * 0.08 + p["phase"]) * p["amp"]) * dt
+            dy = -p["vy"] * dt if p["kind"] == "ember" else p["vy"] * dt
+            nx = p["x"] + dx
+            ny = p["y"] + dy
+            if nx < -10:
+                nx = w + 8.0
+            elif nx > w + 10:
+                nx = -8.0
+            if ny < -10:
+                ny = h + 8.0
+            elif ny > h + 10:
+                ny = -8.0
+            mdx = nx - p["x"]
+            mdy = ny - p["y"]
+            p["x"], p["y"] = nx, ny
+            for oid in p["ids"]:
+                canvas.move(oid, mdx, mdy)
+
+
+def _init_birthday_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+    w, h = max(240, int(width)), max(28, int(height))
+    cnt = _scaled_count(32, 20, w, h, density)
+    rng = random.Random(19870709 + (1 if is_light else 0))
+    balloon_cols = (
+        ("#ef4444", "#fca5a5"), ("#3b82f6", "#93c5fd"), ("#f59e0b", "#fde68a"),
+        ("#ec4899", "#fbcfe8"), ("#10b981", "#6ee7b7"), ("#8b5cf6", "#ddd6fe"),
+    )
+    confetti_cols = (
+        ("#d97706", "#db2777", "#2563eb", "#059669", "#7c3aed", "#ea580c")
+        if is_light
+        else ("#fbbf24", "#f472b6", "#38bdf8", "#34d399", "#c084fc", "#fb923c")
+    )
+    items: list[dict[str, Any]] = []
+    for i in range(cnt):
+        kind = "balloon" if (i % 4 == 0) else ("star" if (i % 4 == 1) else "confetti")
+        b_fill, b_hi = balloon_cols[i % len(balloon_cols)]
+        items.append(
+            {
+                "kind": kind,
+                "x": rng.uniform(12, w - 12),
+                "y": rng.uniform(10, h - 10),
+                "r": rng.uniform(7.5, 11.0) if kind == "balloon" else (rng.uniform(4.2, 6.2) if kind == "star" else rng.uniform(3.2, 5.2)),
+                "vx": rng.uniform(-0.22, 0.22),
+                "vy": rng.uniform(0.45, 0.92) if kind == "balloon" else rng.uniform(0.42, 0.85),
+                "phase": rng.uniform(0.0, math.tau),
+                "amp": rng.uniform(0.28, 0.72),
+                "col": b_fill if kind == "balloon" else confetti_cols[i % len(confetti_cols)],
+                "hi": b_hi,
+                "ids": (),
+            }
+        )
+    bulbs_dark = (
+        ("#fbbf24", "#78490a", "#fef3c7"), ("#f472b6", "#7a1c4a", "#fce7f3"),
+        ("#38bdf8", "#0e4d73", "#e0f2fe"), ("#34d399", "#105c43", "#d1fae5"),
+        ("#c084fc", "#4d2378", "#f3e8ff"),
+    )
+    bulbs_light = (
+        ("#d97706", "#fcd34d", "#fef3c7"), ("#db2777", "#f9a8d4", "#fce7f3"),
+        ("#0284c7", "#7dd3fc", "#e0f2fe"), ("#059669", "#6ee7b7", "#d1fae5"),
+        ("#7c3aed", "#c4b5fd", "#f3e8ff"),
+    )
+    return {
+        "particles": items,
+        "bulbs": [],
+        "bulb_colors": bulbs_light if is_light else bulbs_dark,
+        "is_light": bool(is_light),
+    }
+
+
+def _build_birthday_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+    w, h = max(240, int(width)), max(28, int(height))
+    canvas.delete("all")
+    lm = bool(is_light or state.get("is_light"))
+
+    # Праздничная гирлянда из цветных флажков + тёплые мерцающие лампочки
+    top_pts, left_pts, right_pts, anchors = _perimeter_festoon_points(
+        w, h, top_span=128.0, top_sag=15.0, side_span=148.0, side_sag=8.5, include_sides=True
+    )
+    cord_col = "#b45309" if lm else "#fbbf24"
+    flag_cols = ("#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#ec4899", "#8b5cf6")
+    for pts, wd in ((top_pts, 2.2), (left_pts, 1.8), (right_pts, 1.8)):
+        if len(pts) >= 4:
+            canvas.create_line(pts, fill=cord_col, width=wd, smooth=True)
+
+    # Треугольные праздничные флажки вдоль верхнего шнура
+    if len(top_pts) >= 6:
+        f_idx = 0
+        for k in range(0, len(top_pts) - 4, 4):
+            x1, y1 = top_pts[k], top_pts[k + 1]
+            x2, y2 = top_pts[k + 2], top_pts[k + 3]
+            mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+            fc = flag_cols[f_idx % len(flag_cols)]
+            canvas.create_polygon([x1, y1, x2, y2, mx, my + 11.5], fill=fc, outline="#ffffff" if not lm else "#78350f", width=0.6)
+            f_idx += 1
+
+    bulbs: list[dict[str, Any]] = []
+    pal = state["bulb_colors"]
+    for idx, (ax, ay, nx, ny, _is_side) in enumerate(anchors):
+        main_col, dim_col, core_col = pal[idx % len(pal)]
+        cx, cy = ax + nx * 6.5, ay + ny * 6.5
+        halo_id = canvas.create_oval(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0, fill="", outline=dim_col, width=1.2)
+        body_id = canvas.create_oval(cx - 3.3, cy - 3.3, cx + 3.3, cy + 3.3, fill=main_col, outline=core_col, width=1.0)
+        bulbs.append({"idx": idx, "halo_id": halo_id, "body_id": body_id, "main": main_col, "dim": dim_col, "core": core_col, "last_state": -1})
+    state["bulbs"] = bulbs
+
+    # Взлетающие воздушные шары, золотые звёзды и падающее конфетти
+    for it in state["particles"]:
+        px, py, r = it["x"], it["y"], it["r"]
+        k = it["kind"]
+        if k == "balloon":
+            s_id = canvas.create_line(px, py + r * 1.12, px - 2.0, py + r * 1.85, px + 1.5, py + r * 2.55, fill="#cbd5e1" if not lm else "#64748b", width=1.0, smooth=True)
+            b_id = canvas.create_oval(px - r * 0.82, py - r * 1.05, px + r * 0.82, py + r * 1.05, fill=it["col"], outline=it["hi"], width=1.0)
+            g_id = canvas.create_oval(px - r * 0.42, py - r * 0.62, px - r * 0.14, py - r * 0.24, fill="#ffffff", outline="")
+            it["ids"] = (s_id, b_id, g_id)
+        elif k == "star":
+            st_id = canvas.create_polygon(_star5_polygon(px, py, r, r * 0.44), fill=it["col"], outline="#ffffff" if not lm else "#92400e", width=0.6)
+            it["ids"] = (st_id,)
+        else:
+            c_id = canvas.create_polygon(
+                [px - r, py - r * 0.45, px + r * 0.8, py - r * 0.75, px + r, py + r * 0.45, px - r * 0.8, py + r * 0.75],
+                fill=it["col"],
+                outline="",
+            )
+            it["ids"] = (c_id,)
+    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+
+
+def _step_birthday_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False, dt_scale: float = 1.0) -> None:
+    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
+    w, h = max(240, int(width)), max(28, int(height))
+    dt = max(0.35, min(2.6, float(dt_scale)))
+    for p in state.get("particles", ()):
+        direction = -1 if p["kind"] == "balloon" else 1
+        dx = (p["vx"] + math.sin(tick * 0.08 + p["phase"]) * p["amp"]) * dt
+        dy = direction * p["vy"] * dt
+        nx = p["x"] + dx
+        ny = p["y"] + dy
+        if nx < -14:
+            nx = w + 12.0
+        elif nx > w + 14:
+            nx = -12.0
+        if direction < 0 and ny < -26:
+            ny = h + 22.0
+        elif direction > 0 and ny > h + 14:
+            ny = -12.0
+        mdx = nx - p["x"]
+        mdy = ny - p["y"]
+        p["x"], p["y"] = nx, ny
+        for oid in p["ids"]:
+            canvas.move(oid, mdx, mdy)
+
+
+# Регистрация всех 11 высокопроизводительных праздничных движков
 register_festive_effect("new_year", _init_new_year_effect_state, _build_new_year_scene, _step_new_year_scene)
 register_festive_effect("feb23", _init_feb23_effect_state, _build_feb23_scene, _step_feb23_scene)
 register_festive_effect("march8", _init_march8_effect_state, _build_march8_scene, _step_march8_scene)
 register_festive_effect("may9", _init_may9_effect_state, _build_may9_scene, _step_may9_scene)
 register_festive_effect("june12", _init_june12_effect_state, _build_june12_scene, _step_june12_scene)
 register_festive_effect("autumn", _init_autumn_effect_state, _build_autumn_scene, _step_autumn_scene)
+register_festive_effect("halloween", _init_halloween_effect_state, _build_halloween_scene, _step_halloween_scene)
+register_festive_effect("birthday", _init_birthday_effect_state, _build_birthday_scene, _step_birthday_scene)
 register_festive_effect("lawyer_day", _init_lawyer_day_effect_state, _build_lawyer_day_scene, _step_lawyer_day_scene)
 register_festive_effect("constitution", _init_constitution_effect_state, _build_constitution_scene, _step_constitution_scene)
 register_festive_effect("official", _init_official_effect_state, _build_official_scene, _step_official_scene)
@@ -2302,6 +2773,90 @@ register_theme(
     },
 )
 
+# 10. 31 Октября — Хэллоуин (Тёмная + Светлая)
+register_theme(
+    "halloween_dark",
+    {
+        "name": "Хэллоуин (тёмная)", "short_label": "Хэллоуин",
+        "holiday_group": "halloween", "holiday_title": "Хэллоуин",
+        "category": "festive", "base_mode": "Dark", "season_label": "31 октября",
+        "description": "Полночный аметист и тыквенно-оранжевые акценты, паутинки, тыквы-фонари и парящие летучие мыши",
+        "icon_kind": "pumpkin", "icon_tone": "peach", "festive_effect": "halloween",
+        "version_suffix": " 🎃", "header_accent": "#f97316",
+        "swatches": ("#161024", "#211733", "#f97316", "#a855f7"),
+        "pill_colors": ("#3a1f16", "#f97316", "#fed7aa"),
+        "btn_theme_colors": ("#311a42", "#46255e", "#f97316", "#fed7aa"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["halloween_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#150f22", "#201733", "#583b80", "#422b61", "#191229", "#1d142e", "#6b479c",
+            "#1c142c", "#2a1d42", "#3b295c", "#5c2b16", "#231938", "#261b3d", "#342454",
+            "#472924", "#f97316", "#1a122a", "#2b1e45", "#3f2c63", "#593d8c",
+        ),
+    },
+)
+register_theme(
+    "halloween_light",
+    {
+        "name": "Хэллоуин (светлая)", "short_label": "Хэллоуин",
+        "holiday_group": "halloween", "holiday_title": "Хэллоуин",
+        "category": "festive", "base_mode": "Light", "season_label": "31 октября",
+        "description": "Тёплый пергамент, жжёная тыква и сливовые акценты, паутинки, тыквы-фонари и летучие мыши",
+        "icon_kind": "pumpkin", "icon_tone": "peach", "festive_effect": "halloween",
+        "version_suffix": " 🎃", "header_accent": "#ea580c",
+        "swatches": ("#f7ece4", "#fffaf5", "#ea580c", "#7c3aed"),
+        "pill_colors": ("#ffedd5", "#ea580c", "#9a3412"),
+        "btn_theme_colors": ("#ffedd5", "#fed7aa", "#ea580c", "#7c2d12"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["halloween_light"],
+        "palette_overrides": _make_light_palette(
+            "#f5ebe3", "#fffaf5", "#dbb8a0", "#e6cbb8", "#efe0d5", "#c89f86",
+            "#faefe7", "#f2dfd2", "#fed7aa", "#7c2d12", "#fcf5ee", "#f8ebe0",
+            "#fde4c8", "#ea580c", "#f7ede6", "#f0e1d7", "#e2cab9",
+        ),
+    },
+)
+
+# 11. 9 Июля — День рождения (09.07.1987, Тёмная + Светлая)
+register_theme(
+    "birthday_dark",
+    {
+        "name": "День рождения (тёмная)", "short_label": "День рождения",
+        "holiday_group": "birthday", "holiday_title": "День рождения",
+        "category": "festive", "base_mode": "Dark", "season_label": "9 июля • 1987",
+        "description": "Персональная праздничная тема (09.07.1987) с динамическим счётчиком возраста, воздушными шарами и конфетти",
+        "icon_kind": "cake", "icon_tone": "amber", "festive_effect": "birthday",
+        "version_suffix": " 🎂", "header_accent": "#fbbf24",
+        "swatches": ("#0f1830", "#182647", "#fbbf24", "#ec4899"),
+        "pill_colors": ("#3d2b12", "#fbbf24", "#fef3c7"),
+        "btn_theme_colors": ("#292044", "#3a2d61", "#fbbf24", "#fef3c7"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["birthday_dark"],
+        "palette_overrides": _make_dark_palette(
+            "#0f172e", "#182442", "#475c8c", "#34466e", "#131d38", "#16213d", "#5c73ad",
+            "#15203b", "#203057", "#2b3f73", "#4e3315", "#1b284a", "#1e2c52", "#283a69",
+            "#3d3020", "#fbbf24", "#141f38", "#223259", "#32477a", "#4863a3",
+        ),
+    },
+)
+register_theme(
+    "birthday_light",
+    {
+        "name": "День рождения (светлая)", "short_label": "День рождения",
+        "holiday_group": "birthday", "holiday_title": "День рождения",
+        "category": "festive", "base_mode": "Light", "season_label": "9 июля • 1987",
+        "description": "Светлая праздничная палитра «Крем и конфетти» (09.07.1987) со счётчиком возраста, флажками и шарами",
+        "icon_kind": "cake", "icon_tone": "amber", "festive_effect": "birthday",
+        "version_suffix": " 🎂", "header_accent": "#d97706",
+        "swatches": ("#faf3e6", "#fffdf8", "#d97706", "#db2777"),
+        "pill_colors": ("#fef3c7", "#d97706", "#92400e"),
+        "btn_theme_colors": ("#fef3c7", "#fde68a", "#d97706", "#78350f"),
+        "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["birthday_light"],
+        "palette_overrides": _make_light_palette(
+            "#f8f1e6", "#fffdf9", "#dfd0b6", "#eadfc9", "#f2e8d8", "#cbb694",
+            "#faf3e8", "#f3e7d4", "#fde68a", "#78350f", "#fcf8f0", "#f8efe0",
+            "#fef0c7", "#d97706", "#f7f0e4", "#f0e5d3", "#e3d2b6",
+        ),
+    },
+)
+
 
 # =============================================================================
 # Юбилейная архитектура «Живые дизайн-системы тем v5.0» (Full-Skin Profiles)
@@ -2610,17 +3165,119 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
         "kpi_tint": {"bg": "#FFFFFF", "hover": "#FAF7F0", "active": "#F6ECEE", "border": "#E2DCD0", "title": "#57534E"},
         "status_pill": ("#FBF5E4", "#C59B27", "#6B1D2F"),
     },
+    "halloween_dark": {
+        "corner_radius": 13,
+        "header_subtitle": "31 октября — Хэллоуин • Ночь тыквенных фонарей и полночного аметиста",
+        "subtitle_color": "#fb923c",
+        "header_badge": {
+            "text": "31 октября — Хэллоуин • Атмосферное оформление",
+            "icon": "pumpkin",
+            "icon_tone": "peach",
+            "bg": "#2e1a42",
+            "border": "#f97316",
+            "fg": "#fed7aa",
+        },
+        "accent_primary": "#ea580c",
+        "accent_hover": "#c2410c",
+        "accent_border": "#fb923c",
+        "accent_text": "#ffffff",
+        "cta_new": ("#7c3aed", "#6d28d9", "#f97316", "#ffffff"),
+        "stripe_pattern": "halloween",
+        "stripe_colors": ("#4c1d95", "#f97316", "#2e1065", "#a855f7"),
+        "emblem_style": "halloween",
+        "kpi_tint": {"bg": "#231838", "hover": "#2f204a", "active": "#3d255e", "border": "#6b479c", "title": "#d8b4fe"},
+        "status_pill": ("#3a1f16", "#f97316", "#fed7aa"),
+    },
+    "halloween_light": {
+        "corner_radius": 13,
+        "header_subtitle": "31 октября — Хэллоуин • Тёплый тыквенный пергамент и сливовый акцент",
+        "subtitle_color": "#c2410c",
+        "header_badge": {
+            "text": "31 октября — Хэллоуин • Атмосферное оформление",
+            "icon": "pumpkin",
+            "icon_tone": "peach",
+            "bg": "#ffedd5",
+            "border": "#ea580c",
+            "fg": "#9a3412",
+        },
+        "accent_primary": "#ea580c",
+        "accent_hover": "#c2410c",
+        "accent_border": "#7c3aed",
+        "accent_text": "#ffffff",
+        "cta_new": ("#7c3aed", "#6d28d9", "#ea580c", "#ffffff"),
+        "stripe_pattern": "halloween",
+        "stripe_colors": ("#6d28d9", "#ea580c", "#a855f7", "#f59e0b"),
+        "emblem_style": "halloween",
+        "kpi_tint": {"bg": "#fdf4ec", "hover": "#fae7d7", "active": "#f5d7bd", "border": "#d9a98a", "title": "#7c2d12"},
+        "status_pill": ("#ffedd5", "#ea580c", "#9a3412"),
+    },
+    "birthday_dark": {
+        "corner_radius": 15,
+        "header_subtitle": "День рождения (9 июля)",
+        "subtitle_color": "#fde68a",
+        "header_badge": {
+            "text": "День рождения (09.07.1987)",
+            "icon": "cake",
+            "icon_tone": "amber",
+            "bg": "#2b2044",
+            "border": "#fbbf24",
+            "fg": "#fef3c7",
+        },
+        "accent_primary": "#d97706",
+        "accent_hover": "#b45309",
+        "accent_border": "#fde68a",
+        "accent_text": "#ffffff",
+        "cta_new": ("#be185d", "#9d174d", "#fbbf24", "#ffffff"),
+        "stripe_pattern": "birthday",
+        "stripe_colors": ("#fbbf24", "#ec4899", "#38bdf8", "#34d399"),
+        "emblem_style": "birthday",
+        "kpi_tint": {"bg": "#1c2a4d", "hover": "#243663", "active": "#2e447a", "border": "#5870a8", "title": "#fde68a"},
+        "status_pill": ("#3d2b12", "#fbbf24", "#fef3c7"),
+    },
+    "birthday_light": {
+        "corner_radius": 15,
+        "header_subtitle": "День рождения (9 июля)",
+        "subtitle_color": "#92400e",
+        "header_badge": {
+            "text": "День рождения (09.07.1987)",
+            "icon": "cake",
+            "icon_tone": "amber",
+            "bg": "#fef3c7",
+            "border": "#d97706",
+            "fg": "#78350f",
+        },
+        "accent_primary": "#d97706",
+        "accent_hover": "#b45309",
+        "accent_border": "#db2777",
+        "accent_text": "#ffffff",
+        "cta_new": ("#db2777", "#be185d", "#f59e0b", "#ffffff"),
+        "stripe_pattern": "birthday",
+        "stripe_colors": ("#f59e0b", "#db2777", "#2563eb", "#10b981"),
+        "emblem_style": "birthday",
+        "kpi_tint": {"bg": "#fff9ec", "hover": "#fdf0d5", "active": "#fbe5b8", "border": "#dfc596", "title": "#78350f"},
+        "status_pill": ("#fef3c7", "#d97706", "#78350f"),
+    },
 }
 
 
-def get_theme_skin(theme_key: str) -> dict[str, Any]:
+def get_theme_skin(theme_key: str, today: Optional[date] = None) -> dict[str, Any]:
     """Возвращает полный профиль дизайн-системы (геометрия, акценты, фриз, эмблема, KPI-тон) для темы."""
     rk = resolve_theme_key(theme_key)
     if rk in THEME_SKIN_PROFILES:
-        return THEME_SKIN_PROFILES[rk]
-    if rk == "light":
-        return THEME_SKIN_PROFILES["base_light"]
-    return THEME_SKIN_PROFILES["base_dark"]
+        skin = THEME_SKIN_PROFILES[rk]
+    elif rk == "light":
+        skin = THEME_SKIN_PROFILES["base_light"]
+    else:
+        skin = THEME_SKIN_PROFILES["base_dark"]
+    if rk in ("birthday_dark", "birthday_light"):
+        b_info = get_birthday_age_info(today)
+        skin_copy = dict(skin)
+        skin_copy["header_subtitle"] = b_info["subtitle_text"]
+        hb = dict(skin.get("header_badge") or {})
+        hb["text"] = b_info["badge_text"]
+        skin_copy["header_badge"] = hb
+        return skin_copy
+    return skin
 
 
 # 6-цветная акцентная палитра для графического выделения связанных дел в реестре
@@ -4134,6 +4791,8 @@ _EMBLEM_STYLE_SPECS: dict[str, tuple[str, str, str, str, str]] = {
     "lawyer_day":   ("#312e81", "#171447", "#fbbf24", "#fde68a", "lawyer_scroll"),
     "constitution": ("#1B3B7A", "#0E1729", "#D4AF37", "#FDE68A", "constitution_book"),
     "official":     ("#1C2536", "#121824", "#D4AF37", "#F3F4F6", "official_crest"),
+    "halloween":    ("#3b0764", "#180b29", "#f97316", "#fde047", "halloween_pumpkin"),
+    "birthday":     ("#1e3a8a", "#0f172a", "#fbbf24", "#fef3c7", "birthday_cake"),
 }
 
 
@@ -4273,6 +4932,20 @@ def _render_themed_emblem_pil(style_key: str, size: int = 40) -> Any:
             d.polygon(_olive_leaf_polygon(lx * u, ly * u, 6.2 * u, 2.3 * u, ang), fill=(120, 148, 96, 255), outline=(212, 175, 55, 255))
         for ox, oy in ((bx - 5.0, by - 1.0), (bx + 2.5, by - 3.0), (bx + 0.5, by + 6.0)):
             d.ellipse(((ox - 3.6) * u, (oy - 4.2) * u, (ox + 3.6) * u, (oy + 4.2) * u), fill=(212, 175, 55, 255), outline=(254, 240, 138, 255), width=2)
+    elif motif == "halloween_pumpkin":
+        # Светящаяся тыква-фонарь в мини-медальоне
+        d.rectangle(((bx - 2.2) * u, (by - 14.5) * u, (bx + 2.2) * u, (by - 8.5) * u), fill=(34, 197, 94, 255))
+        d.ellipse(((bx - 13.5) * u, (by - 9.5) * u, (bx + 13.5) * u, (by + 11.5) * u), fill=(249, 115, 22, 255), outline=(254, 215, 170, 255), width=2)
+        d.polygon([p(bx - 7.0, by - 1.5), p(bx - 2.2, by - 1.5), p(bx - 4.6, by - 5.2)], fill=(254, 240, 138, 255))
+        d.polygon([p(bx + 2.2, by - 1.5), p(bx + 7.0, by - 1.5), p(bx + 4.6, by - 5.2)], fill=(254, 240, 138, 255))
+        d.line([p(bx - 6.5, by + 4.0), p(bx - 2.5, by + 6.5), p(bx + 2.5, by + 6.5), p(bx + 6.5, by + 4.0)], fill=(254, 240, 138, 255), width=max(2, round(2.2 * u)))
+    elif motif == "birthday_cake":
+        # Праздничный торт со свечками в мини-медальоне
+        d.rounded_rectangle(((bx - 12.0) * u, (by + 1.0) * u, (bx + 12.0) * u, (by + 12.5) * u), radius=max(2, round(3.0 * u)), fill=(251, 191, 36, 255), outline=(254, 243, 199, 255), width=2)
+        d.rectangle(((bx - 12.0) * u, (by + 1.0) * u, (bx + 12.0) * u, (by + 5.2) * u), fill=(236, 72, 153, 255))
+        for cx_off in (-5.5, 0.0, 5.5):
+            d.rectangle(((bx + cx_off - 1.4) * u, (by - 7.5) * u, (bx + cx_off + 1.4) * u, (by + 1.2) * u), fill=(255, 255, 255, 255))
+            d.ellipse(((bx + cx_off - 2.4) * u, (by - 13.5) * u, (bx + cx_off + 2.4) * u, (by - 7.2) * u), fill=(253, 224, 71, 255))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -4337,6 +5010,8 @@ def _render_holiday_badge_pil(badge_key: str, size: int = 38) -> Any:
         "lawyer_day":   ("#312e81", "#171447", "#fbbf24"),
         "constitution": ("#1B3B7A", "#0E1729", "#D4AF37"),
         "official":     ("#1C2536", "#121824", "#D4AF37"),
+        "halloween":    ("#4c1d95", "#1e0936", "#f97316"),
+        "birthday":     ("#1d4ed8", "#1e1b4b", "#fbbf24"),
     }
     bg_t, bg_b, rim_h = palettes.get(badge_key, ("#1e3a5f", "#0f172a", "#38bdf8"))
     rad_bg = max(6, round(24 * u))
@@ -4472,6 +5147,25 @@ def _render_holiday_badge_pil(badge_key: str, size: int = 38) -> Any:
         for ox, oy in ((38, 48), (50, 40), (62, 48), (50, 66)):
             d.ellipse(b(ox - 8.2, oy - 9.4, ox + 8.2, oy + 9.4), fill=(212, 175, 55, 255), outline=(254, 240, 138, 255), width=max(3, round(2.6 * u)))
             d.ellipse(b(ox - 3.6, oy - 4.8, ox - 0.4, oy - 1.6), fill=(255, 255, 255, 235))
+
+    elif badge_key == "halloween":
+        # Хэллоуин: яркая резная тыква-фонарь Джек-о-Лантерн с зелёным хвостиком и золотым свечением
+        d.rounded_rectangle(b(44, 14, 56, 32), radius=max(2, round(4 * u)), fill=(34, 197, 94, 255), outline=(134, 239, 172, 255), width=max(2, round(2.2 * u)))
+        d.ellipse(b(16, 28, 84, 84), fill=(249, 115, 22, 255), outline=(254, 215, 170, 255), width=max(3, round(3.0 * u)))
+        d.ellipse(b(28, 28, 72, 84), fill=(251, 146, 60, 255), outline=(194, 65, 12, 255), width=max(2, round(2.2 * u)))
+        d.polygon([p(29, 53), p(43, 53), p(36, 41)], fill=(254, 240, 138, 255))
+        d.polygon([p(57, 53), p(71, 53), p(64, 41)], fill=(254, 240, 138, 255))
+        d.polygon([p(46, 60), p(54, 60), p(50, 53)], fill=(254, 240, 138, 255))
+        d.line([p(29, 65), p(37, 73), p(45, 67), p(55, 67), p(63, 73), p(71, 65)], fill=(254, 240, 138, 255), width=max(4, round(4.2 * u)))
+
+    elif badge_key == "birthday":
+        # День рождения: праздничный двухъярусный торт с тремя горящими свечами и конфетти
+        d.rounded_rectangle(b(18, 52, 82, 82), radius=max(4, round(7 * u)), fill=(251, 191, 36, 255), outline=(254, 243, 199, 255), width=max(3, round(3.0 * u)))
+        d.rounded_rectangle(b(24, 38, 76, 56), radius=max(3, round(6 * u)), fill=(236, 72, 153, 255), outline=(251, 207, 232, 255), width=max(3, round(2.6 * u)))
+        d.line([p(24, 67), p(76, 67)], fill=(255, 255, 255, 220), width=max(3, round(3.2 * u)))
+        for cx_c, c_col in ((35, (56, 189, 248, 255)), (50, (255, 255, 255, 255)), (65, (52, 211, 153, 255))):
+            d.rectangle(b(cx_c - 3.2, 22, cx_c + 3.2, 39), fill=c_col)
+            d.ellipse(b(cx_c - 4.8, 10, cx_c + 4.8, 23), fill=(253, 224, 71, 255), outline=(249, 115, 22, 255), width=max(2, round(1.8 * u)))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -4972,6 +5666,21 @@ def _render_duotone_icon_pil(
         # Индикаторная цветная точка (для легенды и статусов)
         d.ellipse(box(14, 14, 86, 86), fill=tn, outline=fg, width=sw)
         d.ellipse(box(30, 30, 70, 70), fill=fg)
+    elif kind == "pumpkin":
+        # Тыква Хэллоуина (Duotone)
+        d.line([p(50, 12), p(54, 28)], fill=fg, width=sw + 1)
+        d.ellipse(box(12, 26, 88, 86), fill=tn, outline=fg, width=sw)
+        d.ellipse(box(30, 26, 70, 86), fill=None, outline=fg, width=max(3, sw - 2))
+        d.polygon([p(30, 54), p(42, 54), p(36, 43)], fill=fg)
+        d.polygon([p(58, 54), p(70, 54), p(64, 43)], fill=fg)
+        d.line([p(32, 66), p(42, 72), p(50, 67), p(58, 72), p(68, 66)], fill=fg, width=max(4, sw - 1))
+    elif kind == "cake":
+        # Праздничный торт со свечками (Duotone)
+        rrect(box(14, 48, 86, 86), r_sm, fill=tn, outline=fg, width=sw)
+        d.line([p(16, 64), p(84, 64)], fill=fg, width=max(3, sw - 1))
+        for cx_k in (32, 50, 68):
+            d.line([p(cx_k, 28), p(cx_k, 48)], fill=fg, width=sw)
+            d.ellipse(box(cx_k - 5, 13, cx_k + 5, 26), fill=fg)
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -12200,23 +12909,40 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
 
 
 class CounterpartyPickerDialog(ctk.CTkToplevel):
-    """Быстрый выбор контрагента, договора или кадастрового объекта из справочника."""
+    """
+    Быстрый выбор одного или нескольких контрагентов, договоров и кадастровых объектов
+    из справочника (v5.8: поддержка мультивыбора чекбоксами, быстрого добавления из поиска и режима «Добавить к текущим»).
+    """
 
     def __init__(
         self,
         parent: "LegalPlannerApp",
         on_select: Callable[[str], None],
         owner: Optional[tk.Misc] = None,
+        multi_select: bool = False,
+        initial_selected: Optional[list[str]] = None,
+        on_append: Optional[Callable[[str], None]] = None,
     ) -> None:
         _own = owner if owner is not None else parent
         super().__init__(_own)
         self._owner = _own
         self.parent_app = parent
         self.on_select = on_select
+        self.on_append = on_append
+        self.multi_select = bool(multi_select)
+        self._selected_items: list[str] = parse_entity_refs(
+            format_entity_refs(list(initial_selected or []))
+        )
 
-        self.title("Выбор из справочника «Контрагенты / Объекты»")
-        self.geometry("580x440")
-        self.minsize(480, 360)
+        self.title(
+            "Выбор контрагентов / объектов (можно выбрать несколько)"
+            if self.multi_select
+            else "Выбор из справочника «Контрагенты / Объекты»"
+        )
+        win_w = 640 if self.multi_select else 580
+        win_h = 510 if self.multi_select else 440
+        self.geometry(f"{win_w}x{win_h}")
+        self.minsize(500, 380)
         self.transient(_own)
         self.grab_set()
         apply_window_icon(self)
@@ -12226,7 +12952,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
         palette = parent._get_palette()
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2 if self.multi_select else 1, weight=1)
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
@@ -12239,7 +12965,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
             height=32,
             fg_color=INPUT_BG,
             border_color=INPUT_BORDER,
-            placeholder_text="Поиск по контрагенту, номеру договора, дела или кадастровому №...",
+            placeholder_text="Поиск или ввод нового контрагента, номера договора, дела, кадастрового №...",
         )
         self.entry_q.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.parent_app._bind_context_menu(self.entry_q)
@@ -12260,6 +12986,41 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
             command=self._open_full_dir,
         ).grid(row=0, column=1)
 
+        if self.multi_select:
+            sel_bar = ctk.CTkFrame(
+                self,
+                corner_radius=8,
+                border_width=1,
+                fg_color=palette["surface_bg"],
+                border_color=palette["surface_border"],
+            )
+            sel_bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+            sel_bar.grid_columnconfigure(0, weight=1)
+
+            self._lbl_sel_summary = ctk.CTkLabel(
+                sel_bar,
+                text="",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=("#0e7490", "#67e8f9"),
+                anchor="w",
+                justify="left",
+                wraplength=490,
+            )
+            self._lbl_sel_summary.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=5)
+
+            ctk.CTkButton(
+                sel_bar,
+                text="Снять всё",
+                width=78,
+                height=24,
+                corner_radius=6,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color=("#f1f5f9", "#2a3346"),
+                hover_color=("#e2e8f0", "#38445c"),
+                text_color=("#475569", "#cbd5e1"),
+                command=self._clear_selection,
+            ).grid(row=0, column=1, sticky="e", padx=(0, 8), pady=5)
+
         self.scroll_list = SmoothScrollableFrame(
             self,
             corner_radius=10,
@@ -12267,88 +13028,307 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
             fg_color=palette["scroll_bg"],
             border_color=palette["surface_border"],
         )
-        self.scroll_list.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_list.grid(
+            row=2 if self.multi_select else 1,
+            column=0,
+            sticky="nsew",
+            padx=12,
+            pady=(0, 8),
+        )
         self.scroll_list.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkButton(
-            self,
-            text="Закрыть",
-            width=96,
-            height=30,
-            fg_color=("#cbd5e1", "#3b4252"),
-            hover_color=("#94a3b8", "#4c566a"),
-            text_color=("#0f172a", "#f8fafc"),
-            command=self.destroy,
-        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=3 if self.multi_select else 2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        footer.grid_columnconfigure(0, weight=1)
+
+        if self.multi_select:
+            ctk.CTkLabel(
+                footer,
+                text="Отметьте одну или несколько записей (объединяются через «; »).",
+                font=ctk.CTkFont(size=10),
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+
+            btn_box = ctk.CTkFrame(footer, fg_color="transparent")
+            btn_box.grid(row=0, column=1, sticky="e")
+
+            if self.on_append is not None:
+                self._btn_append = ctk.CTkButton(
+                    btn_box,
+                    text="+ Добавить к текущим",
+                    width=148,
+                    height=30,
+                    corner_radius=8,
+                    border_width=1,
+                    border_color=("#9acbd2", "#2b505d"),
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    fg_color=("#e5f4f6", "#15282f"),
+                    hover_color=("#d0ebef", "#1d3740"),
+                    text_color=("#0e7490", "#67e8f9"),
+                    command=self._apply_append,
+                )
+                self._btn_append.pack(side="left", padx=(0, 6))
+
+            self._btn_apply = ctk.CTkButton(
+                btn_box,
+                text="Применить",
+                width=126,
+                height=30,
+                corner_radius=8,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=("#0e7490", "#0284c7"),
+                hover_color=("#0b5e75", "#0369a1"),
+                text_color="#ffffff",
+                command=self._apply_multi,
+            )
+            self._btn_apply.pack(side="left", padx=(0, 6))
+
+            ctk.CTkButton(
+                btn_box,
+                text="Отмена",
+                width=82,
+                height=30,
+                corner_radius=8,
+                fg_color=("#cbd5e1", "#3b4252"),
+                hover_color=("#94a3b8", "#4c566a"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=self.destroy,
+            ).pack(side="left")
+            self._update_sel_summary()
+        else:
+            ctk.CTkButton(
+                footer,
+                text="Закрыть",
+                width=96,
+                height=30,
+                fg_color=("#cbd5e1", "#3b4252"),
+                hover_color=("#94a3b8", "#4c566a"),
+                text_color=("#0f172a", "#f8fafc"),
+                command=self.destroy,
+            ).grid(row=0, column=1, sticky="e")
 
         self._render()
         self.update_idletasks()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"580x440+{max(20, px + (pw - 580) // 2)}+{max(20, py + (ph - 440) // 2)}")
+        self.geometry(f"{win_w}x{win_h}+{max(20, px + (pw - win_w) // 2)}+{max(20, py + (ph - win_h) // 2)}")
         self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
 
     def _open_full_dir(self) -> None:
         self.destroy()
         DirectoriesDialog(self.parent_app, initial_type="counterparty")
 
+    def _is_selected(self, name: str) -> bool:
+        cf = name.strip().casefold()
+        return any(x.casefold() == cf for x in self._selected_items)
+
+    def _toggle_item(self, name: str) -> None:
+        clean = " ".join(str(name or "").split()).strip()
+        if not clean:
+            return
+        cf = clean.casefold()
+        if any(x.casefold() == cf for x in self._selected_items):
+            self._selected_items = [x for x in self._selected_items if x.casefold() != cf]
+        else:
+            self._selected_items.append(clean)
+        self._update_sel_summary()
+        self._render()
+
+    def _clear_selection(self) -> None:
+        self._selected_items = []
+        self._update_sel_summary()
+        self._render()
+
+    def _update_sel_summary(self) -> None:
+        if not self.multi_select:
+            return
+        cnt = len(self._selected_items)
+        if cnt == 0:
+            self._lbl_sel_summary.configure(text="Выбрано: 0 (поле будет очищено при нажатии «Применить»)")
+        else:
+            preview = ENTITY_REF_SEPARATOR.join(self._selected_items)
+            if len(preview) > 110:
+                preview = preview[:107].rstrip() + "..."
+            self._lbl_sel_summary.configure(text=f"Выбрано ({cnt}): {preview}")
+        if hasattr(self, "_btn_apply"):
+            self._btn_apply.configure(text=f"Применить ({cnt})" if cnt > 0 else "Применить")
+
+    def _quick_add_from_query(self, raw_name: str) -> None:
+        clean = " ".join(str(raw_name or "").split()).strip()
+        if not clean:
+            return
+        try:
+            self.parent_app.db.add_directory_item("counterparty", clean, color_key="teal")
+            self.parent_app._reload_directories_ui(sync_opened_task=False)
+        except ValueError:
+            pass
+        if self.multi_select:
+            if not self._is_selected(clean):
+                self._selected_items.append(clean)
+            self.var_q.set("")
+            self._update_sel_summary()
+            self._render()
+        else:
+            self._choose(clean)
+
     def _render(self) -> None:
         for ch in self.scroll_list.winfo_children():
             ch.destroy()
         palette = self.parent_app._get_palette()
-        items = self.parent_app.db.get_directory_items("counterparty", search_query=self.var_q.get().strip())
-        if not items:
+        q_raw = self.var_q.get().strip()
+        items = self.parent_app.db.get_directory_items("counterparty", search_query=q_raw)
+        row_idx = 0
+
+        # Если пользователь ввёл новое значение в поиске — предлагаем добавить в справочник и сразу выбрать
+        exact_match = any(str(it["name"]).strip().casefold() == q_raw.casefold() for it in items) if q_raw else True
+        if q_raw and not exact_match:
+            add_box = ctk.CTkFrame(
+                self.scroll_list,
+                corner_radius=8,
+                border_width=1,
+                fg_color=("#e5f4f6", "#15282f"),
+                border_color=("#9acbd2", "#2b505d"),
+                cursor="hand2",
+            )
+            add_box.grid(row=row_idx, column=0, sticky="ew", padx=2, pady=(0, 6))
+            add_box.grid_columnconfigure(0, weight=1)
+            lbl_add = ctk.CTkLabel(
+                add_box,
+                text=f"  + Добавить «{q_raw}» в справочник и выбрать",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=("#0e7490", "#67e8f9"),
+                anchor="w",
+                cursor="hand2",
+            )
+            lbl_add.grid(row=0, column=0, sticky="ew", padx=10, pady=7)
+            for w in (add_box, lbl_add):
+                w.bind("<Button-1>", lambda _e, nm=q_raw: self._quick_add_from_query(nm))
+            row_idx += 1
+
+        # В режиме мультивыбора показываем выбранные вручную (не внесённые в справочник) записи сверху
+        if self.multi_select and not q_raw:
+            dir_cf = {str(it["name"]).strip().casefold() for it in items}
+            custom_sel = [x for x in self._selected_items if x.casefold() not in dir_cf]
+            for c_val in custom_sel:
+                c_box = ctk.CTkFrame(
+                    self.scroll_list,
+                    corner_radius=8,
+                    border_width=1,
+                    fg_color=("#eff6ff", "#17253b"),
+                    border_color=("#60a5fa", "#3b82f6"),
+                    cursor="hand2",
+                )
+                c_box.grid(row=row_idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+                c_box.grid_columnconfigure(1, weight=1)
+                c_var = tk.BooleanVar(value=True)
+                cb = ctk.CTkCheckBox(
+                    c_box,
+                    text="",
+                    width=20,
+                    variable=c_var,
+                    command=lambda nm=c_val: self._toggle_item(nm),
+                )
+                cb.grid(row=0, column=0, padx=(10, 4), pady=6)
+                lbl_c = ctk.CTkLabel(
+                    c_box,
+                    text=f"{c_val}  (введён вручную)",
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    text_color=palette["label_fg"],
+                    anchor="w",
+                    cursor="hand2",
+                )
+                lbl_c.grid(row=0, column=1, sticky="ew", padx=(2, 10), pady=6)
+                lbl_c.bind("<Button-1>", lambda _e, nm=c_val: self._toggle_item(nm))
+                row_idx += 1
+
+        if not items and row_idx == 0:
             ctk.CTkLabel(
                 self.scroll_list,
-                text="Записей в справочнике контрагентов/объектов пока нет.\nВведите значение в карточке и нажмите кнопку «+» рядом с полем.",
+                text="Записей в справочнике контрагентов/объектов пока нет.\nВведите значение выше или в карточке и нажмите «+».",
                 text_color=palette["muted_text"],
                 justify="center",
             ).grid(row=0, column=0, pady=36, padx=12)
             return
 
-        for idx, it in enumerate(items):
+        for it in items:
+            nm = str(it["name"])
+            is_sel = self.multi_select and self._is_selected(nm)
+            row_bg = ("#e5f4f6" if self.parent_app.appearance_mode == "Light" else "#16303b") if is_sel else palette["item_bg"]
+            row_bd = ("#0e7490" if self.parent_app.appearance_mode == "Light" else "#38bdf8") if is_sel else palette["item_border"]
+
             box = ctk.CTkFrame(
                 self.scroll_list,
                 corner_radius=8,
-                border_width=1,
-                fg_color=palette["item_bg"],
-                border_color=palette["item_border"],
+                border_width=2 if is_sel else 1,
+                fg_color=row_bg,
+                border_color=row_bd,
                 cursor="hand2",
             )
-            box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
-            box.grid_columnconfigure(0, weight=1)
+            box.grid(row=row_idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            box.grid_columnconfigure(1 if self.multi_select else 0, weight=1)
+            row_idx += 1
+
+            col_txt = 0
+            if self.multi_select:
+                v_chk = tk.BooleanVar(value=is_sel)
+                chk = ctk.CTkCheckBox(
+                    box,
+                    text="",
+                    width=20,
+                    checkbox_width=18,
+                    checkbox_height=18,
+                    variable=v_chk,
+                    fg_color=("#0e7490", "#0284c7"),
+                    hover_color=("#0b5e75", "#38bdf8"),
+                    command=lambda n=nm: self._toggle_item(n),
+                )
+                chk.grid(row=0, column=0, padx=(10, 4), pady=6)
+                col_txt = 1
 
             l1 = ctk.CTkLabel(
                 box,
-                text=it["name"],
+                text=nm,
                 font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=palette["item_bg"],
+                fg_color=row_bg,
                 text_color=palette["label_fg"],
                 anchor="w",
                 justify="left",
-                wraplength=450,
+                wraplength=430 if self.multi_select else 450,
                 cursor="hand2",
             )
-            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=7)
+            l1.grid(row=0, column=col_txt, sticky="ew", padx=(4 if self.multi_select else 10, 8), pady=7)
 
             l2 = ctk.CTkLabel(
                 box,
                 text=f"Дел: {it['tasks_count']}",
                 font=ctk.CTkFont(size=10),
-                fg_color=palette["item_bg"],
+                fg_color=row_bg,
                 text_color=palette["muted_text"],
                 anchor="e",
                 cursor="hand2",
             )
-            l2.grid(row=0, column=1, sticky="e", padx=(4, 10), pady=7)
+            l2.grid(row=0, column=col_txt + 1, sticky="e", padx=(4, 10), pady=7)
 
+            handler = (lambda _e, n=nm: self._toggle_item(n)) if self.multi_select else (lambda _e, n=nm: self._choose(n))
             for w in (box, l1, l2):
-                w.bind("<Button-1>", lambda _e, nm=it["name"]: self._choose(nm))
+                w.bind("<Button-1>", handler)
 
         self.scroll_list.sync_layout(reset_scroll=True)
 
     def _choose(self, name: str) -> None:
         self.on_select(name)
+        self.destroy()
+
+    def _apply_multi(self) -> None:
+        self.on_select(format_entity_refs(self._selected_items))
+        self.destroy()
+
+    def _apply_append(self) -> None:
+        if self.on_append is not None:
+            self.on_append(format_entity_refs(self._selected_items))
+        else:
+            self.on_select(format_entity_refs(self._selected_items))
         self.destroy()
 
 
@@ -20130,6 +21110,15 @@ class ThemedHeaderStripeCanvas(ctk.CTkFrame):
             for idx in range(3):
                 self.canvas.create_rectangle(0, idx * band_h, w, (idx + 1) * band_h + 0.5, fill=cols[idx], outline="")
             self.canvas.create_rectangle(0, h - 1.5, w, h, fill=cols[3], outline="")
+        elif self._pattern in ("halloween", "birthday") and len(cols) >= 4:
+            seg_w = max(24.0, w / 12.0)
+            x_cur = 0.0
+            ci = 0
+            while x_cur < w:
+                self.canvas.create_rectangle(x_cur, 0, x_cur + seg_w + 1.0, h * 0.68, fill=cols[ci % len(cols)], outline="")
+                x_cur += seg_w
+                ci += 1
+            self.canvas.create_rectangle(0, h * 0.68, w, h, fill=cols[1 if self._pattern == "halloween" else 0], outline="")
         else:
             # Благородный двухслойный горизонтальный кант: основная акцентная полоса + тонкая золотая/светлая нить
             top_h = max(2.0, h * 0.62)
@@ -20732,12 +21721,12 @@ class FestiveOverlayController:
 
 
 # =============================================================================
-# Модальное окно выбора темы оформления (20 тем + плотность частиц + автоподсказка) — v4.9
+# Модальное окно выбора темы оформления (24 темы + плотность частиц + автоподсказка) — v5.8
 # =============================================================================
 
 class ThemeSelectorDialog(ctk.CTkToplevel):
     """
-    Визуальный выбор из 20 готовых тем оформления (2 базовые + 9 праздничных/тематических
+    Визуальный выбор из 24 готовых тем оформления (2 базовые + 11 праздничных/тематических
     в Тёмном и Светлом исполнении), ползунок плотности частиц (20%–150%), переключатель
     анимации и настройка автоподсказки темы по календарной дате запуска.
     """
@@ -20748,7 +21737,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self._density_after_id: Optional[str] = None
         self._pick_after_id: Optional[str] = None
 
-        self.title(f"Темы оформления и дизайн-системы (20 тем — v{APP_VERSION})")
+        self.title(f"Темы оформления и дизайн-системы (24 темы — v{APP_VERSION})")
         self.geometry("740x730")
         self.minsize(680, 650)
         self.resizable(False, False)
@@ -20815,7 +21804,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
 
         self._lbl_head = ctk.CTkLabel(
             head,
-            text="  Темы оформления и праздничные эффекты (20 готовых тем)",
+            text="  Темы оформления и праздничные эффекты (24 готовые темы)",
             image=get_ui_icon("palette", "amber", 18),
             compound="left",
             font=ctk.CTkFont(size=15, weight="bold"),
@@ -21088,7 +22077,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             for w in click_targets:
                 w.bind("<Button-1>", lambda _e, k=tkey: self._pick_theme(k))
 
-        # 2. Все 9 праздничных и тематических групп (18 тем: Тёмная и Светлая для каждой)
+        # 2. Все 11 праздничных и тематических групп (22 темы: Тёмная и Светлая для каждой)
         _add_section_header("ПРАЗДНИЧНЫЕ И ТЕМАТИЧЕСКИЕ ТЕМЫ (ТЁМНАЯ И СВЕТЛАЯ ВЕРСИИ)")
         for grp in list_festive_holiday_groups():
             d_spec = grp["dark"]
@@ -21586,7 +22575,7 @@ class LegalPlannerApp(ctk.CTk):
         self._active_detail_border: str = self._get_palette()["surface_border"]
         self._active_detail_strip: str = "#2563eb"
         self._title_placeholder_text: str = "Например: Подготовить отзыв на исковое заявление..."
-        self._entity_placeholder_text: str = "ООО «Ромашка» / Дело № А32-12345/2026 / КН 23:43:..."
+        self._entity_placeholder_text: str = "ООО «Ромашка»; Дело № А32-12345/2026; КН 23:43:... (несколько — через «;»)"
         self._title_placeholder_active: bool = False
         self._entity_placeholder_active: bool = False
         self._collapsed_wrap_after_id: Optional[str] = None
@@ -22320,7 +23309,7 @@ class LegalPlannerApp(ctk.CTk):
             "Управление базой данных и безопасностью\nПодключение и перенос .db, восстановление из .zip, защита входа PIN/паролем",
         )
 
-        # 7. Полноценная кнопка «Темы» (20 тем: 2 базовые + 9 праздничных и сезонных в тёмном и светлом исполнении)
+        # 7. Полноценная кнопка «Темы» (24 темы: 2 базовые + 11 праздничных и сезонных в тёмном и светлом исполнении)
         self.btn_theme = ctk.CTkButton(
             buttons_box,
             text="Темы",
@@ -22342,7 +23331,7 @@ class LegalPlannerApp(ctk.CTk):
         attach_tooltip(
             self.btn_theme,
             lambda: (
-                f"Темы оформления и праздничные эффекты (20 тем)\n"
+                f"Темы оформления и праздничные эффекты (24 темы)\n"
                 f"Активная тема: {get_theme_spec(self.active_theme_key)['name']}\n"
                 "ЛКМ — открыть окно «Темы» (выбор темы, плотность частиц, автоподсказка)\n"
                 "ПКМ — быстро переключить на следующую тему"
@@ -23463,7 +24452,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._open_counterparty_picker,
         )
         btn_pick_cp.grid(row=0, column=1, sticky="e", padx=(4, 3))
-        attach_tooltip(btn_pick_cp, "Выбрать из справочника\nОткрыть список сохранённых контрагентов, договоров и кадастровых объектов")
+        attach_tooltip(btn_pick_cp, "Выбрать из справочника (один или несколько)\nОтметьте нужных контрагентов, договоры или кадастровые объекты — они объединятся через «; »")
         self._card_bg_widgets.append(btn_pick_cp)
 
         btn_add_cp = ctk.CTkButton(
@@ -23481,7 +24470,7 @@ class LegalPlannerApp(ctk.CTk):
             command=self._quick_save_current_counterparty,
         )
         btn_add_cp.grid(row=0, column=2, sticky="e")
-        attach_tooltip(btn_add_cp, "Добавить в справочник контрагентов\nСохранить текущее значение или добавить нового контрагента / объект")
+        attach_tooltip(btn_add_cp, "Добавить в справочник контрагентов\nСохранить все новые записи из поля (через «;») или добавить ещё одного контрагента к текущим")
         self._card_bg_widgets.append(btn_add_cp)
 
         self.txt_entity = ctk.CTkTextbox(
@@ -23495,22 +24484,28 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             font=ctk.CTkFont(size=12),
         )
-        self.txt_entity.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+        self.txt_entity.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
         self._bind_context_menu(self.txt_entity)
         self._card_bg_widgets.append(self.txt_entity)
         self._detail_border_widgets.append(self.txt_entity)
         self._configure_single_paragraph_textbox("entity")
 
+        # Строка 3 (динамическая, v5.8): компактная лента тегов-чипов выбранных контрагентов/объектов с удалением по «×»
+        self.entity_chips_frame = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.entity_chips_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.entity_chips_frame.grid_remove()
+        self._card_row_frames.append(self.entity_chips_frame)
+
         # Строка 4-5: Категория (+ кнопка добавления) | Статус (+ кнопка добавления)
         self._make_card_label(self.card_meta_frame, "Категория").grid(
-            row=3, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
+            row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
         )
         self._make_card_label(self.card_meta_frame, "Статус").grid(
-            row=3, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
+            row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
         cat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        cat_box.grid(row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
+        cat_box.grid(row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
         cat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(cat_box)
 
@@ -23550,7 +24545,7 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_quick_cat)
 
         stat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        stat_box.grid(row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
+        stat_box.grid(row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
         stat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(stat_box)
 
@@ -23591,14 +24586,14 @@ class LegalPlannerApp(ctk.CTk):
 
         # Строка 6-7: Приоритет (+ кнопка добавления) | Дедлайн
         self._make_card_label(self.card_meta_frame, "Приоритет").grid(
-            row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
+            row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
         )
         self._make_card_label(self.card_meta_frame, "Дедлайн (ДД.ММ.ГГГГ)").grid(
-            row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
+            row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
         prio_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        prio_box.grid(row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        prio_box.grid(row=7, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         prio_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(prio_box)
 
@@ -23639,7 +24634,7 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_quick_prio)
 
         deadline_row = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        deadline_row.grid(row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
+        deadline_row.grid(row=7, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
         deadline_row.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(deadline_row)
 
@@ -24094,6 +25089,8 @@ class LegalPlannerApp(ctk.CTk):
             self._sanitize_single_paragraph_textbox(field_key)
             if not self._get_card_field_text(field_key):
                 self._show_card_field_placeholder(field_key)
+            elif field_key == "entity":
+                self._render_entity_chips()
             self._refresh_card_collapsed_summary()
 
         def _on_return(_e: tk.Event) -> str:
@@ -24145,6 +25142,8 @@ class LegalPlannerApp(ctk.CTk):
         w.delete("1.0", "end")
         w.insert("1.0", ph_text)
         self._refresh_card_textbox_placeholders()
+        if field_key == "entity":
+            self._render_entity_chips()
         try:
             w._textbox.yview_moveto(0.0)
         except tk.TclError:
@@ -24197,6 +25196,8 @@ class LegalPlannerApp(ctk.CTk):
         w.delete("1.0", "end")
         w.insert("1.0", cleaned)
         self._refresh_card_textbox_placeholders()
+        if field_key == "entity":
+            self._render_entity_chips()
         try:
             w._textbox.yview_moveto(0.0)
         except tk.TclError:
@@ -25588,6 +26589,7 @@ class LegalPlannerApp(ctk.CTk):
         self._sync_detail_panel_palette()
 
         self._refresh_card_textbox_placeholders()
+        self._render_entity_chips()
         self._refresh_card_collapsed_summary()
         self._refresh_subtask_input_colors()
         if hasattr(self, "txt_description"):
@@ -29505,32 +30507,143 @@ class LegalPlannerApp(ctk.CTk):
 
         QuickAddDirectoryItemDialog(self, dir_type=dir_type, on_created=_on_added)
 
+    def _render_entity_chips(self) -> None:
+        """Отрисовывает компактную ленту чипов выбранных контрагентов/объектов с удалением в 1 клик (v5.8)."""
+        frame = getattr(self, "entity_chips_frame", None)
+        if frame is None or not frame.winfo_exists():
+            return
+        for ch in frame.winfo_children():
+            ch.destroy()
+        items = parse_entity_refs(self._get_card_field_text("entity"))
+        if len(items) < 2:
+            frame.grid_remove()
+            return
+
+        is_dark = self.appearance_mode == "Dark"
+        chip_bg = "#15282f" if is_dark else "#e5f4f6"
+        chip_bd = "#2b505d" if is_dark else "#9acbd2"
+        chip_fg = "#67e8f9" if is_dark else "#0e7490"
+        x_fg = "#fda4af" if is_dark else "#be123c"
+
+        frame.grid()
+        max_show = 4
+        for idx, tok in enumerate(items[:max_show]):
+            disp = tok if len(tok) <= 26 else (tok[:23].rstrip() + "...")
+            chip = ctk.CTkFrame(
+                frame,
+                corner_radius=6,
+                border_width=1,
+                fg_color=chip_bg,
+                border_color=chip_bd,
+                height=22,
+            )
+            chip.pack(side="left", padx=(0, 4), pady=(1, 1))
+            lbl = ctk.CTkLabel(
+                chip,
+                text=disp,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                text_color=chip_fg,
+                fg_color="transparent",
+                height=18,
+            )
+            lbl.pack(side="left", padx=(6, 2), pady=1)
+            if len(tok) > 26:
+                attach_tooltip(lbl, tok)
+            btn_x = ctk.CTkLabel(
+                chip,
+                text="×",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=x_fg,
+                fg_color="transparent",
+                width=14,
+                height=18,
+                cursor="hand2",
+            )
+            btn_x.pack(side="left", padx=(0, 4), pady=1)
+            btn_x.bind("<Button-1>", lambda _e, t=tok: self._remove_entity_chip(t))
+            attach_tooltip(btn_x, f"Убрать «{tok}» из карточки")
+
+        if len(items) > max_show:
+            rest = len(items) - max_show
+            more_lbl = ctk.CTkLabel(
+                frame,
+                text=f"+{rest} ещё",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                text_color=chip_fg,
+                fg_color=chip_bg,
+                corner_radius=6,
+                height=20,
+                padx=6,
+                cursor="hand2",
+            )
+            more_lbl.pack(side="left", padx=(0, 2), pady=(1, 1))
+            more_lbl.bind("<Button-1>", lambda _e: self._open_counterparty_picker())
+            attach_tooltip(more_lbl, "Все выбранные записи:\n" + "\n".join(f"• {x}" for x in items))
+
+    def _remove_entity_chip(self, token: str) -> None:
+        cur = parse_entity_refs(self._get_card_field_text("entity"))
+        cf = token.strip().casefold()
+        remaining = [x for x in cur if x.casefold() != cf]
+        self._set_card_field_text("entity", format_entity_refs(remaining))
+        self._refresh_card_collapsed_summary()
+
     def _open_counterparty_picker(self) -> None:
+        cur_items = parse_entity_refs(self._get_card_field_text("entity"))
+
         def _on_picked(val: str) -> None:
             self._set_card_field_text("entity", val)
             self._refresh_card_collapsed_summary()
 
-        CounterpartyPickerDialog(self, on_select=_on_picked)
+        def _on_appended(val: str) -> None:
+            merged = merge_entity_refs(self._get_card_field_text("entity"), parse_entity_refs(val))
+            self._set_card_field_text("entity", merged)
+            self._refresh_card_collapsed_summary()
+
+        CounterpartyPickerDialog(
+            self,
+            on_select=_on_picked,
+            multi_select=True,
+            initial_selected=cur_items,
+            on_append=_on_appended,
+        )
 
     def _quick_save_current_counterparty(self) -> None:
         cur_val = self._get_card_field_text("entity").strip()
-        if not cur_val:
+        tokens = parse_entity_refs(cur_val)
+
+        def _append_created(new_val: str) -> None:
+            merged = merge_entity_refs(self._get_card_field_text("entity"), [new_val])
+            self._set_card_field_text("entity", merged)
+            self._refresh_card_collapsed_summary()
+
+        if not tokens:
             QuickAddDirectoryItemDialog(
                 self,
                 dir_type="counterparty",
-                on_created=lambda v: (self._set_card_field_text("entity", v), self._refresh_card_collapsed_summary()),
+                on_created=_append_created,
             )
             return
-        try:
-            self.db.add_directory_item("counterparty", cur_val, color_key="teal")
-            self._reload_directories_ui()
-            self._set_status(f"Контрагент / объект «{cur_val}» сохранён в справочник.")
-        except ValueError:
+
+        saved: list[str] = []
+        for tok in tokens:
+            try:
+                self.db.add_directory_item("counterparty", tok, color_key="teal")
+                saved.append(tok)
+            except ValueError:
+                continue
+
+        if saved:
+            self._reload_directories_ui(sync_opened_task=False)
+            if len(saved) == 1:
+                self._set_status(f"Контрагент / объект «{saved[0]}» сохранён в справочник.")
+            else:
+                self._set_status(f"В справочник контрагентов сохранено записей: {len(saved)}.")
+        else:
             QuickAddDirectoryItemDialog(
                 self,
                 dir_type="counterparty",
                 initial_name="",
-                on_created=lambda v: (self._set_card_field_text("entity", v), self._refresh_card_collapsed_summary()),
+                on_created=_append_created,
             )
 
     def _reload_directories_ui(self, sync_opened_task: bool = True) -> None:
