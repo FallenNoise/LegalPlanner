@@ -683,18 +683,15 @@ def get_birthday_age_info(today: Optional[date] = None) -> dict[str, Any]:
     next_bday_ru = next_bday.strftime("%d.%m.%Y")
 
     if is_today:
-        badge_text = f"С Днём рождения! Сегодня исполнилось {current_age} {cur_w} • В следующем году: {next_age} {next_w}"
-        subtitle_text = f"С Днём рождения! 9 июля • Сейчас: {current_age} {cur_w} (исполнится {next_age} {next_w})"
+        badge_text = f"С Днём рождения! (09.07.1987) • Сегодня исполнилось: {current_age} {cur_w} • В следующем году: {next_age} {next_w}"
+        subtitle_text = f"С Днём рождения! • 9 июля ({current_age} {cur_w})"
         banner_text = f"С Днём рождения (9 июля)! Сегодня исполнилось {current_age} {cur_w}! Включить праздничную тему?"
     else:
         badge_text = (
             f"День рождения (09.07.1987) • Сейчас: {current_age} {cur_w} • "
             f"Исполнится: {next_age} {next_w} ({next_bday_ru}, через {days_until} {days_w})"
         )
-        subtitle_text = (
-            f"День рождения (9 июля) • Сейчас: {current_age} {cur_w} • "
-            f"Исполнится: {next_age} {next_w} (через {days_until} {days_w})"
-        )
+        subtitle_text = f"День рождения • 9 июля (09.07.1987)"
         banner_text = (
             f"Скоро День рождения (9 июля)! Сейчас {current_age} {cur_w}, исполнится {next_age} {next_w} "
             f"(через {days_until} {days_w}). Включить праздничную тему?"
@@ -11732,7 +11729,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.entry_new_title.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(8, 4))
         self.parent_app._bind_context_menu(self.entry_new_title)
 
-        ctk.CTkLabel(form, text="Контрагент / Дело:", font=ctk.CTkFont(size=11, weight="bold")).grid(
+        ctk.CTkLabel(form, text="Контрагенты / Объекты:", font=ctk.CTkFont(size=11, weight="bold")).grid(
             row=1, column=0, sticky="w", padx=(10, 8), pady=4
         )
         self.entry_new_entity = ctk.CTkEntry(
@@ -14628,11 +14625,43 @@ class _LibraryBulkMetaDialog(ctk.CTkToplevel):
         ).grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.entry_addr = ctk.CTkEntry(
             r2, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
-            placeholder_text="Например: Росимущество / ООО «Альфа»...",
+            placeholder_text="Один или несколько через «; » (например: Администрация...; ЖК «Москва»)",
         )
-        self.entry_addr.grid(row=0, column=1, sticky="ew")
+        self.entry_addr.grid(row=0, column=1, sticky="ew", padx=(0, 4))
         self.entry_addr.bind("<KeyRelease>", lambda _e: self.var_apply_addr.set(True), add="+")
         self.app._bind_context_menu(self.entry_addr)
+
+        def _pick_bulk_addr() -> None:
+            cur = parse_entity_refs(self.entry_addr.get())
+            def _set_b(val: str) -> None:
+                self.entry_addr.delete(0, "end")
+                self.entry_addr.insert(0, val)
+                self.var_apply_addr.set(True)
+            def _app_b(val: str) -> None:
+                merged = merge_entity_refs(self.entry_addr.get(), parse_entity_refs(val))
+                self.entry_addr.delete(0, "end")
+                self.entry_addr.insert(0, merged)
+                self.var_apply_addr.set(True)
+            CounterpartyPickerDialog(
+                self.app, on_select=_set_b, owner=self,
+                multi_select=True, initial_selected=cur, on_append=_app_b,
+            )
+
+        btn_bulk_addr = ctk.CTkButton(
+            r2,
+            text="",
+            image=get_ui_icon("book", "teal", 14),
+            width=32,
+            height=32,
+            corner_radius=7,
+            border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            command=_pick_bulk_addr,
+        )
+        btn_bulk_addr.grid(row=0, column=2)
+        attach_tooltip(btn_bulk_addr, "Выбрать одного или нескольких адресатов из справочника")
 
         # 3. Добавить теги
         self.var_apply_add_tags = tk.BooleanVar(value=False)
@@ -17125,7 +17154,13 @@ class LibraryDialog(ctk.CTkToplevel):
 
         if facets["by_addressee"]:
             _add_section("По адресатам")
-            for name, cnt in facets["by_addressee"][:14]:
+            shown_addrs = list(facets["by_addressee"][:30])
+            if self._filter_addressee and all(n != self._filter_addressee for n, _c in shown_addrs):
+                for n, c in facets["by_addressee"][30:]:
+                    if n == self._filter_addressee:
+                        shown_addrs.append((n, c))
+                        break
+            for name, cnt in shown_addrs:
                 _add_item(name, cnt, self._filter_addressee == name, lambda v=name: self._toggle_facet("addressee", v))
 
         if facets["by_category"]:
@@ -18727,10 +18762,25 @@ class LibraryDialog(ctk.CTkToplevel):
         QuickAddDirectoryItemDialog(self.parent_app, "doc_type", on_created=_on_created, owner=self)
 
     def _pick_addressee_from_dir(self) -> None:
+        cur_items = parse_entity_refs(self.entry_meta_addr.get())
+
         def _picked(val: str) -> None:
             self.entry_meta_addr.delete(0, "end")
             self.entry_meta_addr.insert(0, val)
-        CounterpartyPickerDialog(self.parent_app, on_select=_picked, owner=self)
+
+        def _appended(val: str) -> None:
+            merged = merge_entity_refs(self.entry_meta_addr.get(), parse_entity_refs(val))
+            self.entry_meta_addr.delete(0, "end")
+            self.entry_meta_addr.insert(0, merged)
+
+        CounterpartyPickerDialog(
+            self.parent_app,
+            on_select=_picked,
+            owner=self,
+            multi_select=True,
+            initial_selected=cur_items,
+            on_append=_appended,
+        )
 
     def _pick_meta_date(self) -> None:
         def _on_sel(val: str) -> None:
@@ -21726,9 +21776,11 @@ class FestiveOverlayController:
 
 class ThemeSelectorDialog(ctk.CTkToplevel):
     """
-    Визуальный выбор из 24 готовых тем оформления (2 базовые + 11 праздничных/тематических
-    в Тёмном и Светлом исполнении), ползунок плотности частиц (20%–150%), переключатель
-    анимации и настройка автоподсказки темы по календарной дате запуска.
+    Двухколоночное окно выбора из 24 тем оформления (v5.9):
+      - Слева (на всю высоту окна без перекрытия снизу) — полный каталог тем (2 базовые + 11 праздничных групп);
+      - Справа (компактная боковая панель) — карточка активной темы, переключатели анимации и автоподсказки,
+        ползунок плотности частиц (20%–150%) и выбор области эффектов;
+      - Окно свободно изменяет размер (resizable) и сохраняет позицию прокрутки при переключении тем.
     """
 
     def __init__(self, parent: "LegalPlannerApp") -> None:
@@ -21736,11 +21788,12 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self.parent_app = parent
         self._density_after_id: Optional[str] = None
         self._pick_after_id: Optional[str] = None
+        self._scope_buttons: dict[str, ctk.CTkButton] = {}
+        self._active_preview_icon_img: Any = None
 
         self.title(f"Темы оформления и дизайн-системы (24 темы — v{APP_VERSION})")
-        self.geometry("740x730")
-        self.minsize(680, 650)
-        self.resizable(False, False)
+        self.minsize(840, 560)
+        self.resizable(True, True)
         self.transient(parent)
         # Важно: окно выбора тем работает БЕЗ grab_set(), чтобы смена Dark <-> Light в CustomTkinter
         # на Windows (withdraw/deiconify заголовка) НИКОГДА не блокировала клики и закрытие главного окна!
@@ -21776,10 +21829,16 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        w, h = 740, 730
+        sw = max(900, int(self.winfo_screenwidth() or 1280))
+        sh = max(620, int(self.winfo_screenheight() or 760))
+        pw = int(parent.winfo_width() or sw)
+        ph = int(parent.winfo_height() or sh)
+        w = min(1060, max(880, min(pw - 60, sw - 80)))
+        h = min(760, max(600, min(ph - 60, sh - 90)))
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
-        pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(10, py + (ph - h) // 2)}")
+        x = max(16, min(sw - w - 16, px + (pw - w) // 2))
+        y = max(12, min(sh - h - 40, py + (ph - h) // 2))
+        self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build_ui(self) -> None:
         palette = self.parent_app._get_palette()
@@ -21794,12 +21853,13 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
-        self._root_box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        self._root_box.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         self._root_box.grid_columnconfigure(0, weight=1)
         self._root_box.grid_rowconfigure(1, weight=1)
 
+        # Компактная шапка окна
         head = ctk.CTkFrame(self._root_box, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
         head.grid_columnconfigure(0, weight=1)
 
         self._lbl_head = ctk.CTkLabel(
@@ -21815,45 +21875,112 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
 
         self._lbl_sub = ctk.CTkLabel(
             head,
-            text="Палитры, мерцающие гирлянды по границам и анимация (снег, лепестки, листья, искры) применяются ко всему интерфейсу.",
+            text="Выберите любую из 24 тем слева — палитра, гирлянды и анимация применяются мгновенно; настройки эффектов вынесены в правую панель.",
             font=ctk.CTkFont(size=11),
             text_color=palette["muted_text"],
             anchor="w",
         )
         self._lbl_sub.grid(row=1, column=0, sticky="w", pady=(2, 0))
 
+        # Основная 2-колоночная область (слева список тем на ВСЮ высоту, справа боковая панель настроек)
+        body_split = ctk.CTkFrame(self._root_box, fg_color="transparent")
+        body_split.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        body_split.grid_columnconfigure(0, weight=1)
+        body_split.grid_columnconfigure(1, weight=0)
+        body_split.grid_rowconfigure(0, weight=1)
+
+        # Левая колонка: полновысотный прокручиваемый список тем (без перекрывающей панели снизу!)
         self._scroll_body = SmoothScrollableFrame(
-            self._root_box,
-            corner_radius=9,
+            body_split,
+            corner_radius=10,
             border_width=1,
             fg_color=palette["scroll_bg"],
             bg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
-        self._scroll_body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self._scroll_body.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self._scroll_body.grid_columnconfigure(0, weight=1)
 
-        self._render_theme_list()
-
-        # Панель настроек эффектов: анимация, плотность частиц (ползунок) и автоподсказка по дате
+        # Правая колонка: боковая панель настроек эффектов (296 px)
         self._settings_box = ctk.CTkFrame(
-            self._root_box,
-            corner_radius=9,
+            body_split,
+            width=296,
+            corner_radius=10,
             border_width=1,
             fg_color=palette["scroll_bg"],
             border_color=palette["surface_border"],
         )
-        self._settings_box.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self._settings_box.grid(row=0, column=1, sticky="ns")
+        self._settings_box.grid_propagate(False)
         self._settings_box.grid_columnconfigure(0, weight=1)
+        self._settings_box.grid_rowconfigure(5, weight=1)
 
+        # Карточка активной темы вверху боковой панели
+        self._active_preview_box = ctk.CTkFrame(
+            self._settings_box,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["item_bg"],
+            border_color=palette["item_border"],
+        )
+        self._active_preview_box.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 8))
+        self._active_preview_box.grid_columnconfigure(1, weight=1)
+
+        self._lbl_active_ic = ctk.CTkLabel(
+            self._active_preview_box, text="", width=38, height=38, fg_color="transparent"
+        )
+        self._lbl_active_ic.grid(row=0, column=0, rowspan=2, padx=(8, 8), pady=8)
+
+        self._lbl_active_tag = ctk.CTkLabel(
+            self._active_preview_box,
+            text="АКТИВНАЯ ТЕМА",
+            font=ctk.CTkFont(size=9, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self._lbl_active_tag.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(7, 0))
+
+        self._lbl_active_name = ctk.CTkLabel(
+            self._active_preview_box,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+            justify="left",
+            wraplength=210,
+        )
+        self._lbl_active_name.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 6))
+
+        self._lbl_active_extra = ctk.CTkLabel(
+            self._active_preview_box,
+            text="",
+            font=ctk.CTkFont(size=10),
+            text_color=palette["muted_text"],
+            anchor="w",
+            justify="left",
+            wraplength=256,
+        )
+        self._lbl_active_extra.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 7))
+
+        # Заголовок секции параметров
+        self._lbl_opts_head = ctk.CTkLabel(
+            self._settings_box,
+            text="НАСТРОЙКИ ЭФФЕКТОВ",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        )
+        self._lbl_opts_head.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 4))
+
+        # Чекбоксы анимации и автоподсказки
         top_opts = ctk.CTkFrame(self._settings_box, fg_color="transparent")
-        top_opts.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        top_opts.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
         top_opts.grid_columnconfigure(0, weight=1)
 
         self.var_anim = tk.BooleanVar(value=self.parent_app.festive_animations_enabled)
         self.chk_anim = ctk.CTkCheckBox(
             top_opts,
-            text="Анимация по всему интерфейсу (движение частиц и мерцание гирлянд)",
+            text="Анимация частиц и гирлянд",
             variable=self.var_anim,
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=palette["label_fg"],
@@ -21864,12 +21991,12 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             checkmark_color="#ffffff",
             command=self._on_anim_toggled,
         )
-        self.chk_anim.grid(row=0, column=0, sticky="w")
+        self.chk_anim.grid(row=0, column=0, sticky="w", pady=(0, 6))
 
         self.var_auto_suggest = tk.BooleanVar(value=self.parent_app.festive_auto_suggest_enabled)
         self.chk_auto_suggest = ctk.CTkCheckBox(
             top_opts,
-            text="Автоподсказка праздничной темы по календарной дате при запуске",
+            text="Автоподсказка темы по дате",
             variable=self.var_auto_suggest,
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=palette["label_fg"],
@@ -21880,43 +22007,46 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             checkmark_color="#ffffff",
             command=self._on_auto_suggest_toggled,
         )
-        self.chk_auto_suggest.grid(row=1, column=0, sticky="w", pady=(5, 0))
+        self.chk_auto_suggest.grid(row=1, column=0, sticky="w")
 
-        dens_row = ctk.CTkFrame(self._settings_box, fg_color="transparent")
-        dens_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(4, 8))
-        dens_row.grid_columnconfigure(1, weight=1)
+        # Плотность частиц (слайдер)
+        dens_box = ctk.CTkFrame(self._settings_box, fg_color="transparent")
+        dens_box.grid(row=3, column=0, sticky="ew", padx=10, pady=(2, 10))
+        dens_box.grid_columnconfigure(0, weight=1)
 
         cur_dens = clamp_festive_density(self.parent_app.festive_particle_density)
         self._lbl_density = ctk.CTkLabel(
-            dens_row,
-            text=f"Плотность частиц (снег / лепестки / листья / искры): {cur_dens}%",
+            dens_box,
+            text=f"Плотность частиц: {cur_dens}%",
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=palette["label_fg"],
-            width=330,
             anchor="w",
         )
-        self._lbl_density.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self._lbl_density.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 4))
 
         self.slider_density = ctk.CTkSlider(
-            dens_row,
+            dens_box,
             from_=20,
             to=150,
             number_of_steps=13,
             command=self._on_density_slider,
         )
         self.slider_density.set(cur_dens)
-        self.slider_density.grid(row=0, column=1, sticky="ew")
+        self.slider_density.grid(row=1, column=0, sticky="ew")
 
-        scope_row = ctk.CTkFrame(self._settings_box, fg_color="transparent")
-        scope_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        # Область частиц и гирлянд (вертикальный стек чётких кнопок на всю ширину боковой панели)
+        scope_box = ctk.CTkFrame(self._settings_box, fg_color="transparent")
+        scope_box.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 8))
+        scope_box.grid_columnconfigure(0, weight=1)
 
         self._lbl_scope = ctk.CTkLabel(
-            scope_row,
+            scope_box,
             text="Область частиц и гирлянд:",
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=palette["label_fg"],
+            anchor="w",
         )
-        self._lbl_scope.pack(side="left", padx=(0, 10))
+        self._lbl_scope.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 5))
 
         self._scope_label_to_key = {
             "По всему окну": "overlay",
@@ -21929,56 +22059,103 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             "По всему окну",
         )
         self.var_scope = tk.StringVar(value=cur_scope_lbl)
-        self.seg_scope = DistinctButtonGroup(
-            scope_row,
-            values=list(self._scope_label_to_key.keys()),
-            variable=self.var_scope,
-            command=self._on_scope_changed,
-            height=26,
-            corner_radius=7,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            gap=5,
-            button_widths={
-                "По всему окну": 124,
-                "Верхняя полоса": 124,
-                "Только скин (без частиц)": 178,
-            },
-            style_keys={
-                "По всему окну": "blue",
-                "Верхняя полоса": "teal",
-                "Только скин (без частиц)": "amber",
-            },
-            theme_mode=self.parent_app.appearance_mode,
-            surface_bg=palette["scroll_bg"],
-        )
-        self.seg_scope.pack(side="left")
+        self._scope_style_keys = {
+            "По всему окну": "blue",
+            "Верхняя полоса": "teal",
+            "Только скин (без частиц)": "amber",
+        }
+        for s_idx, s_lbl in enumerate(self._scope_label_to_key.keys()):
+            s_btn = ctk.CTkButton(
+                scope_box,
+                text=s_lbl,
+                height=30,
+                corner_radius=8,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda lbl=s_lbl: self._on_scope_changed(lbl),
+            )
+            s_btn.grid(row=s_idx + 1, column=0, sticky="ew", pady=(0, 5))
+            self._scope_buttons[s_lbl] = s_btn
 
-        footer = ctk.CTkFrame(self._root_box, fg_color="transparent")
-        footer.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 12))
-        footer.grid_columnconfigure(0, weight=1)
+        # Нижняя часть правой панели: совет + кнопка «Закрыть»
+        side_bottom = ctk.CTkFrame(self._settings_box, fg_color="transparent")
+        side_bottom.grid(row=6, column=0, sticky="sew", padx=10, pady=(4, 10))
+        side_bottom.grid_columnconfigure(0, weight=1)
 
         self._lbl_hint = ctk.CTkLabel(
-            footer,
-            text="Совет: клик ПКМ по кнопке темы на верхней панели быстро переключает темы по кругу.",
-            font=ctk.CTkFont(size=11),
+            side_bottom,
+            text="Совет: клик ПКМ по кнопке «Темы» на верхней панели быстро переключает темы по кругу. Окно можно растягивать за край.",
+            font=ctk.CTkFont(size=10),
             text_color=palette["muted_text"],
             anchor="w",
+            justify="left",
+            wraplength=270,
         )
-        self._lbl_hint.grid(row=0, column=0, sticky="w")
+        self._lbl_hint.grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
         ctk.CTkButton(
-            footer,
-            text="Закрыть",
-            width=108,
-            height=32,
+            side_bottom,
+            text="Закрыть (Esc)",
+            height=34,
             corner_radius=8,
+            font=ctk.CTkFont(size=12, weight="bold"),
             fg_color=("#cbd5e1", "#3b4252"),
             hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"),
             command=self._close_dialog,
-        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
+        ).grid(row=1, column=0, sticky="ew")
+
+        self._refresh_active_preview_card()
+        self._refresh_scope_buttons()
+        self._render_theme_list()
+
+    def _refresh_active_preview_card(self) -> None:
+        if not hasattr(self, "_active_preview_box") or not self._active_preview_box.winfo_exists():
+            return
+        palette = self.parent_app._get_palette()
+        ak = self.parent_app.active_theme_key
+        spec = get_theme_spec(ak)
+        skin = get_theme_skin(ak)
+        self._active_preview_box.configure(
+            fg_color=palette["item_bg"],
+            border_color=palette["card_active_border"],
+        )
+        self._active_preview_icon_img = get_theme_version_icon(ak, size=36)
+        self._lbl_active_ic.configure(image=self._active_preview_icon_img)
+        self._lbl_active_tag.configure(text_color=palette["muted_text"])
+        self._lbl_active_name.configure(text=spec["name"], text_color=palette["label_fg"])
+        extra = skin.get("header_badge", {}).get("text") if skin.get("header_badge") else spec.get("description", "")
+        self._lbl_active_extra.configure(text=str(extra or ""), text_color=palette["muted_text"])
+
+    def _refresh_scope_buttons(self) -> None:
+        mode_key = "Dark" if self.parent_app.appearance_mode == "Dark" else "Light"
+        cur_lbl = self.var_scope.get()
+        for lbl, btn in self._scope_buttons.items():
+            if not btn.winfo_exists():
+                continue
+            skey = self._scope_style_keys.get(lbl, "blue")
+            pal = DISTINCT_BUTTON_PALETTES.get(skey, DISTINCT_BUTTON_PALETTES["blue"])[mode_key]
+            is_act = lbl == cur_lbl
+            st = pal["active"] if is_act else pal["inactive"]
+            btn.configure(
+                fg_color=st["bg"],
+                hover_color=st["hover"],
+                border_color=st["border"],
+                border_width=2 if is_act else 1,
+                text_color=st["text"],
+                image=get_ui_icon("check_circle", "white", 14) if is_act else None,
+                compound="left",
+            )
 
     def _render_theme_list(self) -> None:
+        # Сохраняем текущую позицию прокрутки при перерисовке списка (чтобы выбор темы внизу не прыгал наверх)
+        saved_y = 0.0
+        canvas = getattr(self._scroll_body, "_parent_canvas", None)
+        if canvas is not None:
+            try:
+                saved_y = float(canvas.yview()[0])
+            except Exception:
+                saved_y = 0.0
+
         for ch in self._scroll_body.winfo_children():
             ch.destroy()
 
@@ -21989,8 +22166,8 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self._scroll_body.configure(
             fg_color=scroll_bg, bg_color=palette["surface_bg"], border_color=palette["surface_border"]
         )
-        if hasattr(self._scroll_body, "_parent_canvas"):
-            self._scroll_body._parent_canvas.configure(bg=scroll_bg)
+        if canvas is not None:
+            canvas.configure(bg=scroll_bg)
 
         row_i = 0
 
@@ -21999,17 +22176,17 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             ctk.CTkLabel(
                 self._scroll_body,
                 text=title,
-                font=ctk.CTkFont(size=11, weight="bold"),
+                font=ctk.CTkFont(size=10, weight="bold"),
                 text_color=palette["muted_text"],
                 fg_color=scroll_bg,
                 anchor="w",
-            ).grid(row=row_i, column=0, sticky="ew", padx=4, pady=(8 if row_i > 0 else 2, 4))
+            ).grid(row=row_i, column=0, sticky="ew", padx=4, pady=(6 if row_i > 0 else 2, 4))
             row_i += 1
 
         # 1. Базовые темы (2 в ряд)
         _add_section_header("БАЗОВЫЕ ТЕМЫ (БЕЗ ПРАЗДНИЧНЫХ ЭФФЕКТОВ)")
         base_row = ctk.CTkFrame(self._scroll_body, fg_color=scroll_bg, bg_color=scroll_bg)
-        base_row.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 6))
+        base_row.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 5))
         base_row.grid_columnconfigure(0, weight=1, uniform="base_th")
         base_row.grid_columnconfigure(1, weight=1, uniform="base_th")
         row_i += 1
@@ -22033,16 +22210,16 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
             card.grid_columnconfigure(1, weight=1)
 
             ic_lbl = ctk.CTkLabel(
-                card, text="", image=get_holiday_badge_icon(tkey, 38),
-                width=42, height=42, fg_color=card_bg, bg_color=card_bg, cursor="hand2"
+                card, text="", image=get_holiday_badge_icon(tkey, 36),
+                width=40, height=40, fg_color=card_bg, bg_color=card_bg, cursor="hand2"
             )
-            ic_lbl.grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=8)
+            ic_lbl.grid(row=0, column=0, rowspan=2, padx=(8, 8), pady=6)
 
             name_row = ctk.CTkFrame(card, fg_color=card_bg, bg_color=card_bg, cursor="hand2")
-            name_row.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(8, 1))
+            name_row.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(6, 1))
 
             n_lbl = ctk.CTkLabel(
-                name_row, text=spec["name"], font=ctk.CTkFont(size=13, weight="bold"),
+                name_row, text=spec["name"], font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color=card_bg, bg_color=card_bg, text_color=palette["label_fg"], anchor="w", cursor="hand2"
             )
             n_lbl.pack(side="left")
@@ -22052,26 +22229,26 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                 sel_pill = ctk.CTkLabel(
                     name_row,
                     text=" Активна",
-                    image=get_ui_icon("check_circle", "white", 13),
+                    image=get_ui_icon("check_circle", "white", 12),
                     compound="left",
-                    padx=6,
+                    padx=5,
                     font=ctk.CTkFont(size=10, weight="bold"),
                     fg_color="#15803d",
                     bg_color=card_bg,
                     text_color="#ffffff",
                     corner_radius=6,
-                    height=20,
+                    height=19,
                     cursor="hand2",
                 )
-                sel_pill.pack(side="left", padx=(8, 0))
+                sel_pill.pack(side="left", padx=(6, 0))
                 click_targets.append(sel_pill)
 
             d_lbl = ctk.CTkLabel(
                 card, text=spec["description"], font=ctk.CTkFont(size=10),
                 fg_color=card_bg, bg_color=card_bg, text_color=palette["muted_text"],
-                anchor="w", justify="left", wraplength=255, cursor="hand2"
+                anchor="w", justify="left", wraplength=235, cursor="hand2"
             )
-            d_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 8))
+            d_lbl.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 6))
             click_targets.append(d_lbl)
 
             for w in click_targets:
@@ -22079,7 +22256,8 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
 
         # 2. Все 11 праздничных и тематических групп (22 темы: Тёмная и Светлая для каждой)
         _add_section_header("ПРАЗДНИЧНЫЕ И ТЕМАТИЧЕСКИЕ ТЕМЫ (ТЁМНАЯ И СВЕТЛАЯ ВЕРСИИ)")
-        for grp in list_festive_holiday_groups():
+        all_groups = list_festive_holiday_groups()
+        for g_idx, grp in enumerate(all_groups):
             d_spec = grp["dark"]
             l_spec = grp["light"]
             grp_active = (
@@ -22097,32 +22275,33 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                 bg_color=scroll_bg,
                 border_color=card_bd,
             )
-            card.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 6))
+            pad_b = 12 if g_idx == len(all_groups) - 1 else 5
+            card.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, pad_b))
             card.grid_columnconfigure(1, weight=1)
             row_i += 1
 
             ctk.CTkLabel(
                 card,
                 text="",
-                image=get_holiday_badge_icon(grp["group_id"], 40),
-                width=44,
-                height=44,
+                image=get_holiday_badge_icon(grp["group_id"], 36),
+                width=40,
+                height=40,
                 fg_color=card_bg,
                 bg_color=card_bg,
-            ).grid(row=0, column=0, rowspan=2, padx=(10, 10), pady=7)
+            ).grid(row=0, column=0, rowspan=2, padx=(9, 9), pady=6)
 
             top_line = ctk.CTkFrame(card, fg_color=card_bg, bg_color=card_bg)
-            top_line.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(7, 1))
+            top_line.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(6, 1))
 
             ctk.CTkLabel(
                 top_line,
                 text=grp["title"],
-                font=ctk.CTkFont(size=13, weight="bold"),
+                font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color=card_bg,
                 bg_color=card_bg,
                 text_color=palette["label_fg"],
                 anchor="w",
-            ).pack(side="left", padx=(0, 8))
+            ).pack(side="left", padx=(0, 7))
 
             if grp["season_label"]:
                 ctk.CTkLabel(
@@ -22133,23 +22312,23 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                     bg_color=card_bg,
                     text_color=("#0369a1", "#7dd3fc"),
                     corner_radius=5,
-                    height=19,
+                    height=18,
                 ).pack(side="left")
 
             ctk.CTkLabel(
                 card,
                 text=grp["description"],
-                font=ctk.CTkFont(size=11),
+                font=ctk.CTkFont(size=10),
                 fg_color=card_bg,
                 bg_color=card_bg,
                 text_color=palette["muted_text"],
                 anchor="w",
                 justify="left",
-                wraplength=355,
-            ).grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 7))
+                wraplength=340,
+            ).grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 6))
 
             mode_btns = ctk.CTkFrame(card, fg_color=card_bg, bg_color=card_bg)
-            mode_btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 10), pady=7)
+            mode_btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 9), pady=6)
 
             for m_spec, m_lbl, m_icon in ((d_spec, "Тёмная", "moon"), (l_spec, "Светлая", "sun")):
                 if m_spec is None:
@@ -22161,7 +22340,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                 acc_btn = sw[2] if len(sw) > 2 else "#2563eb"
                 fg_txt = "#f8fafc" if m_spec["base_mode"] == "Dark" else "#0f172a"
                 if sel:
-                    btn_icon = get_ui_icon("check_circle", "white", 15)
+                    btn_icon = get_ui_icon("check_circle", "white", 14)
                     btn_fg = "#15803d"
                     btn_hover = "#166534"
                     btn_border = "#4ade80" if is_dark else "#14532d"
@@ -22177,8 +22356,8 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                     text=m_lbl,
                     image=btn_icon,
                     compound="left",
-                    width=106,
-                    height=30,
+                    width=96,
+                    height=29,
                     corner_radius=8,
                     border_width=2 if sel else 1,
                     border_color=btn_border,
@@ -22191,6 +22370,11 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
                 btn.pack(side="left", padx=(0, 5 if m_lbl == "Тёмная" else 0))
 
         self._scroll_body.sync_layout(reset_scroll=False)
+        if canvas is not None and saved_y > 0.0:
+            try:
+                canvas.yview_moveto(saved_y)
+            except tk.TclError:
+                pass
 
     def _pick_theme(self, theme_key: str) -> None:
         # Откладываем применение на 15 мс, чтобы не разрушать нажатую CTkButton внутри её же клика
@@ -22224,13 +22408,14 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self._lbl_head.configure(text_color=palette["label_fg"])
         self._lbl_sub.configure(text_color=palette["muted_text"])
         self._lbl_hint.configure(text_color=palette["muted_text"])
+        self._lbl_opts_head.configure(text_color=palette["muted_text"])
         self._lbl_density.configure(text_color=palette["label_fg"])
         if hasattr(self, "_lbl_scope") and self._lbl_scope.winfo_exists():
             self._lbl_scope.configure(text_color=palette["label_fg"])
-        if hasattr(self, "seg_scope") and self.seg_scope.winfo_exists():
-            self.seg_scope.apply_theme(self.parent_app.appearance_mode, surface_bg=palette["scroll_bg"])
         self.chk_anim.configure(text_color=palette["label_fg"])
         self.chk_auto_suggest.configure(text_color=palette["label_fg"])
+        self._refresh_active_preview_card()
+        self._refresh_scope_buttons()
         self._render_theme_list()
         self._ensure_on_top()
         self.after(130, self._ensure_on_top)
@@ -22244,9 +22429,7 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
     def _on_density_slider(self, value: float) -> None:
         dens = clamp_festive_density(value)
         if hasattr(self, "_lbl_density") and self._lbl_density.winfo_exists():
-            self._lbl_density.configure(
-                text=f"Плотность частиц (снег / лепестки / листья / искры): {dens}%"
-            )
+            self._lbl_density.configure(text=f"Плотность частиц: {dens}%")
         if self._density_after_id is not None:
             try:
                 self.after_cancel(self._density_after_id)
@@ -22261,9 +22444,10 @@ class ThemeSelectorDialog(ctk.CTkToplevel):
         self.parent_app._set_festive_density(dens)
 
     def _on_scope_changed(self, choice_label: str) -> None:
+        self.var_scope.set(choice_label)
+        self._refresh_scope_buttons()
         scope_key = self._scope_label_to_key.get(choice_label, "overlay")
         self.parent_app._set_festive_effect_scope(scope_key)
-
 
 class DashboardCard(ctk.CTkFrame):
     """Пастельная карточка KPI с цветной верхней акцентной полосой и hover-откликом в единой гамме с реестром."""
@@ -22431,7 +22615,7 @@ class LegalPlannerApp(ctk.CTk):
         ("deadline", "Дедлайн", 96, "center"),
         ("category", "Категория", 132, "w"),
         ("title", "Задача", 224, "w"),
-        ("entity_ref", "Контрагент / Дело", 160, "w"),
+        ("entity_ref", "Контрагенты / Объекты", 160, "w"),
         ("status", "Статус", 104, "w"),
         ("subtasks", "Этапы", 56, "center"),
     )
@@ -22445,7 +22629,7 @@ class LegalPlannerApp(ctk.CTk):
         ("status", "Статус"),
         ("category", "Категория"),
         ("title", "Наименование задачи"),
-        ("entity_ref", "Контрагент / Дело"),
+        ("entity_ref", "Контрагенты / Объекты"),
         ("subtasks", "Прогресс этапов"),
     )
 
@@ -23018,29 +23202,32 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._lbl_header_subtitle.pack(anchor="w")
 
-        # Торжественный поздравительный бейдж в шапке (для тем с header_badge, например «12 декабря — День Конституции РФ»)
-        self._header_badge_icon_img = get_ui_icon("scales", "amber", 13)
+        # Полноширинная праздничная строка-бейдж под шапкой (внутри header_card): не обрезается кнопками при любом DPI (v5.9)
+        self._header_badge_bar = ctk.CTkFrame(header_card, fg_color="transparent")
+        self._header_badge_icon_img = get_ui_icon("scales", "amber", 14)
         self._header_badge_frame = ctk.CTkFrame(
-            title_text_col,
-            corner_radius=6,
+            self._header_badge_bar,
+            corner_radius=7,
             border_width=1,
-            height=22,
+            height=24,
             fg_color=("#FBF5E4", "#1D2F52"),
             border_color=("#C59B27", "#D4AF37"),
             cursor="hand2",
         )
+        self._header_badge_frame.pack(side="left", anchor="w")
         self._header_badge_lbl = ctk.CTkLabel(
             self._header_badge_frame,
-            text="  12 декабря — День Конституции РФ",
+            text=" 12 декабря — День Конституции РФ",
             image=self._header_badge_icon_img,
             compound="left",
+            anchor="w",
             font=ctk.CTkFont(size=11, weight="bold"),
             fg_color="transparent",
             text_color=("#7C1827", "#FDE68A"),
-            height=18,
+            height=20,
             cursor="hand2",
         )
-        self._header_badge_lbl.pack(padx=(7, 8), pady=1)
+        self._header_badge_lbl.pack(padx=(8, 10), pady=2)
         self._header_badge_frame.bind("<Button-1>", lambda _e: self._open_theme_selector())
         self._header_badge_lbl.bind("<Button-1>", lambda _e: self._open_theme_selector())
         attach_tooltip(
@@ -24424,14 +24611,14 @@ class LegalPlannerApp(ctk.CTk):
         self._detail_border_widgets.append(self.txt_title)
         self._configure_single_paragraph_textbox("title")
 
-        # Строка 2-3: Контрагент / № договора / № дела / Кадастровый № + кнопки справочника
+        # Строка 2-3: Контрагенты / Объекты + кнопки справочника
         ent_head = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
         ent_head.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         ent_head.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(ent_head)
 
         self._make_card_label(
-            ent_head, "Контрагент / № договора / № дела / Кадастровый №"
+            ent_head, "Контрагенты / Объекты"
         ).grid(row=0, column=0, sticky="w")
 
         btn_pick_cp = ctk.CTkButton(
@@ -26364,32 +26551,31 @@ class LegalPlannerApp(ctk.CTk):
             )
 
         hb = skin.get("header_badge")
-        if hasattr(self, "_header_badge_frame") and self._header_badge_frame.winfo_exists():
+        if hasattr(self, "_header_badge_bar") and self._header_badge_bar.winfo_exists():
+            if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
+                if not self._lbl_header_subtitle.winfo_ismapped():
+                    self._lbl_header_subtitle.pack(anchor="w")
             if hb:
-                if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
-                    self._lbl_header_subtitle.pack_forget()
                 self._header_badge_icon_img = get_ui_icon(
                     str(hb.get("icon") or "scales"),
                     str(hb.get("icon_tone") or "amber"),
-                    13,
+                    14,
                 )
                 self._header_badge_frame.configure(
                     fg_color=hb["bg"],
                     border_color=hb["border"],
-                    corner_radius=max(5, skin_radius),
+                    corner_radius=max(6, min(10, skin_radius)),
                 )
                 self._header_badge_lbl.configure(
-                    text=f"  {hb['text']}",
+                    text=f" {hb['text']}",
                     image=self._header_badge_icon_img,
                     text_color=hb["fg"],
+                    anchor="w",
                 )
-                if not self._header_badge_frame.winfo_ismapped():
-                    self._header_badge_frame.pack(anchor="w", pady=(2, 0))
+                if not self._header_badge_bar.winfo_ismapped():
+                    self._header_badge_bar.pack(side="top", fill="x", padx=10, pady=(0, 6))
             else:
-                self._header_badge_frame.pack_forget()
-                if hasattr(self, "_lbl_header_subtitle") and self._lbl_header_subtitle.winfo_exists():
-                    if not self._lbl_header_subtitle.winfo_ismapped():
-                        self._lbl_header_subtitle.pack(anchor="w")
+                self._header_badge_bar.pack_forget()
 
         # Динамические акценты главных CTA-кнопок («Новая» и «Сохранить изменения») + контраст иконок
         is_ink_accent = str(skin.get("accent_text", "")).lower() == "#121824"
@@ -28076,7 +28262,7 @@ class LegalPlannerApp(ctk.CTk):
             meta_parts = [f"Категория: {task['category']}"]
             ent_ref = (task.get("entity_ref") or "").strip()
             if ent_ref:
-                meta_parts.append(f"Контрагент / Дело: {ent_ref}")
+                meta_parts.append(f"Контрагенты / Объекты: {ent_ref}")
             lbl_meta = ctk.CTkLabel(
                 card,
                 text="   •   ".join(meta_parts),

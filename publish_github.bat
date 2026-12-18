@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.8"
+if not defined APP_VERSION set "APP_VERSION=5.9"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="5.9" goto :write_v59_msg
 if "%APP_VERSION%"=="5.8" goto :write_v58_msg
 if "%APP_VERSION%"=="5.7" goto :write_v57_msg
 if "%APP_VERSION%"=="5.6" goto :write_v56_msg
@@ -113,6 +114,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v59_msg
+echo Release v5.9: Multi-counterparty sync in Library, 2-column Theme Selector, unclipped Birthday badge and unified Counterparties/Objects label> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v5.9:>> "%COMMIT_MSG_FILE%"
+echo - fix(library,counterparty): split multi-value addressees in facets and filters, auto-sync task attachments on entity_ref update and inherit newly added task counterparties immediately>> "%COMMIT_MSG_FILE%"
+echo - feat(library,counterparty): enable multi-select counterparty picker in Library metadata and bulk edit, propagate directory rename/delete to attachments and library_documents, raise addressee shelf limit to 30>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,themes): redesign ThemeSelectorDialog into 2-column resizable split layout (full-height unobstructed theme list on left, compact active-theme and effects sidebar on right) with scroll preservation>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,header,card): move festive header badge (Birthday age counter, Halloween, Constitution) to full-width bar in header_card with anchor=w so icon and text never clip, and unify field label to "Контрагенты / Объекты">> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 5.9, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v58_msg

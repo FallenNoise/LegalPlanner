@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.8"
+APP_VERSION: str = "5.9"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -310,7 +310,7 @@ ENTITY_REF_SEPARATOR: str = "; "
 
 def parse_entity_refs(raw: Optional[str]) -> list[str]:
     """
-    Разбирает поле «Контрагент / № договора / № дела / Кадастровый №» (entity_ref)
+    Разбирает поле «Контрагенты / Объекты» (entity_ref)
     на список отдельных записей (разделитель «;» или перенос строки) с удалением
     пустых значений и регистронезависимых дубликатов (v5.8).
     Запятые внутри наименований (например, «ООО «Ромашка», г. Краснодар») сохраняются.
@@ -5379,13 +5379,17 @@ class DatabaseManager:
         timestamp = now_ru_str()
         updated_ts = now_ru_sec_str()
 
+        clean_entity_ref = format_entity_refs(parse_entity_refs(entity_ref))
+
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT status, deadline, priority FROM tasks WHERE id = ?",
+                "SELECT status, deadline, priority, entity_ref FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
             if existing is None:
                 return False
+
+            old_entity_ref = str(existing["entity_ref"] or "").strip()
 
             conn.execute(
                 """
@@ -5406,12 +5410,31 @@ class DatabaseManager:
                     category or CATEGORIES[0],
                     priority or PRIORITIES[1],
                     status or STATUSES[0],
-                    entity_ref.strip(),
+                    clean_entity_ref,
                     iso_deadline,
                     updated_ts,
                     task_id,
                 ),
             )
+
+            # v5.9: синхронизируем addressee у вложений задачи при изменении контрагентов карточки
+            old_tokens = parse_entity_refs(old_entity_ref)
+            new_tokens = parse_entity_refs(clean_entity_ref)
+            if [t.casefold() for t in old_tokens] != [t.casefold() for t in new_tokens]:
+                old_cf_set = {t.casefold() for t in old_tokens}
+                att_rows = conn.execute(
+                    "SELECT id, COALESCE(addressee, '') AS addressee FROM attachments WHERE task_id = ?",
+                    (task_id,),
+                ).fetchall()
+                for arow in att_rows:
+                    att_tokens = parse_entity_refs(str(arow["addressee"] or ""))
+                    att_cf_set = {t.casefold() for t in att_tokens}
+                    # Обновляем вложение, если адресат был пуст или совпадал/являлся подмножеством прежних контрагентов задачи
+                    if (not att_cf_set) or (old_cf_set and att_cf_set.issubset(old_cf_set)):
+                        conn.execute(
+                            "UPDATE attachments SET addressee = ? WHERE id = ?",
+                            (clean_entity_ref, int(arow["id"])),
+                        )
 
             if log_changes:
                 change_notes: list[str] = []
@@ -7825,6 +7848,13 @@ class DatabaseManager:
                         if changed:
                             conn.execute("UPDATE tasks SET entity_ref = ? WHERE id = ?", (new_ent, int(tr["id"])))
                             updated_tasks += 1
+                    for tbl_addr in ("attachments", "library_documents"):
+                        for ar in conn.execute(
+                            f"SELECT id, addressee FROM {tbl_addr} WHERE COALESCE(TRIM(addressee), '') != ''"
+                        ).fetchall():
+                            new_a, ch_a = replace_entity_ref_token(ar["addressee"], old_name, clean_new)
+                            if ch_a:
+                                conn.execute(f"UPDATE {tbl_addr} SET addressee = ? WHERE id = ?", (new_a, int(ar["id"])))
                 elif dt == "doc_type":
                     c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
                     c2 = conn.execute("UPDATE library_documents SET doc_type = ? WHERE doc_type = ?", (clean_new, old_name))
@@ -7949,6 +7979,13 @@ class DatabaseManager:
                         if changed:
                             conn.execute("UPDATE tasks SET entity_ref = ? WHERE id = ?", (new_ent, int(tr["id"])))
                             reassigned_tasks += 1
+                    for tbl_addr in ("attachments", "library_documents"):
+                        for ar in conn.execute(
+                            f"SELECT id, addressee FROM {tbl_addr} WHERE COALESCE(TRIM(addressee), '') != ''"
+                        ).fetchall():
+                            new_a, ch_a = replace_entity_ref_token(ar["addressee"], name, repl)
+                            if ch_a:
+                                conn.execute(f"UPDATE {tbl_addr} SET addressee = ? WHERE id = ?", (new_a, int(ar["id"])))
                 elif dt == "doc_type" and replacement_name is not None:
                     repl = replacement_name.strip()
                     c1 = conn.execute("UPDATE attachments SET doc_type = ? WHERE doc_type = ?", (repl, name))
@@ -8589,9 +8626,24 @@ class DatabaseManager:
         added_iso = extract_date_iso(added_at)
         year_str = (doc_date_iso[:4] if len(doc_date_iso) >= 4 else (added_iso[:4] if len(added_iso) >= 4 else ""))
 
-        eff_addressee = str(row_dict.get("addressee") or "").strip()
-        if not eff_addressee and source == "task":
-            eff_addressee = str(row_dict.get("task_entity_ref") or "").strip()
+        raw_addr_str = str(row_dict.get("addressee") or "").strip()
+        raw_addr_tokens = parse_entity_refs(raw_addr_str)
+        if source == "task":
+            task_ref_tokens = parse_entity_refs(str(row_dict.get("task_entity_ref") or ""))
+            if not raw_addr_tokens:
+                eff_addr_tokens = task_ref_tokens
+            elif (
+                task_ref_tokens
+                and len(raw_addr_tokens) < len(task_ref_tokens)
+                and {t.casefold() for t in raw_addr_tokens}.issubset({t.casefold() for t in task_ref_tokens})
+            ):
+                # Вложение ранее унаследовало прежнего контрагента задачи до добавления новых — подхватываем актуальный состав задачи (v5.9)
+                eff_addr_tokens = task_ref_tokens
+            else:
+                eff_addr_tokens = raw_addr_tokens
+        else:
+            eff_addr_tokens = raw_addr_tokens
+        eff_addressee = format_entity_refs(eff_addr_tokens)
 
         content_text = str(row_dict.get("content_text") or "")
         snippet = ""
@@ -8623,7 +8675,8 @@ class DatabaseManager:
             "added_date_ru": format_iso_to_ru(added_iso),
             "doc_type": str(row_dict.get("doc_type") or "").strip(),
             "addressee": eff_addressee,
-            "raw_addressee": str(row_dict.get("addressee") or "").strip(),
+            "addressees_list": eff_addr_tokens,
+            "raw_addressee": raw_addr_str,
             "doc_number": str(row_dict.get("doc_number") or "").strip(),
             "doc_date": doc_date_iso,
             "doc_date_ru": format_iso_to_ru(doc_date_iso),
@@ -8762,10 +8815,12 @@ class DatabaseManager:
 
             if addressee and addressee != "Все":
                 if addressee == "Без адресата":
-                    if item["addressee"]:
+                    if item["addressees_list"]:
                         continue
-                elif item["addressee"].casefold() != addressee.casefold():
-                    continue
+                else:
+                    addr_cf = addressee.casefold()
+                    if addr_cf not in {a.casefold() for a in item["addressees_list"]}:
+                        continue
 
             if task_category and task_category != "Все":
                 if item["task_category"] != task_category:
@@ -8835,6 +8890,7 @@ class DatabaseManager:
         all_docs = self.get_library_documents()
         by_doc_type: dict[str, int] = {}
         by_addressee: dict[str, int] = {}
+        addr_canon_by_cf: dict[str, str] = {}
         by_category: dict[str, int] = {}
         by_tag: dict[str, int] = {}
         by_ext_group: dict[str, int] = {}
@@ -8895,8 +8951,18 @@ class DatabaseManager:
             dt_key = it["doc_type"] or "Без вида"
             by_doc_type[dt_key] = by_doc_type.get(dt_key, 0) + 1
 
-            addr_key = it["addressee"] or "Без адресата"
-            by_addressee[addr_key] = by_addressee.get(addr_key, 0) + 1
+            addr_tokens = it.get("addressees_list") or []
+            if not addr_tokens:
+                by_addressee["Без адресата"] = by_addressee.get("Без адресата", 0) + 1
+            else:
+                seen_doc_addr: set[str] = set()
+                for a_tok in addr_tokens:
+                    a_cf = a_tok.casefold()
+                    if a_cf in seen_doc_addr:
+                        continue
+                    seen_doc_addr.add(a_cf)
+                    canon_a = addr_canon_by_cf.setdefault(a_cf, a_tok)
+                    by_addressee[canon_a] = by_addressee.get(canon_a, 0) + 1
 
             cat_key = it["task_category"] or "Общие документы"
             by_category[cat_key] = by_category.get(cat_key, 0) + 1
@@ -9073,7 +9139,7 @@ class DatabaseManager:
             params.append(" ".join(doc_type.split()).strip())
         if addressee is not None:
             sets.append("addressee = ?")
-            params.append(" ".join(addressee.split()).strip())
+            params.append(format_entity_refs(parse_entity_refs(addressee)))
         if doc_number is not None:
             sets.append("doc_number = ?")
             params.append(" ".join(doc_number.split()).strip())
@@ -9248,8 +9314,14 @@ class DatabaseManager:
                     new_dt = guessed
 
             new_addr: Optional[str] = None
-            if it["source"] == "task" and not it["raw_addressee"] and it["task_entity_ref"]:
-                new_addr = it["task_entity_ref"]
+            if it["source"] == "task" and it["task_entity_ref"]:
+                raw_t = parse_entity_refs(it["raw_addressee"])
+                task_t = parse_entity_refs(it["task_entity_ref"])
+                if not raw_t or (
+                    len(raw_t) < len(task_t)
+                    and {x.casefold() for x in raw_t}.issubset({x.casefold() for x in task_t})
+                ):
+                    new_addr = format_entity_refs(task_t)
 
             req = extract_legal_requisites(it["filename"], it["content_text"])
             new_num: Optional[str] = None
