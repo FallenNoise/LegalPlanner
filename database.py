@@ -3861,6 +3861,7 @@ def load_email_config() -> dict[str, Any]:
         "imap_host": str(raw.get("imap_host") or preset["imap_host"]).strip(),
         "imap_port": imap_port,
         "imap_sent_folder": str(raw.get("imap_sent_folder") or preset["imap_sent_folder"]).strip(),
+        "verify_ssl": bool(raw.get("verify_ssl", True)),
         "default_mode": default_mode,
         "webmail_provider": str(raw.get("webmail_provider") or (provider if provider in ("mailru", "yandex", "gmail") else "mailru")).strip().lower(),
     }
@@ -3905,6 +3906,7 @@ def save_email_config(cfg: dict[str, Any]) -> dict[str, Any]:
         "imap_host": str(cfg.get("imap_host") or "").strip(),
         "imap_port": imap_port,
         "imap_sent_folder": str(cfg.get("imap_sent_folder") or preset["imap_sent_folder"]).strip(),
+        "verify_ssl": bool(cfg.get("verify_ssl", True)),
         "default_mode": default_mode,
         "webmail_provider": webmail_prov,
     }
@@ -4170,10 +4172,108 @@ def open_outlook_draft_win32(
                 pass
 
 
+def _create_email_ssl_context(verify_ssl: bool = True) -> ssl.SSLContext:
+    """
+    Создаёт SSLContext для SMTP/IMAP с расширенной поддержкой сертификатов Windows (v6.0):
+      - при verify_ssl=True подгружает стандартное хранилище, certifi (если установлен)
+        и сертификаты из хранилищ Windows ROOT + CA (для промежуточных CA, сертификатов Минцифры и антивирусов);
+      - при verify_ssl=False сохраняет полное TLS-шифрование канала, отключая строгую проверку цепочки CA
+        (для корпоративных прокси/антивирусов с SSL-инспекцией).
+    """
+    ctx = ssl.create_default_context()
+    if not verify_ssl:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    try:
+        import certifi  # type: ignore[import-not-found]
+        ca_bundle = certifi.where()
+        if ca_bundle and os.path.isfile(ca_bundle):
+            ctx.load_verify_locations(cafile=ca_bundle)
+    except Exception:
+        pass
+
+    if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+        pem_chunks: list[str] = []
+        for store_name in ("ROOT", "CA"):
+            try:
+                for cert_bytes, enc_type, _trust in ssl.enum_certificates(store_name):
+                    if enc_type == "x509_asn" and cert_bytes:
+                        try:
+                            pem_chunks.append(ssl.DER_cert_to_PEM_cert(cert_bytes))
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+        if pem_chunks:
+            try:
+                ctx.load_verify_locations(cadata="\n".join(pem_chunks))
+            except Exception:
+                for pem_one in pem_chunks:
+                    try:
+                        ctx.load_verify_locations(cadata=pem_one)
+                    except Exception:
+                        continue
+    return ctx
+
+
+def _encode_imap_utf7(name: str) -> str:
+    """Кодирует не-ASCII имя папки IMAP (например, «Отправленные») в IMAP Modified UTF-7 (RFC 3501)."""
+    if not name:
+        return ""
+    out: list[str] = []
+    non_ascii: list[str] = []
+
+    def _flush() -> None:
+        if not non_ascii:
+            return
+        raw_u16 = "".join(non_ascii).encode("utf-16-be")
+        b64 = base64.b64encode(raw_u16).decode("ascii").rstrip("=").replace("/", ",")
+        out.append(f"&{b64}-")
+        non_ascii.clear()
+
+    for ch in name:
+        code = ord(ch)
+        if 0x20 <= code <= 0x7E:
+            _flush()
+            out.append("&-" if ch == "&" else ch)
+        else:
+            non_ascii.append(ch)
+    _flush()
+    return "".join(out)
+
+
+def _extract_imap_sent_mailbox(list_lines: list[Any]) -> Optional[str]:
+    """Ищет имя папки с флагом \Sent в ответе команды IMAP LIST."""
+    for raw_line in list_lines or ():
+        if not raw_line:
+            continue
+        line = raw_line.decode("ascii", errors="ignore") if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+        if "\\Sent" not in line:
+            continue
+        m_q = re.search(r'"([^"]+)"\s*$', line)
+        if m_q:
+            return m_q.group(1)
+        parts = line.rsplit(" ", 1)
+        if len(parts) == 2 and parts[1].strip():
+            return parts[1].strip().strip('"')
+    return None
+
+
 def _translate_smtp_error(exc: Exception, provider: str = "custom") -> str:
-    """Преобразует технические ошибки SMTP в понятные подсказки для пользователя."""
+    """Преобразует технические ошибки SMTP/SSL в понятные подсказки для пользователя."""
     preset = EMAIL_PROVIDER_PRESETS.get(provider, EMAIL_PROVIDER_PRESETS["custom"])
     hint = preset.get("app_password_hint") or ""
+    if isinstance(exc, ssl.SSLError):
+        return (
+            "Ошибка проверки SSL-сертификата почтового сервера (CERTIFICATE_VERIFY_FAILED).\n\n"
+            "Обычно это возникает из-за антивируса с проверкой защищённого трафика (Kaspersky, Dr.Web, ESET), "
+            "корпоративного прокси или отсутствия корневого/промежуточного сертификата в хранилище Windows.\n\n"
+            "Решение: включите галочку «Отключить строгую проверку SSL-сертификата» в окне настроек почты "
+            "(TLS-шифрование канала при этом сохраняется).\n\n"
+            f"Детали: {exc}"
+        )
     if isinstance(exc, smtplib.SMTPAuthenticationError):
         return (
             f"Почтовый сервер отклонил логин или пароль (ошибка авторизации SMTP).\n\n"
@@ -4203,7 +4303,8 @@ def _open_smtp_client(config: dict[str, Any], timeout: int = 25) -> smtplib.SMTP
     if not username or not password:
         raise ValueError("Укажите логин (e-mail отправителя) и пароль приложения в настройках почты.")
 
-    ctx = ssl.create_default_context()
+    verify_ssl = bool(config.get("verify_ssl", True))
+    ctx = _create_email_ssl_context(verify_ssl=verify_ssl)
     if security == "ssl":
         srv: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=timeout, context=ctx)
     else:
@@ -4228,18 +4329,23 @@ def test_smtp_connection(config: dict[str, Any]) -> dict[str, Any]:
                 srv.quit()
             except Exception:
                 pass
+        ssl_note = "" if bool(config.get("verify_ssl", True)) else " [TLS без строгой проверки CA]"
         return {
             "ok": True,
-            "message": f"Успешное подключение к {config.get('smtp_host')}:{config.get('smtp_port')} ({config.get('username')}).",
+            "ssl_error": False,
+            "message": f"Успешное подключение к {config.get('smtp_host')}:{config.get('smtp_port')} ({config.get('username')}){ssl_note}.",
         }
+    except ssl.SSLError as exc:
+        # Важно: ssl.SSLCertVerificationError наследуется от ValueError — перехватываем ДО ValueError!
+        return {"ok": False, "ssl_error": True, "message": _translate_smtp_error(exc, provider=provider)}
     except ValueError as exc:
-        return {"ok": False, "message": str(exc)}
+        return {"ok": False, "ssl_error": False, "message": str(exc)}
     except Exception as exc:
-        return {"ok": False, "message": _translate_smtp_error(exc, provider=provider)}
+        return {"ok": False, "ssl_error": False, "message": _translate_smtp_error(exc, provider=provider)}
 
 
 def _append_imap_sent_copy(config: dict[str, Any], msg_bytes: bytes) -> tuple[bool, str]:
-    """Опционально сохраняет копию отправленного письма в папку «Отправленные» по IMAP."""
+    """Опционально сохраняет копию отправленного письма в папку «Отправленные» по IMAP (с поддержкой Modified UTF-7 и \Sent)."""
     imap_host = str(config.get("imap_host") or "").strip()
     username = str(config.get("username") or "").strip()
     password = str(config.get("password") or "").strip()
@@ -4248,17 +4354,28 @@ def _append_imap_sent_copy(config: dict[str, Any], msg_bytes: bytes) -> tuple[bo
     imap_port = int(config.get("imap_port") or 993)
     sent_folder = str(config.get("imap_sent_folder") or "Sent").strip() or "Sent"
     try:
-        ctx = ssl.create_default_context()
+        ctx = _create_email_ssl_context(verify_ssl=bool(config.get("verify_ssl", True)))
         imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=ctx)
         try:
             imap.login(username, password)
-            candidates = [sent_folder]
-            for fb in ("Sent", "INBOX.Sent", "[Gmail]/Sent Mail"):
-                if fb not in candidates:
-                    candidates.append(fb)
-            for folder_name in candidates:
+            candidates: list[tuple[str, str]] = []
+            try:
+                st_l, list_data = imap.list()
+                if st_l == "OK" and list_data:
+                    detected = _extract_imap_sent_mailbox(list_data)
+                    if detected:
+                        candidates.append((detected, sent_folder))
+            except Exception:
+                pass
+
+            for raw_cand in (sent_folder, "Sent", "INBOX.Sent", "[Gmail]/Sent Mail", "Отправленные"):
+                enc_cand = _encode_imap_utf7(raw_cand)
+                if enc_cand and all(c[0] != enc_cand for c in candidates):
+                    candidates.append((enc_cand, raw_cand))
+
+            for enc_name, disp_name in candidates:
                 try:
-                    mailbox = f'"{folder_name}"' if " " in folder_name else folder_name
+                    mailbox = f'"{enc_name}"' if (" " in enc_name or "/" in enc_name or "&" in enc_name) else enc_name
                     status, _data = imap.append(
                         mailbox,
                         "\\Seen",
@@ -4266,7 +4383,7 @@ def _append_imap_sent_copy(config: dict[str, Any], msg_bytes: bytes) -> tuple[bo
                         msg_bytes,
                     )
                     if status == "OK":
-                        return True, folder_name
+                        return True, disp_name
                 except Exception:
                     continue
             return False, f"Папка «{sent_folder}» не найдена на IMAP-сервере"
@@ -4277,7 +4394,6 @@ def _append_imap_sent_copy(config: dict[str, Any], msg_bytes: bytes) -> tuple[bo
                 pass
     except Exception as exc:
         return False, str(exc)
-
 
 def send_email_smtp(
     config: dict[str, Any],
@@ -4329,6 +4445,8 @@ def send_email_smtp(
                 srv.quit()
             except Exception:
                 pass
+    except ssl.SSLError as exc:
+        raise RuntimeError(_translate_smtp_error(exc, provider=provider)) from exc
     except ValueError:
         raise
     except Exception as exc:

@@ -21982,8 +21982,8 @@ class EmailSettingsDialog(ctk.CTkToplevel):
         self._show_pwd = False
 
         self.title(f"Настройки электронной почты (SMTP / IMAP — v{APP_VERSION})")
-        self.geometry("650x675")
-        self.minsize(600, 620)
+        self.geometry("650x710")
+        self.minsize(600, 660)
         self.resizable(False, False)
         self.transient(_own)
         self.grab_set()
@@ -22000,7 +22000,7 @@ class EmailSettingsDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        w, h = 650, 675
+        w, h = 650, 710
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(12, py + (ph - h) // 2)}")
@@ -22136,16 +22136,30 @@ class EmailSettingsDialog(ctk.CTkToplevel):
         self.entry_sender_name.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(0, 4))
         self.parent_app._bind_context_menu(self.entry_sender_name)
 
+        chk_stack = ctk.CTkFrame(box, fg_color="transparent")
+        chk_stack.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 6))
+
         self.var_remember_pwd = tk.BooleanVar(value=True)
         ctk.CTkCheckBox(
-            box,
+            chk_stack,
             text="Запомнить пароль локально в planner_config.json (иначе пароль вводится на сеанс)",
             variable=self.var_remember_pwd,
             font=ctk.CTkFont(size=11),
             text_color=palette["label_fg"],
             border_width=2,
             border_color=("#64748b", "#64748b"),
-        ).grid(row=6, column=0, sticky="w", padx=14, pady=(0, 6))
+        ).pack(anchor="w", pady=(0, 4))
+
+        self.var_skip_ssl_verify = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            chk_stack,
+            text="Отключить строгую проверку SSL-сертификата (если антивирус/сеть даёт CERTIFICATE_VERIFY_FAILED)",
+            variable=self.var_skip_ssl_verify,
+            font=ctk.CTkFont(size=11),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+        ).pack(anchor="w")
 
         imap_box = ctk.CTkFrame(box, corner_radius=8, border_width=1, fg_color=palette["scroll_bg"], border_color=palette["surface_border"])
         imap_box.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 8))
@@ -22258,6 +22272,7 @@ class EmailSettingsDialog(ctk.CTkToplevel):
         self.entry_sender_name.delete(0, "end")
         self.entry_sender_name.insert(0, cfg.get("sender_name", ""))
         self.var_remember_pwd.set(bool(cfg.get("remember_password", True)))
+        self.var_skip_ssl_verify.set(not bool(cfg.get("verify_ssl", True)))
         self.var_imap_sent.set(bool(cfg.get("save_to_imap_sent", False)))
         self.entry_imap_host.delete(0, "end")
         self.entry_imap_host.insert(0, cfg.get("imap_host", ""))
@@ -22304,6 +22319,7 @@ class EmailSettingsDialog(ctk.CTkToplevel):
             "username": self.entry_user.get().strip(),
             "password": self.entry_pwd.get().strip(),
             "remember_password": bool(self.var_remember_pwd.get()),
+            "verify_ssl": not bool(self.var_skip_ssl_verify.get()),
             "sender_name": self.entry_sender_name.get().strip(),
             "signature": self.txt_signature.get("1.0", "end-1c").strip(),
             "save_to_imap_sent": bool(self.var_imap_sent.get()),
@@ -22345,7 +22361,19 @@ class EmailSettingsDialog(ctk.CTkToplevel):
                 self.lbl_status.configure(text=payload["message"], text_color=("#15803d", "#4ade80"))
             else:
                 self.lbl_status.configure(text="Ошибка подключения (см. детали).", text_color=("#dc2626", "#f87171"))
-                messagebox.showerror("Проверка SMTP", payload.get("message", "Ошибка подключения."), parent=self)
+                if payload.get("ssl_error") and not bool(self.var_skip_ssl_verify.get()):
+                    retry_no_ca = messagebox.askyesno(
+                        "Ошибка проверки SSL-сертификата",
+                        payload.get("message", "")
+                        + "\n\nВключить опцию «Отключить строгую проверку SSL-сертификата» "
+                        "(TLS-шифрование канала сохранится) и сразу повторить проверку?",
+                        parent=self,
+                    )
+                    if retry_no_ca:
+                        self.var_skip_ssl_verify.set(True)
+                        self._run_test_connection()
+                else:
+                    messagebox.showerror("Проверка SMTP", payload.get("message", "Ошибка подключения."), parent=self)
 
     def _save(self) -> None:
         cfg = self._collect_cfg()
