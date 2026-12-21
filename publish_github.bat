@@ -53,7 +53,7 @@ if errorlevel 1 goto :err_fetch
 
 :git_ready
 rem Страховка: убираем из индекса пользовательские и временные файлы, если попадали ранее
-git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec "*.xlsx" "*.zip" "LegalPlanner_Templates_*.json" "LegalPlanner_Directories_*.json" "legal_templates_*.json" "legal_directories_*.json" >nul 2>&1
+git rm -r --cached --ignore-unmatch legal_planner.db legal_planner.db-wal legal_planner.db-shm attachments backups planner_config.json dist build .venv LegalPlanner.spec "*.xlsx" "*.zip" "LegalPlanner_Templates_*.json" "LegalPlanner_EmailTemplates_*.json" "LegalPlanner_Directories_*.json" "legal_email_templates_*.json" "legal_templates_*.json" "legal_directories_*.json" >nul 2>&1
 
 echo.
 echo [3/6] Подготовка изменений и проверка безопасности коммита...
@@ -118,13 +118,14 @@ echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v60_msg
-echo Release v6.0: Combo Mail Module (SMTP Mail.ru/Yandex/Gmail, .eml/Outlook drafts, Webmail), Counterparty E-mail directory and Library/Card/Docs sending> "%COMMIT_MSG_FILE%"
+echo Release v6.0: Combo Mail Module (SMTP/EML/Outlook/Webmail), Windows SSL/IMAP UTF-7, editable Email Templates and Counterparty E-mail> "%COMMIT_MSG_FILE%"
 echo.>> "%COMMIT_MSG_FILE%"
 echo Изменения релиза v6.0:>> "%COMMIT_MSG_FILE%"
-echo - feat(email,core): add Combo Mail module in database.py (SMTP SSL/STARTTLS with Mail.ru, Yandex, Gmail and custom presets, optional IMAP Sent copy, .eml X-Unsent drafts, Outlook COM Win32 drafts, Webmail compose URL + attachment folder helper, optional .zip packing and task log auto-recording)>> "%COMMIT_MSG_FILE%"
-echo - feat(directories,email): add contact_email field to Counterparties/Objects directory with automatic SQLite migration, JSON export/import and automatic recipient e-mail resolution for multi-counterparty tasks and Library docs>> "%COMMIT_MSG_FILE%"
-echo - feat(ui,email): add EmailComposeDialog, EmailSettingsDialog, recipient picker, 67th HiDPI Duotone icon "mail" and one-click send buttons in Task Card, Documents tab (per-file + checkboxes) and Document Library (toolbar + context menu)>> "%COMMIT_MSG_FILE%"
-echo - chore(release): bump APP_VERSION to 6.0, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+echo - feat(email,core): add Combo Mail module (SMTP SSL/STARTTLS Mail.ru/Yandex/Gmail/custom, Windows ROOT/CA SSL + skip-verify option, IMAP Sent Modified UTF-7, .eml X-Unsent and Outlook COM drafts, Webmail helper, .zip packing, auto log_email_sent)>> "%COMMIT_MSG_FILE%"
+echo - feat(email,templates): add editable email_templates table in SQLite with safe placeholder rendering, subject templates, reorder, duplicate, restore defaults, JSON export/import, EmailTemplatesManagerFrame tab in TemplatesDialog and quick "Шаблоны..." button in EmailComposeDialog>> "%COMMIT_MSG_FILE%"
+echo - feat(directories,email): add contact_email field to Counterparties/Objects directory with auto-migration, JSON export/import and automatic recipient resolution for multi-counterparty tasks and Library docs>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,email): adaptive EmailComposeDialog layout (guaranteed body minsize, hidden empty SMTP mode bar, capped scrollable attachments list), 67th HiDPI icon "mail", buttons in Task Card, Documents tab and Library>> "%COMMIT_MSG_FILE%"
+echo - chore(release): update v6.0 build_exe.bat, publish_github.bat (in-place published release update flow), README.md, CHANGELOG.md, .gitignore and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v59_msg
@@ -484,11 +485,14 @@ start "" "%REPO_WEB%/releases/new?tag=%TAG_NAME%&title=LegalPlanner+%TAG_NAME%"
 goto :open_dist
 
 :open_edit_release
-echo Открываю страницу редактирования релиза %TAG_NAME% на GitHub...
-echo В браузере:
-echo   1. Удалите старый LegalPlanner.exe (крестик справа от файла).
-echo   2. Перетащите новый dist\LegalPlanner.exe (и LegalPlanner_Guide.html).
-echo   3. Обновите описание релиза и нажмите Update release.
+echo [ОБНОВЛЕНИЕ ОПУБЛИКОВАННОГО РЕЛИЗА %TAG_NAME%]
+echo Тег %TAG_NAME% перенесён на новый коммит, открываю страницу редактирования релиза...
+where gh >nul 2>&1
+if not errorlevel 1 echo Совет: при установленном GitHub CLI можно также обновить файлы командой: gh release upload %TAG_NAME% dist\LegalPlanner.exe LegalPlanner_Guide.html --clobber
+echo В браузере (GitHub Releases):
+echo   1. Удалите старый LegalPlanner.exe и старый LegalPlanner_Guide.html (крестик справа).
+echo   2. Перетащите обновлённые dist\LegalPlanner.exe и LegalPlanner_Guide.html (и .zip при публикации исходников).
+echo   3. При необходимости обновите текст описания и нажмите кнопку "Update release".
 start "" "%REPO_WEB%/releases/edit/%TAG_NAME%"
 
 :open_dist

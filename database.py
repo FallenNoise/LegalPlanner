@@ -3771,6 +3771,42 @@ EMAIL_BODY_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("Пустое письмо", ""),
 )
 
+EMAIL_TEMPLATE_PLACEHOLDERS: tuple[tuple[str, str], ...] = (
+    ("{title}", "Название дела / тема"),
+    ("{task_id}", "№ задачи (ID)"),
+    ("{entity_ref}", "Контрагенты / Объекты"),
+    ("{status}", "Статус дела"),
+    ("{deadline}", "Дедлайн"),
+    ("{description}", "Описание / позиция"),
+    ("{attachments_block}", "Список вложений"),
+)
+
+_EMAIL_TPL_TOKEN_RE = re.compile(
+    r"\{(task_id|title|entity_ref|status|deadline|description|attachments_block)\}"
+)
+
+
+def render_email_template_text(template_str: Optional[str], context: Optional[dict[str, Any]] = None) -> str:
+    """
+    Безопасно подставляет переменные в шаблон темы или текста письма (v6.0).
+    В отличие от str.format(), произвольные фигурные скобки пользователя (например {текст})
+    не вызывают KeyError/ValueError и остаются без изменений.
+    """
+    raw = str(template_str or "")
+    if not raw:
+        return ""
+    ctx = context or {}
+    mapping = {
+        "task_id": str(ctx.get("task_id") if ctx.get("task_id") not in (None, "") else "—"),
+        "title": str(ctx.get("title") or "").strip(),
+        "entity_ref": str(ctx.get("entity_ref") or "").strip() or "—",
+        "status": str(ctx.get("status") or "").strip() or "—",
+        "deadline": str(ctx.get("deadline") or "").strip() or "не задан",
+        "description": str(ctx.get("description") or "").strip(),
+        "attachments_block": str(ctx.get("attachments_block") or "").strip(),
+    }
+    return _EMAIL_TPL_TOKEN_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), raw)
+
 _EMAIL_ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _EMAIL_EXTRACT_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
@@ -6026,6 +6062,44 @@ class DatabaseManager:
             if "contact_email" not in dir_cols:
                 conn.execute("ALTER TABLE directories ADD COLUMN contact_email TEXT NOT NULL DEFAULT ''")
             self._ensure_default_directories(conn)
+
+            # v6.0: редактируемые шаблоны текста и заголовка (темы) электронных писем
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS email_templates (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name        TEXT NOT NULL,
+                    subject_tpl TEXT NOT NULL DEFAULT '',
+                    body_tpl    TEXT NOT NULL DEFAULT '',
+                    position    INTEGER NOT NULL DEFAULT 0,
+                    is_default  INTEGER NOT NULL DEFAULT 0,
+                    created_at  TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_email_templates_pos ON email_templates(position, id);
+                """
+            )
+            et_seeded = conn.execute(
+                "SELECT value FROM settings WHERE key = 'default_email_templates_seeded'"
+            ).fetchone()
+            if et_seeded is None:
+                et_cnt = int(
+                    conn.execute("SELECT COUNT(*) FROM email_templates").fetchone()[0]
+                )
+                if et_cnt == 0:
+                    ts_now = now_ru_str()
+                    for pos_i, (tpl_name, tpl_body) in enumerate(EMAIL_BODY_TEMPLATES):
+                        conn.execute(
+                            """
+                            INSERT INTO email_templates
+                                (name, subject_tpl, body_tpl, position, is_default, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, 1, ?, ?)
+                            """,
+                            (tpl_name, "", tpl_body, pos_i, ts_now, ts_now),
+                        )
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_email_templates_seeded', '1')"
+                )
 
     # -------------------------------------------------------------------------
     # Настройки приложения (settings)
@@ -8953,6 +9027,281 @@ class DatabaseManager:
                         next_pos += 1
                         added += 1
         return added
+
+    # -------------------------------------------------------------------------
+    # Шаблоны электронных писем (email_templates — v6.0)
+    # -------------------------------------------------------------------------
+
+    def _normalize_email_template_positions(self, conn: sqlite3.Connection) -> list[int]:
+        rows = conn.execute(
+            "SELECT id FROM email_templates ORDER BY position ASC, id ASC"
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        for idx, tid in enumerate(ids):
+            conn.execute("UPDATE email_templates SET position = ? WHERE id = ?", (idx, tid))
+        return ids
+
+    def get_email_templates(self, search_query: str = "") -> list[dict[str, Any]]:
+        """Возвращает упорядоченный список шаблонов текста и заголовка электронных писем."""
+        q = (search_query or "").strip().casefold()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, subject_tpl, body_tpl, position, is_default, created_at, updated_at
+                FROM email_templates
+                ORDER BY position ASC, id ASC
+                """
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["id"] = int(d["id"])
+            d["position"] = int(d.get("position") or 0)
+            d["is_default"] = bool(d.get("is_default"))
+            d["subject_tpl"] = str(d.get("subject_tpl") or "")
+            d["body_tpl"] = str(d.get("body_tpl") or "")
+            if q:
+                hay = f"{d['name']} {d['subject_tpl']} {d['body_tpl']}".casefold()
+                if q not in hay:
+                    continue
+            out.append(d)
+        return out
+
+    def get_email_template_by_id(self, tpl_id: int) -> Optional[dict[str, Any]]:
+        """Возвращает один шаблон письма по ID или None."""
+        with self._connect() as conn:
+            r = conn.execute(
+                """
+                SELECT id, name, subject_tpl, body_tpl, position, is_default, created_at, updated_at
+                FROM email_templates
+                WHERE id = ?
+                """,
+                (int(tpl_id),),
+            ).fetchone()
+        if r is None:
+            return None
+        d = dict(r)
+        d["id"] = int(d["id"])
+        d["position"] = int(d.get("position") or 0)
+        d["is_default"] = bool(d.get("is_default"))
+        d["subject_tpl"] = str(d.get("subject_tpl") or "")
+        d["body_tpl"] = str(d.get("body_tpl") or "")
+        return d
+
+    def create_email_template(
+        self,
+        name: str,
+        subject_tpl: str = "",
+        body_tpl: str = "",
+        is_default: bool = False,
+    ) -> int:
+        """Создаёт новый шаблон письма (название, необязательный шаблон темы/заголовка и текст)."""
+        clean_name = " ".join((name or "").split()).strip()
+        if not clean_name:
+            raise ValueError("Название шаблона письма не может быть пустым.")
+        ts_now = now_ru_str()
+        with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM email_templates WHERE PY_LOWER(name) = ?",
+                (clean_name.casefold(),),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"Шаблон письма «{clean_name}» уже существует.")
+            ids = self._normalize_email_template_positions(conn)
+            cur = conn.execute(
+                """
+                INSERT INTO email_templates
+                    (name, subject_tpl, body_tpl, position, is_default, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    str(subject_tpl or "").strip(),
+                    str(body_tpl or ""),
+                    len(ids),
+                    1 if is_default else 0,
+                    ts_now,
+                    ts_now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def update_email_template(
+        self,
+        tpl_id: int,
+        name: str,
+        subject_tpl: str = "",
+        body_tpl: str = "",
+    ) -> bool:
+        """Обновляет название, шаблон темы/заголовка и текст существующего шаблона письма."""
+        clean_name = " ".join((name or "").split()).strip()
+        if not clean_name:
+            raise ValueError("Название шаблона письма не может быть пустым.")
+        ts_now = now_ru_str()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM email_templates WHERE id = ?",
+                (int(tpl_id),),
+            ).fetchone()
+            if existing is None:
+                return False
+            dup = conn.execute(
+                "SELECT id FROM email_templates WHERE PY_LOWER(name) = ? AND id != ?",
+                (clean_name.casefold(), int(tpl_id)),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"Шаблон письма «{clean_name}» уже существует.")
+            conn.execute(
+                """
+                UPDATE email_templates
+                SET name = ?, subject_tpl = ?, body_tpl = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_name,
+                    str(subject_tpl or "").strip(),
+                    str(body_tpl or ""),
+                    ts_now,
+                    int(tpl_id),
+                ),
+            )
+            return True
+
+    def duplicate_email_template(self, tpl_id: int) -> Optional[int]:
+        """Создаёт копию существующего шаблона письма с уникальным названием."""
+        src = self.get_email_template_by_id(tpl_id)
+        if src is None:
+            return None
+        existing_cf = {t["name"].casefold() for t in self.get_email_templates()}
+        base_nm = f"{src['name']} (копия)"
+        cand = base_nm
+        idx = 2
+        while cand.casefold() in existing_cf:
+            cand = f"{src['name']} (копия {idx})"
+            idx += 1
+        return self.create_email_template(
+            name=cand,
+            subject_tpl=src["subject_tpl"],
+            body_tpl=src["body_tpl"],
+            is_default=False,
+        )
+
+    def move_email_template(self, tpl_id: int, delta: int) -> bool:
+        """Сдвигает шаблон письма вверх (-1) или вниз (+1) в списке."""
+        step = -1 if int(delta) < 0 else 1
+        with self._connect() as conn:
+            ids = self._normalize_email_template_positions(conn)
+            target = int(tpl_id)
+            if target not in ids:
+                return False
+            pos = ids.index(target)
+            new_pos = pos + step
+            if not (0 <= new_pos < len(ids)):
+                return False
+            ids[pos], ids[new_pos] = ids[new_pos], ids[pos]
+            for idx, tid in enumerate(ids):
+                conn.execute("UPDATE email_templates SET position = ? WHERE id = ?", (idx, tid))
+            return True
+
+    def delete_email_template(self, tpl_id: int) -> bool:
+        """Удаляет шаблон письма по ID и перенумеровывает позиции оставшихся."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM email_templates WHERE id = ?", (int(tpl_id),))
+            self._normalize_email_template_positions(conn)
+            return int(cur.rowcount) > 0
+
+    def restore_default_email_templates(self) -> int:
+        """Восстанавливает отсутствующие встроенные шаблоны писем (пользовательские и изменённые не трогает)."""
+        added = 0
+        ts_now = now_ru_str()
+        with self._connect() as conn:
+            existing_cf = {
+                str(r["name"]).strip().casefold()
+                for r in conn.execute("SELECT name FROM email_templates").fetchall()
+            }
+            ids = self._normalize_email_template_positions(conn)
+            next_pos = len(ids)
+            for tpl_name, tpl_body in EMAIL_BODY_TEMPLATES:
+                if tpl_name.casefold() in existing_cf:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO email_templates
+                        (name, subject_tpl, body_tpl, position, is_default, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (tpl_name, "", tpl_body, next_pos, ts_now, ts_now),
+                )
+                existing_cf.add(tpl_name.casefold())
+                next_pos += 1
+                added += 1
+        return added
+
+    def export_email_templates_to_json(
+        self,
+        output_path: str,
+        template_ids: Optional[list[int]] = None,
+    ) -> dict[str, Any]:
+        """Экспортирует шаблоны электронных писем в переносной .json файл."""
+        items = self.get_email_templates()
+        if template_ids is not None:
+            id_set = {int(x) for x in template_ids}
+            items = [t for t in items if int(t["id"]) in id_set]
+        payload = {
+            "format": "legal_planner_email_templates_v1",
+            "app_version": APP_VERSION,
+            "exported_at": now_ru_str(),
+            "email_templates": [
+                {
+                    "name": t["name"],
+                    "subject_tpl": t["subject_tpl"],
+                    "body_tpl": t["body_tpl"],
+                }
+                for t in items
+            ],
+        }
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with open(abs_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return {"path": abs_out, "count": len(items)}
+
+    def import_email_templates_from_json(self, json_path: str) -> dict[str, Any]:
+        """Импортирует шаблоны электронных писем из .json файла (при совпадении имени добавляет суффикс)."""
+        if not json_path or not os.path.isfile(json_path):
+            raise FileNotFoundError(f"Файл не найден: {json_path}")
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = (
+            data.get("email_templates")
+            if isinstance(data, dict)
+            else (data if isinstance(data, list) else None)
+        )
+        if not isinstance(items, list) or not items:
+            raise ValueError("Файл не содержит корректного списка шаблонов писем LegalPlanner.")
+
+        existing_cf = {t["name"].strip().casefold() for t in self.get_email_templates()}
+        imported_ids: list[int] = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            base_nm = " ".join(str(raw.get("name") or "").split()).strip()
+            if not base_nm:
+                continue
+            cand = base_nm
+            idx = 2
+            while cand.casefold() in existing_cf:
+                cand = f"{base_nm} ({idx})"
+                idx += 1
+            new_id = self.create_email_template(
+                name=cand,
+                subject_tpl=str(raw.get("subject_tpl") or ""),
+                body_tpl=str(raw.get("body_tpl") or ""),
+                is_default=False,
+            )
+            existing_cf.add(cand.casefold())
+            imported_ids.append(new_id)
+        return {"imported_count": len(imported_ids), "imported_ids": imported_ids}
 
     def export_directories_to_json(self, output_path: str) -> dict[str, Any]:
         """Экспортирует все справочники планера в переносной .json файл."""

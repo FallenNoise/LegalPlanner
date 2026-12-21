@@ -74,6 +74,8 @@ from database import (
     is_ru_non_working_day,
     EMAIL_BODY_TEMPLATES,
     EMAIL_PROVIDER_PRESETS,
+    EMAIL_TEMPLATE_PLACEHOLDERS,
+    render_email_template_text,
     ENTITY_REF_SEPARATOR,
     build_webmail_compose_url,
     create_eml_draft,
@@ -11343,6 +11345,617 @@ def _install_win32_file_drop(
 # Библиотека шаблонов дел и чек-листов (v3.8)
 # =============================================================================
 
+class EmailTemplatesManagerFrame(ctk.CTkFrame):
+    """
+    Общий переиспользуемый 2-колоночный редактор шаблонов электронных писем (v6.0):
+      - Используется и как вкладка «Шаблоны писем» внутри главного окна «Шаблоны»,
+        и как модальное окно EmailTemplatesDialog прямо из окна отправки почты.
+      - Поддерживает: поиск, создание с нуля, правку названия, шаблона темы/заголовка и текста,
+        вставку подстановок {title}/{task_id}/{entity_ref}/{status}/{deadline}/{description}/{attachments_block},
+        перестановку ▲/▼, дублирование, удаление, восстановление базовых 5 шаблонов и Экспорт/Импорт .json.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        app: "LegalPlannerApp",
+        dialog_owner: tk.Misc,
+        initial_template_id: Optional[int] = None,
+        on_changed: Optional[Callable[[], None]] = None,
+        on_apply: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> None:
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self._owner = dialog_owner
+        self._on_changed = on_changed
+        self._on_apply = on_apply
+        self._templates: list[dict[str, Any]] = []
+        self._selected_id: Optional[int] = initial_template_id
+        self._editing_new: bool = False
+        self._last_focused_field: str = "body"  # "subject" или "body"
+
+        self._build_ui()
+        self.reload_list(select_id=initial_template_id)
+
+    def _notify_changed(self) -> None:
+        if self._on_changed is not None:
+            try:
+                self._on_changed()
+            except Exception:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.app._get_palette()
+        self.grid_columnconfigure(0, weight=5, uniform="etpl_cols")
+        self.grid_columnconfigure(1, weight=8, uniform="etpl_cols")
+        self.grid_rowconfigure(0, weight=1)
+
+        # ЛЕВАЯ КОЛОНКА: список шаблонов писем, поиск и служебные кнопки
+        left = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left.grid_columnconfigure(0, weight=1)
+        left.grid_rowconfigure(2, weight=1)
+
+        lh = ctk.CTkFrame(left, fg_color="transparent")
+        lh.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 5))
+        lh.grid_columnconfigure(0, weight=1)
+
+        self.lbl_count = ctk.CTkLabel(
+            lh, text="Шаблоны писем (0)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        )
+        self.lbl_count.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            lh, text="Новый", image=get_ui_icon("plus", "white", 13), compound="left",
+            width=84, height=26, corner_radius=7,
+            fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff", font=ctk.CTkFont(size=11, weight="bold"),
+            command=self.start_new,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.var_search = tk.StringVar()
+        self.entry_search = ctk.CTkEntry(
+            left, textvariable=self.var_search, height=30,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Поиск по названию, теме или тексту...",
+        )
+        self.entry_search.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        self.app._bind_context_menu(self.entry_search)
+        self.var_search.trace_add("write", lambda *_a: self.reload_list(select_id=self._selected_id))
+
+        self.scroll_list = SmoothScrollableFrame(
+            left, corner_radius=9, border_width=1,
+            fg_color=palette["scroll_bg"], bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_list.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 6))
+        self.scroll_list.grid_columnconfigure(0, weight=1)
+
+        l_foot = ctk.CTkFrame(left, fg_color="transparent")
+        l_foot.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 8))
+        for ci in range(3):
+            l_foot.grid_columnconfigure(ci, weight=1)
+
+        ctk.CTkButton(
+            l_foot, text="Базовые", image=get_ui_icon("refresh", "teal", 12), compound="left",
+            height=26, corner_radius=7, border_width=1,
+            border_color=("#9acbd2", "#2b505d"), fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"), text_color=("#0e7490", "#67e8f9"),
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._restore_defaults,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        ctk.CTkButton(
+            l_foot, text="Экспорт", image=get_ui_icon("export", "blue", 12), compound="left",
+            height=26, corner_radius=7, border_width=1,
+            border_color=("#9ebce4", "#304a6e"), fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"), text_color=("#1e40af", "#93c5fd"),
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._export_json,
+        ).grid(row=0, column=1, sticky="ew", padx=2)
+
+        ctk.CTkButton(
+            l_foot, text="Импорт", image=get_ui_icon("import", "violet", 12), compound="left",
+            height=26, corner_radius=7, border_width=1,
+            border_color=("#c3afe2", "#473a66"), fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e3d6f6", "#31274a"), text_color=("#5b21b6", "#d8b4fe"),
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._import_json,
+        ).grid(row=0, column=2, sticky="ew", padx=(3, 0))
+
+        # ПРАВАЯ КОЛОНКА: редактор названия, заголовка (темы), переменных и текста письма
+        right = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(6, weight=1, minsize=140)
+
+        rh = ctk.CTkFrame(right, fg_color="transparent")
+        rh.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        rh.grid_columnconfigure(0, weight=1)
+
+        self.lbl_form_hdr = ctk.CTkLabel(
+            rh, text="Редактор шаблона письма",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        )
+        self.lbl_form_hdr.grid(row=0, column=0, sticky="w")
+
+        self.lbl_form_meta = ctk.CTkLabel(
+            rh, text="", font=ctk.CTkFont(size=10),
+            text_color=palette["muted_text"], anchor="e",
+        )
+        self.lbl_form_meta.grid(row=0, column=1, sticky="e")
+
+        ctk.CTkLabel(
+            right, text="Название шаблона (отображается в выпадающем списке) *:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 2))
+
+        self.entry_name = ctk.CTkEntry(
+            right, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: Ответ в Минобрнауки, Направление претензии...",
+        )
+        self.entry_name.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self.app._bind_context_menu(self.entry_name)
+
+        ctk.CTkLabel(
+            right,
+            text="Заголовок / шаблон темы письма (необязательно — подставится в «Тему», если включено «с темой»):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        ).grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 2))
+
+        self.entry_subject_tpl = ctk.CTkEntry(
+            right, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: Документы по делу #{task_id}: {title}",
+        )
+        self.entry_subject_tpl.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self.app._bind_context_menu(self.entry_subject_tpl)
+        self.entry_subject_tpl.bind("<FocusIn>", lambda _e: setattr(self, "_last_focused_field", "subject"), add="+")
+
+        # Панель кликабельных переменных-подстановок
+        ph_box = ctk.CTkFrame(
+            right, corner_radius=8, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
+        )
+        ph_box.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 6))
+        ph_box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            ph_box,
+            text="Текст письма (клик по метке вставит её в «Тему» или текст письма):",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=palette["muted_text"], anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=8, pady=(5, 3))
+
+        chips_row = ctk.CTkFrame(ph_box, fg_color="transparent")
+        chips_row.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 6))
+        for p_idx, (tok, desc) in enumerate(EMAIL_TEMPLATE_PLACEHOLDERS):
+            r_c, c_c = divmod(p_idx, 4)
+            btn_ph = ctk.CTkButton(
+                chips_row,
+                text=tok,
+                height=22,
+                width=0,
+                corner_radius=6,
+                border_width=1,
+                border_color=("#9ebce4", "#304a6e"),
+                fg_color=("#e8f1fc", "#172438"),
+                hover_color=("#d5e6fa", "#1e314d"),
+                text_color=("#1e40af", "#93c5fd"),
+                font=ctk.CTkFont(size=10, weight="bold"),
+                command=lambda t=tok: self._insert_placeholder(t),
+            )
+            btn_ph.grid(row=r_c, column=c_c, padx=(0, 4), pady=(0, 3), sticky="w")
+            attach_tooltip(btn_ph, f"Вставить {tok} — {desc}")
+
+        self.txt_body_tpl = ctk.CTkTextbox(
+            right, height=180, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
+        )
+        self.txt_body_tpl.grid(row=6, column=0, sticky="nsew", padx=14, pady=(0, 8))
+        self.app._bind_context_menu(self.txt_body_tpl)
+        self.txt_body_tpl._textbox.bind("<FocusIn>", lambda _e: setattr(self, "_last_focused_field", "body"), add="+")
+
+        # Нижняя панель кнопок редактора
+        acts = ctk.CTkFrame(right, fg_color="transparent")
+        acts.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 12))
+        acts.grid_columnconfigure(0, weight=1)
+
+        self.btn_save = ctk.CTkButton(
+            acts, text="Сохранить шаблон",
+            image=get_ui_icon("save", "white", 15), compound="left",
+            height=34, corner_radius=8,
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
+            command=lambda: self._save(apply_after=False),
+        )
+        self.btn_save.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+
+        col_n = 1
+        if self._on_apply is not None:
+            self.btn_save_apply = ctk.CTkButton(
+                acts, text="Сохранить и применить",
+                image=get_ui_icon("check_circle", "white", 14), compound="left",
+                width=182, height=34, corner_radius=8,
+                fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"),
+                text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
+                command=lambda: self._save(apply_after=True),
+            )
+            self.btn_save_apply.grid(row=0, column=col_n, padx=(0, 5))
+            col_n += 1
+
+        self.btn_dup = ctk.CTkButton(
+            acts, text="Дубл.", image=get_ui_icon("copy", "teal", 14), compound="left",
+            width=76, height=34, corner_radius=8, border_width=1,
+            border_color=("#9acbd2", "#2b505d"), fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"), text_color=("#0e7490", "#67e8f9"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._duplicate_selected,
+        )
+        self.btn_dup.grid(row=0, column=col_n, padx=(0, 5))
+        col_n += 1
+
+        self.btn_del = ctk.CTkButton(
+            acts, text="Удалить", image=get_ui_icon("trash", "red", 14), compound="left",
+            width=88, height=34, corner_radius=8, border_width=1,
+            border_color=("#e6a8b5", "#7f293b"), fg_color=("#fcecef", "#361720"),
+            hover_color=("#f9d4dc", "#4a1e2b"), text_color=("#b91c1c", "#fda4af"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._delete_selected,
+        )
+        self.btn_del.grid(row=0, column=col_n)
+
+    def _insert_placeholder(self, token: str) -> None:
+        if self._last_focused_field == "subject":
+            try:
+                pos = self.entry_subject_tpl.index("insert")
+                self.entry_subject_tpl.insert(pos, token)
+                self.entry_subject_tpl.focus_set()
+                return
+            except Exception:
+                pass
+        try:
+            self.txt_body_tpl._textbox.insert("insert", token)
+            self.txt_body_tpl.focus_set()
+        except Exception:
+            self.txt_body_tpl.insert("end", token)
+
+    def reload_list(self, select_id: Optional[int] = None) -> None:
+        for ch in self.scroll_list.winfo_children():
+            ch.destroy()
+
+        q = self.var_search.get().strip() if hasattr(self, "var_search") else ""
+        self._templates = self.app.db.get_email_templates(search_query=q)
+        self.lbl_count.configure(text=f"Шаблоны писем ({len(self._templates)})")
+
+        palette = self.app._get_palette()
+        is_dark = self.app.appearance_mode == "Dark"
+
+        if not self._editing_new:
+            ids_now = [t["id"] for t in self._templates]
+            if select_id is not None and select_id in ids_now:
+                self._selected_id = select_id
+            elif self._selected_id not in ids_now:
+                self._selected_id = ids_now[0] if ids_now else None
+
+        if not self._templates:
+            ctk.CTkLabel(
+                self.scroll_list,
+                text="Шаблоны не найдены.\nНажмите «Новый», чтобы создать с нуля,\nили «Базовые» для восстановления стандартных.",
+                font=ctk.CTkFont(size=11), text_color=palette["muted_text"], justify="center",
+            ).grid(row=0, column=0, pady=30, padx=10)
+            if self._selected_id is None and not self._editing_new:
+                self.start_new()
+            self.scroll_list.sync_layout(reset_scroll=True)
+            return
+
+        total = len(self._templates)
+        can_reorder = not bool(q)
+        for idx, tpl in enumerate(self._templates):
+            tid = int(tpl["id"])
+            is_sel = (not self._editing_new) and (self._selected_id == tid)
+            bg = ("#172438" if is_dark else "#e8f1fc") if is_sel else palette["item_bg"]
+            bd = ("#60a5fa" if is_dark else "#2563eb") if is_sel else palette["item_border"]
+
+            card = ctk.CTkFrame(
+                self.scroll_list, corner_radius=8,
+                border_width=2 if is_sel else 1,
+                fg_color=bg, border_color=bd, cursor="hand2",
+            )
+            card.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
+            card.grid_columnconfigure(0, weight=1)
+
+            info = ctk.CTkFrame(card, fg_color=bg, cursor="hand2")
+            info.grid(row=0, column=0, sticky="ew", padx=(9, 4), pady=6)
+            info.grid_columnconfigure(0, weight=1)
+
+            lbl_n = ctk.CTkLabel(
+                info, text=tpl["name"], font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=bg, text_color=palette["label_fg"], anchor="w", justify="left",
+                wraplength=220, cursor="hand2",
+            )
+            lbl_n.grid(row=0, column=0, sticky="ew")
+
+            sub_preview = tpl["subject_tpl"].strip()
+            body_one = " ".join(tpl["body_tpl"].split())[:72]
+            prev_txt = f"Тема: {sub_preview}" if sub_preview else (body_one or "(пустое письмо)")
+            lbl_p = ctk.CTkLabel(
+                info, text=prev_txt, font=ctk.CTkFont(size=10),
+                fg_color=bg, text_color=palette["muted_text"], anchor="w", justify="left",
+                wraplength=220, cursor="hand2",
+            )
+            lbl_p.grid(row=1, column=0, sticky="ew", pady=(1, 0))
+
+            for w in (card, info, lbl_n, lbl_p):
+                w.bind("<Button-1>", lambda _e, i=tid: self._select(i))
+
+            act = ctk.CTkFrame(card, fg_color=bg)
+            act.grid(row=0, column=1, sticky="e", padx=(0, 5), pady=5)
+            sm = {
+                "width": 23, "height": 23, "corner_radius": 5,
+                "fg_color": ("#f1f5f9", "#1e293b"), "hover_color": ("#dbeafe", "#334155"),
+            }
+            ctk.CTkButton(
+                act, text="", image=get_ui_icon("chev_up", "slate" if (can_reorder and idx > 0) else "muted", 11),
+                state="normal" if (can_reorder and idx > 0) else "disabled",
+                command=lambda i=tid: self._move(i, -1), **sm,
+            ).pack(side="left", padx=1)
+            ctk.CTkButton(
+                act, text="", image=get_ui_icon("chev_down", "slate" if (can_reorder and idx < total - 1) else "muted", 11),
+                state="normal" if (can_reorder and idx < total - 1) else "disabled",
+                command=lambda i=tid: self._move(i, 1), **sm,
+            ).pack(side="left", padx=1)
+
+        if not self._editing_new and self._selected_id is not None:
+            self._populate_selected()
+        self.scroll_list.sync_layout(reset_scroll=False)
+
+    def _select(self, tpl_id: int) -> None:
+        self._editing_new = False
+        self._selected_id = int(tpl_id)
+        self.reload_list(select_id=self._selected_id)
+
+    def start_new(self) -> None:
+        self._editing_new = True
+        self._selected_id = None
+        self.lbl_form_hdr.configure(text="Новый шаблон письма (с нуля)")
+        self.lbl_form_meta.configure(text="Не сохранён")
+        self.entry_name.delete(0, "end")
+        self.entry_subject_tpl.delete(0, "end")
+        self.txt_body_tpl.delete("1.0", "end")
+        self.btn_save.configure(text="Создать шаблон")
+        self.btn_dup.configure(state="disabled")
+        self.btn_del.configure(state="disabled")
+        self.entry_name.focus_set()
+
+    def _populate_selected(self) -> None:
+        tpl = self.app.db.get_email_template_by_id(self._selected_id) if self._selected_id is not None else None
+        if tpl is None:
+            self.start_new()
+            return
+        self.lbl_form_hdr.configure(text="Редактирование шаблона письма")
+        upd = tpl.get("updated_at") or tpl.get("created_at") or ""
+        tag = "Базовый • " if tpl.get("is_default") else "Пользовательский • "
+        self.lbl_form_meta.configure(text=f"{tag}{upd}" if upd else "")
+        self.entry_name.delete(0, "end")
+        self.entry_name.insert(0, tpl["name"])
+        self.entry_subject_tpl.delete(0, "end")
+        self.entry_subject_tpl.insert(0, tpl["subject_tpl"])
+        self.txt_body_tpl.delete("1.0", "end")
+        self.txt_body_tpl.insert("1.0", tpl["body_tpl"])
+        self.btn_save.configure(text="Сохранить изменения")
+        self.btn_dup.configure(state="normal")
+        self.btn_del.configure(state="normal")
+
+    def _move(self, tpl_id: int, delta: int) -> None:
+        if self.app.db.move_email_template(tpl_id, delta):
+            self.reload_list(select_id=self._selected_id)
+            self._notify_changed()
+
+    def _save(self, apply_after: bool = False) -> None:
+        nm = self.entry_name.get().strip()
+        subj = self.entry_subject_tpl.get().strip()
+        body = self.txt_body_tpl.get("1.0", "end-1c")
+        try:
+            if self._editing_new or self._selected_id is None:
+                saved_id = self.app.db.create_email_template(name=nm, subject_tpl=subj, body_tpl=body)
+                self._editing_new = False
+                self._selected_id = saved_id
+                self.app._set_status(f"Создан новый шаблон письма: «{nm}».")
+            else:
+                self.app.db.update_email_template(self._selected_id, name=nm, subject_tpl=subj, body_tpl=body)
+                saved_id = self._selected_id
+                self.app._set_status(f"Шаблон письма «{nm}» сохранён.")
+            self.reload_list(select_id=saved_id)
+            self._notify_changed()
+            if apply_after and self._on_apply is not None:
+                saved_tpl = self.app.db.get_email_template_by_id(saved_id)
+                if saved_tpl is not None:
+                    self._on_apply(saved_tpl)
+        except Exception as exc:
+            messagebox.showwarning("Шаблоны писем", str(exc), parent=self._owner)
+
+    def _duplicate_selected(self) -> None:
+        if self._selected_id is None:
+            return
+        new_id = self.app.db.duplicate_email_template(self._selected_id)
+        if new_id is not None:
+            self._editing_new = False
+            self._selected_id = new_id
+            self.reload_list(select_id=new_id)
+            self._notify_changed()
+            self.app._set_status("Создана копия шаблона письма.")
+
+    def _delete_selected(self) -> None:
+        if self._selected_id is None:
+            return
+        tpl = self.app.db.get_email_template_by_id(self._selected_id)
+        if tpl is None:
+            return
+        ok = messagebox.askyesno(
+            "Удаление шаблона письма",
+            f"Удалить шаблон письма «{tpl['name']}»?",
+            parent=self._owner,
+        )
+        if not ok:
+            return
+        self.app.db.delete_email_template(self._selected_id)
+        self._selected_id = None
+        self.reload_list()
+        self._notify_changed()
+        self.app._set_status(f"Шаблон письма «{tpl['name']}» удалён.")
+
+    def _restore_defaults(self) -> None:
+        added = self.app.db.restore_default_email_templates()
+        self.reload_list(select_id=self._selected_id)
+        self._notify_changed()
+        if added > 0:
+            messagebox.showinfo(
+                "Базовые шаблоны восстановлены",
+                f"Добавлено недостающих встроенных шаблонов писем: {added}.\nПользовательские и изменённые шаблоны не затронуты.",
+                parent=self._owner,
+            )
+        else:
+            messagebox.showinfo(
+                "Базовые шаблоны писем",
+                "Все 5 встроенных шаблонов писем уже присутствуют.",
+                parent=self._owner,
+            )
+
+    def _export_json(self) -> None:
+        out = filedialog.asksaveasfilename(
+            title="Экспорт шаблонов писем (.json)",
+            defaultextension=".json",
+            initialfile=f"LegalPlanner_EmailTemplates_{datetime.now().strftime('%Y%m%d')}.json",
+            filetypes=[("JSON файлы", "*.json"), ("Все файлы", "*.*")],
+            parent=self._owner,
+        )
+        if not out:
+            return
+        try:
+            res = self.app.db.export_email_templates_to_json(out)
+            messagebox.showinfo("Экспорт завершён", f"Экспортировано шаблонов писем: {res['count']}\nФайл: {res['path']}", parent=self._owner)
+        except Exception as exc:
+            messagebox.showerror("Ошибка экспорта", str(exc), parent=self._owner)
+
+    def _import_json(self) -> None:
+        src_p = filedialog.askopenfilename(
+            title="Импорт шаблонов писем (.json)",
+            filetypes=[("JSON файлы", "*.json"), ("Все файлы", "*.*")],
+            parent=self._owner,
+        )
+        if not src_p:
+            return
+        try:
+            res = self.app.db.import_email_templates_from_json(src_p)
+            last_id = res["imported_ids"][-1] if res.get("imported_ids") else self._selected_id
+            self._editing_new = False
+            self.reload_list(select_id=last_id)
+            self._notify_changed()
+            messagebox.showinfo("Импорт завершён", f"Импортировано шаблонов писем: {res['imported_count']}", parent=self._owner)
+        except Exception as exc:
+            messagebox.showerror("Ошибка импорта", str(exc), parent=self._owner)
+
+
+class EmailTemplatesDialog(ctk.CTkToplevel):
+    """Модальное окно управления шаблонами писем (открывается прямо из окна «Отправка почты»)."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: Optional[tk.Misc] = None,
+        initial_template_id: Optional[int] = None,
+        on_changed: Optional[Callable[[], None]] = None,
+        on_apply: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> None:
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
+        self.parent_app = parent
+        self._on_apply_outer = on_apply
+
+        self.title("Шаблоны текста и заголовков писем (Почта v6.0)")
+        sw = max(960, int(self.winfo_screenwidth() or 1280))
+        sh = max(620, int(self.winfo_screenheight() or 760))
+        w = min(980, max(860, sw - 90))
+        h = min(650, max(540, sh - 90))
+        self.geometry(f"{w}x{h}")
+        self.minsize(820, 520)
+        self.resizable(True, True)
+        self.transient(_own)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        palette = parent._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            head, text="  Шаблоны текста и темы электронных писем",
+            image=get_ui_icon("mail", "blue", 18), compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=9)
+        ctk.CTkButton(
+            head, text="Закрыть (Esc)", width=116, height=30, corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._close,
+        ).grid(row=0, column=1, sticky="e", padx=10, pady=9)
+
+        def _apply_and_close(tpl: dict[str, Any]) -> None:
+            if self._on_apply_outer is not None:
+                self._on_apply_outer(tpl)
+            self._close()
+
+        self.manager = EmailTemplatesManagerFrame(
+            self,
+            app=parent,
+            dialog_owner=self,
+            initial_template_id=initial_template_id,
+            on_changed=on_changed,
+            on_apply=_apply_and_close if on_apply is not None else None,
+        )
+        self.manager.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+
+        self.update_idletasks()
+        px, py = _own.winfo_rootx(), _own.winfo_rooty()
+        pw, ph = _own.winfo_width(), _own.winfo_height()
+        self.geometry(f"{w}x{h}+{max(16, px + (pw - w) // 2)}+{max(16, py + (ph - h) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+
+
 class TemplatesDialog(ctk.CTkToplevel):
     """
     Полноценная библиотека и редактор шаблонов юридических дел и чек-листов (v4.1):
@@ -11375,7 +11988,7 @@ class TemplatesDialog(ctk.CTkToplevel):
         self._win_w = min(1080, max(920, sw - 90))
         self._win_h = min(710, max(600, sh - 90))
 
-        self.title("Библиотека и редактор шаблонов дел и чек-листов")
+        self.title("Библиотека и редактор шаблонов дел и писем")
         self.geometry(f"{self._win_w}x{self._win_h}")
         self.minsize(900, 580)
         self.transient(parent)
@@ -11457,18 +12070,43 @@ class TemplatesDialog(ctk.CTkToplevel):
         top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 8))
         top.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
+        self._lbl_tpl_win_title = ctk.CTkLabel(
             top,
-            text="  Библиотека и редактор шаблонов юридических дел",
+            text="  Библиотека и редактор шаблонов дел и писем",
             image=get_ui_icon("templates", "olive", 20),
             compound="left",
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=palette["label_fg"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
+        )
+        self._lbl_tpl_win_title.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 4))
 
-        top_acts = ctk.CTkFrame(top, fg_color="transparent")
-        top_acts.grid(row=0, column=1, sticky="e", padx=10, pady=8)
+        self._top_acts = ctk.CTkFrame(top, fg_color="transparent")
+        self._top_acts.grid(row=0, column=1, sticky="e", padx=10, pady=(8, 4))
+        top_acts = self._top_acts
+
+        sec_bar = ctk.CTkFrame(top, fg_color="transparent")
+        sec_bar.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
+        self.SECTION_TASKS = "Шаблоны дел и чек-листов"
+        self.SECTION_EMAIL = "Шаблоны писем (Почта)"
+        self.var_section = tk.StringVar(value=self.SECTION_TASKS)
+        self.section_switch = DistinctButtonGroup(
+            sec_bar,
+            values=[self.SECTION_TASKS, self.SECTION_EMAIL],
+            variable=self.var_section,
+            command=self._on_section_changed,
+            height=29,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            gap=6,
+            button_widths={self.SECTION_TASKS: 215, self.SECTION_EMAIL: 200},
+            style_keys={self.SECTION_TASKS: "green", self.SECTION_EMAIL: "blue"},
+            theme_mode=self.parent_app.appearance_mode,
+            surface_bg=palette["surface_bg"],
+        )
+        self.section_switch.set_button_icons(self.SECTION_TASKS, *get_ui_icon_pair("templates", "green", 14))
+        self.section_switch.set_button_icons(self.SECTION_EMAIL, *get_ui_icon_pair("mail", "blue", 14))
+        self.section_switch.pack(side="left")
 
         ctk.CTkButton(
             top_acts,
@@ -11548,6 +12186,7 @@ class TemplatesDialog(ctk.CTkToplevel):
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
+        self._task_left_frame = left
         left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
         left.grid_columnconfigure(0, weight=1)
         left.grid_rowconfigure(3, weight=1)
@@ -11664,6 +12303,7 @@ class TemplatesDialog(ctk.CTkToplevel):
             fg_color=palette["surface_bg"],
             border_color=palette["surface_border"],
         )
+        self._task_right_frame = right
         right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
         right.grid_columnconfigure(0, weight=1)
         right.grid_rowconfigure(1, weight=1)
@@ -11708,6 +12348,26 @@ class TemplatesDialog(ctk.CTkToplevel):
         self.frame_use.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
         self.frame_edit.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
         self.frame_edit.grid_remove()
+
+        # Вкладка «Шаблоны писем» (единый переиспользуемый редактор EmailTemplatesManagerFrame)
+        self._email_tpls_frame = EmailTemplatesManagerFrame(
+            self, app=self.parent_app, dialog_owner=self
+        )
+        self._email_tpls_frame.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12, pady=(0, 12))
+        self._email_tpls_frame.grid_remove()
+
+    def _on_section_changed(self, chosen: str) -> None:
+        if chosen == self.SECTION_EMAIL:
+            self._task_left_frame.grid_remove()
+            self._task_right_frame.grid_remove()
+            self._top_acts.grid_remove()
+            self._email_tpls_frame.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12, pady=(0, 12))
+            self._email_tpls_frame.reload_list(select_id=self._email_tpls_frame._selected_id)
+        else:
+            self._email_tpls_frame.grid_remove()
+            self._top_acts.grid(row=0, column=1, sticky="e", padx=10, pady=(8, 4))
+            self._task_left_frame.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
+            self._task_right_frame.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
 
     def _build_use_panel(self, box: ctk.CTkFrame, palette: dict[str, str]) -> None:
         box.grid_columnconfigure(0, weight=1)
@@ -22000,10 +22660,11 @@ class EmailSettingsDialog(ctk.CTkToplevel):
 
     def _center_near_parent(self, parent: tk.Misc) -> None:
         self.update_idletasks()
-        w, h = 650, 710
+        sh = max(660, int(self.winfo_screenheight() or 768))
+        w, h = 650, min(710, sh - 50)
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(12, py + (ph - h) // 2)}")
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(10, py + (ph - h) // 2)}")
 
     def _close(self) -> None:
         owner = self._owner
@@ -22627,17 +23288,19 @@ class EmailComposeDialog(ctk.CTkToplevel):
         else:
             self._initial_subject = "Направление документов"
 
+        self._email_templates: list[dict[str, Any]] = self.parent_app.db.get_email_templates()
         self._initial_body = initial_body
         if not self._initial_body.strip():
-            self._initial_body = self._render_body_template("Сопроводительное письмо")
+            first_tpl = self._email_templates[0] if self._email_templates else None
+            self._initial_body = self._render_body_from_tpl(first_tpl)
 
         self.title(
             f"Отправка почты — Задача #{self._task_id} (Почта v{APP_VERSION})"
             if self._task_id is not None
             else f"Отправка почты и документов (Почта v{APP_VERSION})"
         )
-        self.geometry("840x710")
-        self.minsize(720, 600)
+        self.geometry("860x730")
+        self.minsize(740, 620)
         self.resizable(True, True)
         self.transient(_own)
         self.grab_set()
@@ -22654,8 +23317,8 @@ class EmailComposeDialog(ctk.CTkToplevel):
         self.update_idletasks()
         sw = max(900, int(self.winfo_screenwidth() or 1280))
         sh = max(640, int(self.winfo_screenheight() or 760))
-        w = min(860, sw - 60)
-        h = min(720, sh - 70)
+        w = min(880, max(740, sw - 60))
+        h = min(740, max(620, sh - 60))
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         x = max(16, min(sw - w - 16, px + (pw - w) // 2))
@@ -22677,9 +23340,7 @@ class EmailComposeDialog(ctk.CTkToplevel):
     def _get_selected_attachment_paths(self) -> list[str]:
         return [it["path"] for it in self._att_items if it["checked"] and it["exists"]]
 
-    def _render_body_template(self, tpl_name: str) -> str:
-        tpl_map = dict(EMAIL_BODY_TEMPLATES)
-        raw = tpl_map.get(tpl_name, "")
+    def _build_template_context(self) -> dict[str, Any]:
         att_names = [it["filename"] for it in self._att_items if it["checked"] and it["exists"]]
         att_block = (
             "Прилагаемые документы:\n" + "\n".join(f"— {nm}" for nm in att_names)
@@ -22688,19 +23349,32 @@ class EmailComposeDialog(ctk.CTkToplevel):
         )
         t = self._task or {}
         desc_plain = strip_rich_markup(str(t.get("description") or "")).strip()
-        rendered = raw.format(
-            task_id=t.get("id") or "—",
-            title=str(t.get("title") or self._initial_subject or "").strip(),
-            entity_ref=str(t.get("entity_ref") or "—").strip() or "—",
-            status=str(t.get("status") or "—").strip(),
-            deadline=str(t.get("deadline_ru") or "не задан").strip() or "не задан",
-            description=desc_plain,
-            attachments_block=att_block,
-        ).strip()
+        return {
+            "task_id": t.get("id") or "—",
+            "title": str(t.get("title") or self._initial_subject or "").strip(),
+            "entity_ref": str(t.get("entity_ref") or "—").strip() or "—",
+            "status": str(t.get("status") or "—").strip(),
+            "deadline": str(t.get("deadline_ru") or "не задан").strip() or "не задан",
+            "description": desc_plain,
+            "attachments_block": att_block,
+        }
+
+    def _render_body_from_tpl(self, tpl: Optional[dict[str, Any]]) -> str:
+        raw = str(tpl.get("body_tpl") or "") if tpl is not None else ""
+        rendered = render_email_template_text(raw, self._build_template_context()).strip()
         sig = (self._cfg.get("signature") or "").strip()
         if sig:
             rendered = f"{rendered}\n\n{sig}" if rendered else sig
         return rendered
+
+    def _find_tpl_by_name(self, name: str) -> Optional[dict[str, Any]]:
+        for t in self._email_templates:
+            if t["name"] == name:
+                return t
+        return None
+
+    def _render_body_template(self, tpl_name: str) -> str:
+        return self._render_body_from_tpl(self._find_tpl_by_name(tpl_name))
 
     def _build_ui(self) -> None:
         palette = self.parent_app._get_palette()
@@ -22714,7 +23388,7 @@ class EmailComposeDialog(ctk.CTkToplevel):
         )
         root_box.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         root_box.grid_columnconfigure(0, weight=1)
-        root_box.grid_rowconfigure(4, weight=1)
+        root_box.grid_rowconfigure(4, weight=1, minsize=120)
 
         head = ctk.CTkFrame(root_box, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
@@ -22825,27 +23499,47 @@ class EmailComposeDialog(ctk.CTkToplevel):
 
         tpl_row = ctk.CTkFrame(root_box, fg_color="transparent")
         tpl_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 4))
-        ctk.CTkLabel(tpl_row, text="Текст письма:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).pack(side="left", padx=(0, 8))
-        self.var_tpl = tk.StringVar(value=EMAIL_BODY_TEMPLATES[0][0])
-        w_tpl, _o_tpl = create_bordered_option_menu(
+        ctk.CTkLabel(tpl_row, text="Шаблон:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).pack(side="left", padx=(0, 6))
+        tpl_names = [t["name"] for t in self._email_templates] or ["(нет шаблонов)"]
+        self.var_tpl = tk.StringVar(value=tpl_names[0])
+        w_tpl, self.opt_tpl = create_bordered_option_menu(
             tpl_row,
-            values=[name for name, _txt in EMAIL_BODY_TEMPLATES],
+            values=tpl_names,
             variable=self.var_tpl,
             theme_mode=self.parent_app.appearance_mode,
-            width=235,
+            width=230,
             height=26,
         )
         w_tpl.pack(side="left", padx=(0, 6))
         ctk.CTkButton(
-            tpl_row, text="Применить шаблон", width=130, height=26, corner_radius=6,
+            tpl_row, text="Применить", width=92, height=26, corner_radius=6,
             fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
             border_width=1, border_color=("#cbd5e1", "#475569"),
             text_color=("#0f172a", "#e2e8f0"), font=ctk.CTkFont(size=11, weight="bold"),
             command=self._apply_selected_template,
-        ).pack(side="left")
+        ).pack(side="left", padx=(0, 8))
+        self.var_apply_tpl_subject = tk.BooleanVar(value=True)
+        chk_sub = ctk.CTkCheckBox(
+            tpl_row, text="с темой", variable=self.var_apply_tpl_subject,
+            width=74, checkbox_width=16, checkbox_height=16,
+            border_width=2, border_color=("#64748b", "#64748b"),
+            font=ctk.CTkFont(size=11), text_color=palette["muted_text"],
+        )
+        chk_sub.pack(side="left", padx=(0, 8))
+        attach_tooltip(chk_sub, "Если в шаблоне задан заголовок/тема письма, он также подставится в поле «Тема»")
+        btn_edit_tpls = ctk.CTkButton(
+            tpl_row, text="Шаблоны...", image=get_ui_icon("edit", "blue", 12), compound="left",
+            width=108, height=26, corner_radius=6,
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1, border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"), font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._open_email_templates_dialog,
+        )
+        btn_edit_tpls.pack(side="left")
+        attach_tooltip(btn_edit_tpls, "Открыть редактор шаблонов писем: правка текста и темы, создание новых шаблонов с нуля")
 
         self.txt_body = ctk.CTkTextbox(
-            root_box, wrap="word", corner_radius=8, border_width=1,
+            root_box, height=130, wrap="word", corner_radius=8, border_width=1,
             fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
         )
         self.txt_body.grid(row=4, column=0, sticky="nsew", padx=14, pady=(0, 8))
@@ -22867,7 +23561,7 @@ class EmailComposeDialog(ctk.CTkToplevel):
             att_head, text="Вложения (0)", font=ctk.CTkFont(size=11, weight="bold"),
             text_color=palette["label_fg"], anchor="w",
         )
-        self.lbl_att_hdr.grid(row=0, column=0, sticky="w")
+        self.lbl_att_hdr.grid(row=0, column=0, sticky="w", padx=(0, 8))
 
         self.var_pack_zip = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(
@@ -22898,14 +23592,22 @@ class EmailComposeDialog(ctk.CTkToplevel):
             command=lambda: self._toggle_all_atts(False),
         ).grid(row=0, column=4)
 
-        self.scroll_atts = SmoothScrollableFrame(
-            att_box, height=96, corner_radius=7, border_width=0,
-            fg_color=palette["surface_bg"], bg_color=palette["scroll_bg"],
+        self._att_list_wrap = ctk.CTkFrame(
+            att_box, height=112, corner_radius=7, fg_color=palette["surface_bg"], bg_color=palette["scroll_bg"]
         )
-        self.scroll_atts.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 7))
+        self._att_list_wrap.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 7))
+        self._att_list_wrap.grid_propagate(False)
+        self._att_list_wrap.grid_columnconfigure(0, weight=1)
+        self._att_list_wrap.grid_rowconfigure(0, weight=1)
+
+        self.scroll_atts = SmoothScrollableFrame(
+            self._att_list_wrap, height=104, corner_radius=7, border_width=0,
+            fg_color=palette["surface_bg"], bg_color=palette["surface_bg"],
+        )
+        self.scroll_atts.grid(row=0, column=0, sticky="nsew")
         self.scroll_atts.grid_columnconfigure(0, weight=1)
 
-        self.mode_opts_bar = ctk.CTkFrame(root_box, fg_color="transparent")
+        self.mode_opts_bar = ctk.CTkFrame(root_box, height=32, fg_color="transparent")
         self.mode_opts_bar.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 6))
 
         self.var_prefer_outlook = tk.BooleanVar(value=True)
@@ -22952,7 +23654,7 @@ class EmailComposeDialog(ctk.CTkToplevel):
         )
         self.lbl_web_note = ctk.CTkLabel(
             self.mode_opts_bar,
-            text="Откроет окно письма в браузере и папку с выбранными файлами для перетаскивания.",
+            text="Откроет окно письма в браузере и папку с файлами для перетаскивания.",
             font=ctk.CTkFont(size=10),
             text_color=palette["muted_text"],
         )
@@ -23040,10 +23742,45 @@ class EmailComposeDialog(ctk.CTkToplevel):
             self.entry_to.insert(0, merged)
         _EmailRecipientPickerDialog(self.parent_app, owner=self, on_pick=_on_pick)
 
-    def _apply_selected_template(self) -> None:
-        txt = self._render_body_template(self.var_tpl.get())
+    def _reload_email_templates(self, select_name: Optional[str] = None) -> None:
+        prev_name = select_name or self.var_tpl.get()
+        self._email_templates = self.parent_app.db.get_email_templates()
+        names = [t["name"] for t in self._email_templates] or ["(нет шаблонов)"]
+        if hasattr(self, "opt_tpl") and self.opt_tpl.winfo_exists():
+            self.opt_tpl.configure(values=names)
+        if prev_name in names:
+            self.var_tpl.set(prev_name)
+        else:
+            self.var_tpl.set(names[0])
+
+    def _apply_template_dict(self, tpl: Optional[dict[str, Any]]) -> None:
+        if tpl is None:
+            return
+        txt = self._render_body_from_tpl(tpl)
         self.txt_body.delete("1.0", "end")
         self.txt_body.insert("1.0", txt)
+        if bool(self.var_apply_tpl_subject.get()) and str(tpl.get("subject_tpl") or "").strip():
+            new_subj = render_email_template_text(tpl["subject_tpl"], self._build_template_context()).strip()
+            if new_subj:
+                self.entry_subject.delete(0, "end")
+                self.entry_subject.insert(0, new_subj)
+        if tpl.get("name"):
+            self._reload_email_templates(select_name=str(tpl["name"]))
+
+    def _apply_selected_template(self) -> None:
+        tpl = self._find_tpl_by_name(self.var_tpl.get())
+        self._apply_template_dict(tpl)
+
+    def _open_email_templates_dialog(self) -> None:
+        cur_tpl = self._find_tpl_by_name(self.var_tpl.get())
+        init_id = int(cur_tpl["id"]) if cur_tpl is not None else None
+        EmailTemplatesDialog(
+            self.parent_app,
+            owner=self,
+            initial_template_id=init_id,
+            on_changed=self._reload_email_templates,
+            on_apply=self._apply_template_dict,
+        )
 
     def _render_attachments_list(self) -> None:
         for ch in self.scroll_atts.winfo_children():
@@ -23057,6 +23794,8 @@ class EmailComposeDialog(ctk.CTkToplevel):
                 text="Вложений нет. Нажмите «+ Файл с диска», чтобы прикрепить документы.",
                 font=ctk.CTkFont(size=11), text_color=palette["muted_text"],
             ).grid(row=0, column=0, pady=18, padx=8)
+            if hasattr(self, "_att_list_wrap") and self._att_list_wrap.winfo_exists():
+                self._att_list_wrap.configure(height=54)
             self._update_att_header()
             return
 
@@ -23090,13 +23829,22 @@ class EmailComposeDialog(ctk.CTkToplevel):
                 font=ctk.CTkFont(size=10), text_color=palette["muted_text"],
             ).grid(row=0, column=2, sticky="e", padx=(0, 6))
 
+        if hasattr(self, "_att_list_wrap") and self._att_list_wrap.winfo_exists():
+            n_att = len(self._att_items)
+            target_h = 56 if n_att == 0 else (76 if n_att <= 2 else 116)
+            self._att_list_wrap.configure(height=target_h)
+            if hasattr(self.scroll_atts, "_parent_canvas"):
+                try:
+                    self.scroll_atts._parent_canvas.configure(height=max(44, target_h - 8))
+                except tk.TclError:
+                    pass
         self._update_att_header()
         self.scroll_atts.sync_layout(reset_scroll=False)
 
     def _update_att_header(self) -> None:
         chosen = [it for it in self._att_items if it["checked"] and it["exists"]]
         total_sz = sum(it["size"] for it in chosen)
-        warn = "  ⚠ > 20 МБ (рекомендуется .zip)" if total_sz > 20 * 1024 * 1024 else ""
+        warn = "  ⚠ >20 МБ — лучше .zip" if total_sz > 20 * 1024 * 1024 else ""
         self.lbl_att_hdr.configure(
             text=f"Вложения: выбрано {len(chosen)} из {len(self._att_items)} ({format_file_size(total_sz)}){warn}",
             text_color=("#dc2626", "#f87171") if warn else self.parent_app._get_palette()["label_fg"],
@@ -23133,12 +23881,16 @@ class EmailComposeDialog(ctk.CTkToplevel):
         for w in (self.chk_outlook, self.btn_save_eml_as, self.lbl_web_prov, self.w_web_prov, self.lbl_web_note):
             w.pack_forget()
         if mode == "smtp":
+            # Скрываем пустую панель опций (иначе пустой CTkFrame занимает 200 px по умолчанию и выталкивает низ окна!)
+            self.mode_opts_bar.grid_remove()
             self.btn_send.configure(text="Отправить письмо (SMTP)", fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"))
         elif mode == "eml":
+            self.mode_opts_bar.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 6))
             self.chk_outlook.pack(side="left", padx=(0, 8))
             self.btn_save_eml_as.pack(side="right")
             self.btn_send.configure(text="Открыть черновик (.eml / Outlook)", fg_color=("#6d48c7", "#6d28d9"), hover_color=("#5b38b0", "#7c3aed"))
         else:
+            self.mode_opts_bar.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 6))
             self.lbl_web_prov.pack(side="left", padx=(0, 6))
             self.w_web_prov.pack(side="left", padx=(0, 10))
             self.lbl_web_note.pack(side="left")

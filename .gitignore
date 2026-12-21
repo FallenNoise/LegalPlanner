@@ -16,8 +16,10 @@ legal_report_*.html
 *.xlsx
 *.zip
 LegalPlanner_Templates_*.json
+LegalPlanner_EmailTemplates_*.json
 LegalPlanner_Directories_*.json
 legal_templates_*.json
+legal_email_templates_*.json
 legal_directories_*.json
 
 # =============================================================================
