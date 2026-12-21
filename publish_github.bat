@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=5.9"
+if not defined APP_VERSION set "APP_VERSION=6.0"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="6.0" goto :write_v60_msg
 if "%APP_VERSION%"=="5.9" goto :write_v59_msg
 if "%APP_VERSION%"=="5.8" goto :write_v58_msg
 if "%APP_VERSION%"=="5.7" goto :write_v57_msg
@@ -114,6 +115,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v60_msg
+echo Release v6.0: Combo Mail Module (SMTP Mail.ru/Yandex/Gmail, .eml/Outlook drafts, Webmail), Counterparty E-mail directory and Library/Card/Docs sending> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v6.0:>> "%COMMIT_MSG_FILE%"
+echo - feat(email,core): add Combo Mail module in database.py (SMTP SSL/STARTTLS with Mail.ru, Yandex, Gmail and custom presets, optional IMAP Sent copy, .eml X-Unsent drafts, Outlook COM Win32 drafts, Webmail compose URL + attachment folder helper, optional .zip packing and task log auto-recording)>> "%COMMIT_MSG_FILE%"
+echo - feat(directories,email): add contact_email field to Counterparties/Objects directory with automatic SQLite migration, JSON export/import and automatic recipient e-mail resolution for multi-counterparty tasks and Library docs>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,email): add EmailComposeDialog, EmailSettingsDialog, recipient picker, 67th HiDPI Duotone icon "mail" and one-click send buttons in Task Card, Documents tab (per-file + checkboxes) and Document Library (toolbar + context menu)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 6.0, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v59_msg

@@ -14,8 +14,14 @@ import hashlib
 import hmac
 import secrets
 import html
+import imaplib
 import io
 import http.client
+import mimetypes
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
 import json
 import os
 import re
@@ -42,7 +48,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "5.9"
+APP_VERSION: str = "6.0"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -3667,6 +3673,765 @@ def save_yandex_disk_config(
     _save_local_config(data)
 
 
+# =============================================================================
+# Комбо-модуль «Почта v6.0»: SMTP (Mail.ru / Яндекс / Gmail / Свой),
+# черновики .eml / Outlook и помощник веб-почты (без сторонних зависимостей)
+# =============================================================================
+
+EMAIL_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "mailru": {
+        "key": "mailru",
+        "label": "Mail.ru (mail.ru / inbox.ru / list.ru / bk.ru)",
+        "short_label": "Mail.ru",
+        "smtp_host": "smtp.mail.ru",
+        "smtp_port": 465,
+        "security": "ssl",
+        "imap_host": "imap.mail.ru",
+        "imap_port": 993,
+        "imap_sent_folder": "Отправленные",
+        "webmail_url": "https://e.mail.ru/compose/",
+        "app_password_hint": (
+            "Для Mail.ru используйте отдельный «Пароль для внешнего приложения» "
+            "(id.mail.ru → Безопасность → Пароли для внешних приложений → Создать)."
+        ),
+    },
+    "yandex": {
+        "key": "yandex",
+        "label": "Яндекс Почта (yandex.ru / ya.ru)",
+        "short_label": "Яндекс Почта",
+        "smtp_host": "smtp.yandex.ru",
+        "smtp_port": 465,
+        "security": "ssl",
+        "imap_host": "imap.yandex.ru",
+        "imap_port": 993,
+        "imap_sent_folder": "Sent",
+        "webmail_url": "https://mail.yandex.ru/compose",
+        "app_password_hint": (
+            "Для Яндекс Почты включите доступ почтовых программ и создайте «Пароль приложения» "
+            "(id.yandex.ru → Безопасность → Пароли приложений → Почта)."
+        ),
+    },
+    "gmail": {
+        "key": "gmail",
+        "label": "Gmail (gmail.com)",
+        "short_label": "Gmail",
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 465,
+        "security": "ssl",
+        "imap_host": "imap.gmail.com",
+        "imap_port": 993,
+        "imap_sent_folder": "[Gmail]/Sent Mail",
+        "webmail_url": "https://mail.google.com/mail/?view=cm&fs=1",
+        "app_password_hint": (
+            "Для Gmail включите двухфакторную аутентификацию и создайте «Пароль приложения» "
+            "(myaccount.google.com → Безопасность → Пароли приложений)."
+        ),
+    },
+    "custom": {
+        "key": "custom",
+        "label": "Свой / корпоративный почтовый сервер (SMTP)",
+        "short_label": "Свой SMTP",
+        "smtp_host": "",
+        "smtp_port": 587,
+        "security": "starttls",
+        "imap_host": "",
+        "imap_port": 993,
+        "imap_sent_folder": "Sent",
+        "webmail_url": "",
+        "app_password_hint": (
+            "Укажите адрес и порт SMTP-сервера вашей организации (обычно 465 SSL или 587 STARTTLS) "
+            "и учётные данные почтового ящика."
+        ),
+    },
+}
+
+EMAIL_BODY_TEMPLATES: tuple[tuple[str, str], ...] = (
+    (
+        "Сопроводительное письмо",
+        "Добрый день!\n\nНаправляем вам документы по вопросу: {title}.\n"
+        "Просим ознакомиться и подтвердить получение.\n\n{attachments_block}",
+    ),
+    (
+        "Запрос документов / информации",
+        "Добрый день!\n\nВ рамках работы по вопросу «{title}» просим направить необходимые документы и сведения "
+        "в возможно короткий срок.\n\n{attachments_block}",
+    ),
+    (
+        "Уведомление контрагенту",
+        "Добрый день!\n\nНастоящим направляем официальное уведомление по вопросу: {title}.\n"
+        "Просим рассмотреть и сообщить о принятых мерах.\n\n{attachments_block}",
+    ),
+    (
+        "Сводка по карточке дела",
+        "Добрый день!\n\nНаправляем актуальную информацию по делу #{task_id}: {title}.\n"
+        "Контрагенты / Объекты: {entity_ref}\n"
+        "Статус: {status} | Дедлайн: {deadline}\n\n"
+        "{description}\n\n{attachments_block}",
+    ),
+    ("Пустое письмо", ""),
+)
+
+_EMAIL_ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+_EMAIL_EXTRACT_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def validate_email_address(addr: str) -> bool:
+    """Проверяет базовую корректность адреса электронной почты."""
+    return bool(_EMAIL_ADDR_RE.fullmatch((addr or "").strip()))
+
+
+def parse_email_addresses(raw: Optional[str]) -> list[str]:
+    """
+    Разбирает строку с одним или несколькими e-mail (разделители «;», «,», пробел, перенос строки)
+    в упорядоченный список без дубликатов (регистронезависимо).
+    """
+    if not raw:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in re.split(r"[;,\r\n\s]+", str(raw)):
+        cleaned = part.strip(" <>\"'()[]")
+        if not cleaned:
+            continue
+        cf = cleaned.casefold()
+        if cf not in seen:
+            seen.add(cf)
+            out.append(cleaned)
+    return out
+
+
+def format_email_addresses(items: list[str]) -> str:
+    """Форматирует список e-mail адресов через «; » без дубликатов."""
+    return "; ".join(parse_email_addresses("; ".join(str(x or "") for x in (items or []))))
+
+
+def extract_emails_from_text(text: Optional[str]) -> list[str]:
+    """Извлекает все валидные e-mail адреса из произвольной строки (например, из поля Контрагенты / Объекты)."""
+    if not text:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in _EMAIL_EXTRACT_RE.finditer(str(text)):
+        val = m.group(0).strip()
+        cf = val.casefold()
+        if cf not in seen:
+            seen.add(cf)
+            out.append(val)
+    return out
+
+
+def load_email_config() -> dict[str, Any]:
+    """
+    Читает локальные настройки почтового модуля v6.0 из planner_config.json.
+    Пароль и параметры SMTP хранятся строго локально рядом с программой и не попадают в БД/Git.
+    """
+    data = _load_local_config()
+    raw = data.get("email_config") if isinstance(data.get("email_config"), dict) else {}
+    provider = str(raw.get("provider") or "mailru").strip().lower()
+    if provider not in EMAIL_PROVIDER_PRESETS:
+        provider = "mailru"
+    preset = EMAIL_PROVIDER_PRESETS[provider]
+    remember_pwd = bool(raw.get("remember_password", True))
+    try:
+        smtp_port = int(raw.get("smtp_port") or preset["smtp_port"])
+    except (TypeError, ValueError):
+        smtp_port = int(preset["smtp_port"])
+    try:
+        imap_port = int(raw.get("imap_port") or preset["imap_port"])
+    except (TypeError, ValueError):
+        imap_port = int(preset["imap_port"])
+    security = str(raw.get("security") or preset["security"]).strip().lower()
+    if security not in ("ssl", "starttls", "none"):
+        security = preset["security"]
+    default_mode = str(raw.get("default_mode") or "smtp").strip().lower()
+    if default_mode not in ("smtp", "eml", "webmail"):
+        default_mode = "smtp"
+
+    return {
+        "provider": provider,
+        "smtp_host": str(raw.get("smtp_host") or preset["smtp_host"]).strip(),
+        "smtp_port": smtp_port,
+        "security": security,
+        "username": str(raw.get("username") or "").strip(),
+        "password": str(raw.get("password") or "").strip() if remember_pwd else "",
+        "remember_password": remember_pwd,
+        "sender_name": str(raw.get("sender_name") or "").strip(),
+        "signature": str(raw.get("signature") if raw.get("signature") is not None else "С уважением,\nЮридическая служба"),
+        "save_to_imap_sent": bool(raw.get("save_to_imap_sent", False)),
+        "imap_host": str(raw.get("imap_host") or preset["imap_host"]).strip(),
+        "imap_port": imap_port,
+        "imap_sent_folder": str(raw.get("imap_sent_folder") or preset["imap_sent_folder"]).strip(),
+        "default_mode": default_mode,
+        "webmail_provider": str(raw.get("webmail_provider") or (provider if provider in ("mailru", "yandex", "gmail") else "mailru")).strip().lower(),
+    }
+
+
+def save_email_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Сохраняет настройки почтового модуля в локальный planner_config.json."""
+    provider = str(cfg.get("provider") or "mailru").strip().lower()
+    if provider not in EMAIL_PROVIDER_PRESETS:
+        provider = "custom"
+    preset = EMAIL_PROVIDER_PRESETS[provider]
+    remember_pwd = bool(cfg.get("remember_password", True))
+    try:
+        smtp_port = max(1, min(65535, int(cfg.get("smtp_port") or preset["smtp_port"])))
+    except (TypeError, ValueError):
+        smtp_port = int(preset["smtp_port"])
+    try:
+        imap_port = max(1, min(65535, int(cfg.get("imap_port") or preset["imap_port"])))
+    except (TypeError, ValueError):
+        imap_port = int(preset["imap_port"])
+    security = str(cfg.get("security") or preset["security"]).strip().lower()
+    if security not in ("ssl", "starttls", "none"):
+        security = preset["security"]
+    default_mode = str(cfg.get("default_mode") or "smtp").strip().lower()
+    if default_mode not in ("smtp", "eml", "webmail"):
+        default_mode = "smtp"
+    webmail_prov = str(cfg.get("webmail_provider") or provider).strip().lower()
+    if webmail_prov not in ("mailru", "yandex", "gmail"):
+        webmail_prov = "mailru"
+
+    clean_cfg = {
+        "provider": provider,
+        "smtp_host": str(cfg.get("smtp_host") or "").strip(),
+        "smtp_port": smtp_port,
+        "security": security,
+        "username": str(cfg.get("username") or "").strip(),
+        "password": str(cfg.get("password") or "").strip() if remember_pwd else "",
+        "remember_password": remember_pwd,
+        "sender_name": str(cfg.get("sender_name") or "").strip(),
+        "signature": str(cfg.get("signature") or ""),
+        "save_to_imap_sent": bool(cfg.get("save_to_imap_sent", False)),
+        "imap_host": str(cfg.get("imap_host") or "").strip(),
+        "imap_port": imap_port,
+        "imap_sent_folder": str(cfg.get("imap_sent_folder") or preset["imap_sent_folder"]).strip(),
+        "default_mode": default_mode,
+        "webmail_provider": webmail_prov,
+    }
+    data = _load_local_config()
+    data["email_config"] = clean_cfg
+    _save_local_config(data)
+    return clean_cfg
+
+
+def pack_attachments_to_zip(file_paths: list[str], output_zip_path: str) -> tuple[str, int, list[str]]:
+    """Упаковывает выбранные файлы в единый .zip архив для отправки по почте (v6.0)."""
+    valid_paths = [os.path.abspath(p) for p in (file_paths or []) if p and os.path.isfile(p)]
+    if not valid_paths:
+        raise ValueError("Нет доступных файлов для упаковки в архив.")
+    abs_out = os.path.abspath(output_zip_path)
+    os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    used_names: set[str] = set()
+    included: list[str] = []
+    with zipfile.ZipFile(abs_out, "w") as zf:
+        for fpath in valid_paths:
+            base = os.path.basename(fpath)
+            stem, ext = os.path.splitext(base)
+            arc = base
+            idx = 2
+            while arc.casefold() in used_names:
+                arc = f"{stem}_{idx}{ext}"
+                idx += 1
+            used_names.add(arc.casefold())
+            zf.write(fpath, arcname=arc, compress_type=_zip_compress_type_for_file(fpath))
+            included.append(arc)
+    return abs_out, int(os.path.getsize(abs_out)), included
+
+
+def build_email_mime_message(
+    from_addr: str,
+    to_addrs: list[str],
+    subject: str,
+    body_text: str,
+    cc_addrs: Optional[list[str]] = None,
+    sender_name: str = "",
+    attachment_paths: Optional[list[str]] = None,
+    pack_as_zip: bool = False,
+    zip_filename: str = "Документы.zip",
+    unsent_draft: bool = False,
+) -> tuple[EmailMessage, int, list[str]]:
+    """
+    Формирует стандартизованное MIME-письмо (UTF-8, text/plain + вложения или единый .zip).
+    При unsent_draft=True добавляет заголовок X-Unsent: 1 для открытия редактируемого черновика в Outlook/Thunderbird.
+    """
+    clean_to = parse_email_addresses("; ".join(to_addrs or []))
+    clean_cc = parse_email_addresses("; ".join(cc_addrs or []))
+    if not unsent_draft and not clean_to:
+        raise ValueError("Укажите хотя бы одного получателя в поле «Кому».")
+    for addr in clean_to + clean_cc:
+        if not validate_email_address(addr):
+            raise ValueError(f"Некорректный адрес электронной почты: «{addr}».")
+
+    msg = EmailMessage()
+    if from_addr and from_addr.strip():
+        msg["From"] = formataddr((sender_name.strip(), from_addr.strip())) if sender_name.strip() else from_addr.strip()
+    if clean_to:
+        msg["To"] = ", ".join(clean_to)
+    if clean_cc:
+        msg["Cc"] = ", ".join(clean_cc)
+    msg["Subject"] = (subject or "").strip() or "(без темы)"
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain="legalplanner.local")
+    msg["X-Mailer"] = f"LegalPlanner/{APP_VERSION}"
+    if unsent_draft:
+        msg["X-Unsent"] = "1"
+
+    msg.set_content(body_text or "", subtype="plain", charset="utf-8")
+
+    valid_files = [os.path.abspath(p) for p in (attachment_paths or []) if p and os.path.isfile(p)]
+    attached_names: list[str] = []
+    total_bytes = 0
+
+    if valid_files:
+        if pack_as_zip and len(valid_files) >= 1:
+            safe_zname = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (zip_filename or "Документы.zip").strip())
+            if not safe_zname.lower().endswith(".zip"):
+                safe_zname += ".zip"
+            with tempfile.TemporaryDirectory() as tmp_d:
+                tmp_zip = os.path.join(tmp_d, safe_zname)
+                z_path, z_sz, _inc = pack_attachments_to_zip(valid_files, tmp_zip)
+                with open(z_path, "rb") as zf:
+                    z_bytes = zf.read()
+                msg.add_attachment(
+                    z_bytes,
+                    maintype="application",
+                    subtype="zip",
+                    filename=safe_zname,
+                )
+                total_bytes += z_sz
+                attached_names.append(safe_zname)
+        else:
+            for fpath in valid_files:
+                fname = os.path.basename(fpath)
+                ctype, _enc = mimetypes.guess_type(fpath)
+                if ctype and "/" in ctype:
+                    maintype, subtype = ctype.split("/", 1)
+                else:
+                    maintype, subtype = "application", "octet-stream"
+                with open(fpath, "rb") as af:
+                    raw_b = af.read()
+                msg.add_attachment(raw_b, maintype=maintype, subtype=subtype, filename=fname)
+                total_bytes += len(raw_b)
+                attached_names.append(fname)
+
+    return msg, total_bytes, attached_names
+
+
+def _cleanup_old_temp_files(folder: str, keep_last: int = 20) -> None:
+    try:
+        entries = [
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if os.path.isfile(os.path.join(folder, f))
+        ]
+        entries.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for old_p in entries[keep_last:]:
+            try:
+                os.remove(old_p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def create_eml_draft(
+    to_addrs: list[str],
+    subject: str,
+    body_text: str,
+    cc_addrs: Optional[list[str]] = None,
+    from_addr: str = "",
+    sender_name: str = "",
+    attachment_paths: Optional[list[str]] = None,
+    pack_as_zip: bool = False,
+    zip_filename: str = "Документы.zip",
+    output_path: Optional[str] = None,
+) -> dict[str, Any]:
+    """
+    Создаёт готовый редактируемый черновик письма в формате .eml (с заголовком X-Unsent: 1
+    и всеми вложениями) для открытия в установленном почтовом клиенте (Outlook, Thunderbird и др.).
+    """
+    msg, total_bytes, attached_names = build_email_mime_message(
+        from_addr=from_addr,
+        to_addrs=to_addrs,
+        subject=subject,
+        body_text=body_text,
+        cc_addrs=cc_addrs,
+        sender_name=sender_name,
+        attachment_paths=attachment_paths,
+        pack_as_zip=pack_as_zip,
+        zip_filename=zip_filename,
+        unsent_draft=True,
+    )
+    if output_path:
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    else:
+        drafts_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_EmailDrafts")
+        os.makedirs(drafts_dir, exist_ok=True)
+        _cleanup_old_temp_files(drafts_dir, keep_last=20)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_subj = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (subject or "draft").strip())[:40].strip(" ._") or "draft"
+        abs_out = os.path.join(drafts_dir, f"LegalPlanner_{safe_subj}_{ts}.eml")
+
+    with open(abs_out, "wb") as f:
+        f.write(msg.as_bytes())
+
+    return {
+        "eml_path": abs_out,
+        "attached_names": attached_names,
+        "total_bytes": total_bytes,
+    }
+
+
+def open_outlook_draft_win32(
+    to_addrs: list[str],
+    subject: str,
+    body_text: str,
+    cc_addrs: Optional[list[str]] = None,
+    attachment_paths: Optional[list[str]] = None,
+    pack_as_zip: bool = False,
+    zip_filename: str = "Документы.zip",
+) -> dict[str, Any]:
+    """
+    Открывает готовый редактируемый черновик с вложениями напрямую в Microsoft Outlook (Windows COM).
+    Все строки и пути передаются через временный UTF-8 JSON (0 проблем с кириллицей и кавычками).
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("Прямое открытие в Microsoft Outlook доступно только в Windows.")
+    valid_files = [os.path.abspath(p) for p in (attachment_paths or []) if p and os.path.isfile(p)]
+    attached_names: list[str] = []
+    files_for_outlook: list[str] = []
+    if valid_files:
+        if pack_as_zip:
+            out_dir = os.path.join(tempfile.gettempdir(), "LegalPlanner_EmailDrafts")
+            os.makedirs(out_dir, exist_ok=True)
+            safe_zname = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (zip_filename or "Документы.zip").strip())
+            if not safe_zname.lower().endswith(".zip"):
+                safe_zname += ".zip"
+            z_path = os.path.join(out_dir, f"{datetime.now().strftime('%H%M%S')}_{safe_zname}")
+            pack_attachments_to_zip(valid_files, z_path)
+            files_for_outlook = [z_path]
+            attached_names = [safe_zname]
+        else:
+            files_for_outlook = valid_files
+            attached_names = [os.path.basename(p) for p in valid_files]
+
+    payload = {
+        "to": "; ".join(parse_email_addresses("; ".join(to_addrs or []))),
+        "cc": "; ".join(parse_email_addresses("; ".join(cc_addrs or []))),
+        "subject": (subject or "").strip(),
+        "body": body_text or "",
+        "attachments": files_for_outlook,
+    }
+    tmp_json = os.path.join(tempfile.gettempdir(), f"lp_outlook_{secrets.token_hex(6)}.json")
+    try:
+        with open(tmp_json, "w", encoding="utf-8") as jf:
+            json.dump(payload, jf, ensure_ascii=False)
+        ps_script = (
+            "$ErrorActionPreference = 'Stop'\n"
+            "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n"
+            "$cfg = Get-Content -LiteralPath $env:LP_OUTLOOK_JSON -Raw -Encoding UTF8 | ConvertFrom-Json\n"
+            "$ol = New-Object -ComObject Outlook.Application\n"
+            "$mail = $ol.CreateItem(0)\n"
+            "$mail.To = [string]$cfg.to\n"
+            "if ($cfg.cc) { $mail.CC = [string]$cfg.cc }\n"
+            "$mail.Subject = [string]$cfg.subject\n"
+            "$mail.Body = [string]$cfg.body\n"
+            "foreach ($fp in $cfg.attachments) {\n"
+            "  if ($fp -and (Test-Path -LiteralPath $fp)) { [void]$mail.Attachments.Add([string]$fp) }\n"
+            "}\n"
+            "$mail.Display()\n"
+        )
+        ps_exe = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+        )
+        if not os.path.isfile(ps_exe):
+            ps_exe = "powershell"
+        ps_b64 = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+        env = dict(os.environ)
+        env["LP_OUTLOOK_JSON"] = os.path.abspath(tmp_json)
+        proc = subprocess.run(
+            [ps_exe, "-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", ps_b64],
+            capture_output=True,
+            timeout=25,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            err_txt = _decode_console_bytes(proc.stderr) or _decode_console_bytes(proc.stdout)
+            raise RuntimeError(err_txt or "Microsoft Outlook не установлен или не отвечает.")
+        return {"attached_names": attached_names, "method": "outlook"}
+    finally:
+        if os.path.isfile(tmp_json):
+            try:
+                os.remove(tmp_json)
+            except OSError:
+                pass
+
+
+def _translate_smtp_error(exc: Exception, provider: str = "custom") -> str:
+    """Преобразует технические ошибки SMTP в понятные подсказки для пользователя."""
+    preset = EMAIL_PROVIDER_PRESETS.get(provider, EMAIL_PROVIDER_PRESETS["custom"])
+    hint = preset.get("app_password_hint") or ""
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return (
+            f"Почтовый сервер отклонил логин или пароль (ошибка авторизации SMTP).\n\n"
+            f"{hint}\n\nДетали сервера: {exc}"
+        )
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return (
+            "Превышено время ожидания ответа от SMTP-сервера.\n"
+            "Проверьте интернет-соединение, порт (465 SSL или 587 STARTTLS) и не блокирует ли корпоративный файрвол исходящий SMTP."
+        )
+    if isinstance(exc, (socket.gaierror, ConnectionRefusedError, OSError)):
+        return (
+            f"Не удалось подключиться к SMTP-серверу.\n"
+            f"Проверьте адрес сервера, порт и доступ к интернету.\n\nДетали: {exc}"
+        )
+    return f"Ошибка отправки почты (SMTP): {exc}"
+
+
+def _open_smtp_client(config: dict[str, Any], timeout: int = 25) -> smtplib.SMTP:
+    host = str(config.get("smtp_host") or "").strip()
+    if not host:
+        raise ValueError("Не указан адрес SMTP-сервера в настройках почты.")
+    port = int(config.get("smtp_port") or 465)
+    security = str(config.get("security") or "ssl").strip().lower()
+    username = str(config.get("username") or "").strip()
+    password = str(config.get("password") or "").strip()
+    if not username or not password:
+        raise ValueError("Укажите логин (e-mail отправителя) и пароль приложения в настройках почты.")
+
+    ctx = ssl.create_default_context()
+    if security == "ssl":
+        srv: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=timeout, context=ctx)
+    else:
+        srv = smtplib.SMTP(host, port, timeout=timeout)
+        srv.ehlo()
+        if security == "starttls":
+            srv.starttls(context=ctx)
+            srv.ehlo()
+    srv.login(username, password)
+    return srv
+
+
+def test_smtp_connection(config: dict[str, Any]) -> dict[str, Any]:
+    """Проверяет подключение и авторизацию на SMTP-сервере без отправки письма."""
+    provider = str(config.get("provider") or "custom").strip().lower()
+    try:
+        srv = _open_smtp_client(config, timeout=18)
+        try:
+            srv.noop()
+        finally:
+            try:
+                srv.quit()
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "message": f"Успешное подключение к {config.get('smtp_host')}:{config.get('smtp_port')} ({config.get('username')}).",
+        }
+    except ValueError as exc:
+        return {"ok": False, "message": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "message": _translate_smtp_error(exc, provider=provider)}
+
+
+def _append_imap_sent_copy(config: dict[str, Any], msg_bytes: bytes) -> tuple[bool, str]:
+    """Опционально сохраняет копию отправленного письма в папку «Отправленные» по IMAP."""
+    imap_host = str(config.get("imap_host") or "").strip()
+    username = str(config.get("username") or "").strip()
+    password = str(config.get("password") or "").strip()
+    if not imap_host or not username or not password:
+        return False, "IMAP-сервер не настроен"
+    imap_port = int(config.get("imap_port") or 993)
+    sent_folder = str(config.get("imap_sent_folder") or "Sent").strip() or "Sent"
+    try:
+        ctx = ssl.create_default_context()
+        imap = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=ctx)
+        try:
+            imap.login(username, password)
+            candidates = [sent_folder]
+            for fb in ("Sent", "INBOX.Sent", "[Gmail]/Sent Mail"):
+                if fb not in candidates:
+                    candidates.append(fb)
+            for folder_name in candidates:
+                try:
+                    mailbox = f'"{folder_name}"' if " " in folder_name else folder_name
+                    status, _data = imap.append(
+                        mailbox,
+                        "\\Seen",
+                        imaplib.Time2Internaldate(time.time()),
+                        msg_bytes,
+                    )
+                    if status == "OK":
+                        return True, folder_name
+                except Exception:
+                    continue
+            return False, f"Папка «{sent_folder}» не найдена на IMAP-сервере"
+        finally:
+            try:
+                imap.logout()
+            except Exception:
+                pass
+    except Exception as exc:
+        return False, str(exc)
+
+
+def send_email_smtp(
+    config: dict[str, Any],
+    to_addrs: list[str],
+    subject: str,
+    body_text: str,
+    cc_addrs: Optional[list[str]] = None,
+    attachment_paths: Optional[list[str]] = None,
+    pack_as_zip: bool = False,
+    zip_filename: str = "Документы.zip",
+    on_status: Optional[Callable[[str], None]] = None,
+) -> dict[str, Any]:
+    """
+    Отправляет электронное письмо напрямую через SMTP (SSL / STARTTLS) с вложениями.
+    При включённой опции save_to_imap_sent дополнительно сохраняет копию в «Отправленные».
+    """
+    provider = str(config.get("provider") or "custom").strip().lower()
+    from_addr = str(config.get("username") or "").strip()
+    sender_name = str(config.get("sender_name") or "").strip()
+    if not validate_email_address(from_addr):
+        raise ValueError("В настройках почты укажите корректный e-mail отправителя (логин).")
+
+    if on_status:
+        on_status("Формирование письма и вложений...")
+    msg, total_bytes, attached_names = build_email_mime_message(
+        from_addr=from_addr,
+        to_addrs=to_addrs,
+        subject=subject,
+        body_text=body_text,
+        cc_addrs=cc_addrs,
+        sender_name=sender_name,
+        attachment_paths=attachment_paths,
+        pack_as_zip=pack_as_zip,
+        zip_filename=zip_filename,
+        unsent_draft=False,
+    )
+    all_rcpts = parse_email_addresses("; ".join(to_addrs or [])) + parse_email_addresses("; ".join(cc_addrs or []))
+
+    if on_status:
+        on_status(f"Подключение к {config.get('smtp_host')}:{config.get('smtp_port')}...")
+    try:
+        srv = _open_smtp_client(config, timeout=30)
+        try:
+            if on_status:
+                on_status(f"Отправка письма ({format_file_size(total_bytes)} вложений)...")
+            srv.send_message(msg, from_addr=from_addr, to_addrs=all_rcpts)
+        finally:
+            try:
+                srv.quit()
+            except Exception:
+                pass
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(_translate_smtp_error(exc, provider=provider)) from exc
+
+    imap_saved = False
+    imap_note = ""
+    if bool(config.get("save_to_imap_sent")):
+        if on_status:
+            on_status("Сохранение копии в «Отправленные» (IMAP)...")
+        imap_saved, imap_note = _append_imap_sent_copy(config, msg.as_bytes())
+
+    return {
+        "sent": True,
+        "from_addr": from_addr,
+        "to_addrs": parse_email_addresses("; ".join(to_addrs or [])),
+        "cc_addrs": parse_email_addresses("; ".join(cc_addrs or [])),
+        "subject": msg["Subject"],
+        "attached_names": attached_names,
+        "total_bytes": total_bytes,
+        "imap_saved": imap_saved,
+        "imap_note": imap_note,
+    }
+
+
+def build_webmail_compose_url(
+    provider: str,
+    to_addrs: list[str],
+    subject: str,
+    body_text: str,
+    cc_addrs: Optional[list[str]] = None,
+) -> str:
+    """Формирует URL создания письма в веб-интерфейсе Mail.ru, Яндекс Почты или Gmail."""
+    prov = (provider or "mailru").strip().lower()
+    to_s = ",".join(parse_email_addresses("; ".join(to_addrs or [])))
+    cc_s = ",".join(parse_email_addresses("; ".join(cc_addrs or [])))
+    subj_s = (subject or "").strip()[:300]
+    body_s = (body_text or "")[:1400]
+
+    if prov == "gmail":
+        params = {"view": "cm", "fs": "1", "to": to_s, "su": subj_s, "body": body_s}
+        if cc_s:
+            params["cc"] = cc_s
+        return "https://mail.google.com/mail/?" + urllib.parse.urlencode(params)
+    if prov == "yandex":
+        params = {"to": to_s, "subject": subj_s, "body": body_s}
+        if cc_s:
+            params["cc"] = cc_s
+        return "https://mail.yandex.ru/compose?" + urllib.parse.urlencode(params)
+    params = {"to": to_s, "subject": subj_s, "body": body_s}
+    if cc_s:
+        params["cc"] = cc_s
+    return "https://e.mail.ru/compose/?" + urllib.parse.urlencode(params)
+
+
+def prepare_webmail_attachments_folder(
+    attachment_paths: list[str],
+    pack_as_zip: bool = False,
+    zip_filename: str = "Документы.zip",
+) -> tuple[str, list[str]]:
+    """
+    Подготавливает чистую временную папку с выбранными файлами (или единым .zip)
+    для перетаскивания одним движением в окно веб-почты браузера.
+    """
+    valid_files = [os.path.abspath(p) for p in (attachment_paths or []) if p and os.path.isfile(p)]
+    if not valid_files:
+        return "", []
+    base_tmp = os.path.join(tempfile.gettempdir(), "LegalPlanner_WebmailOutbox")
+    os.makedirs(base_tmp, exist_ok=True)
+    try:
+        sub_dirs = [os.path.join(base_tmp, d) for d in os.listdir(base_tmp) if os.path.isdir(os.path.join(base_tmp, d))]
+        sub_dirs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for old_d in sub_dirs[10:]:
+            shutil.rmtree(old_d, ignore_errors=True)
+    except OSError:
+        pass
+
+    out_dir = os.path.join(base_tmp, f"mail_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}")
+    os.makedirs(out_dir, exist_ok=True)
+    if pack_as_zip:
+        safe_zname = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (zip_filename or "Документы.zip").strip())
+        if not safe_zname.lower().endswith(".zip"):
+            safe_zname += ".zip"
+        z_path = os.path.join(out_dir, safe_zname)
+        pack_attachments_to_zip(valid_files, z_path)
+        return out_dir, [safe_zname]
+
+    copied: list[str] = []
+    used: set[str] = set()
+    for fpath in valid_files:
+        base = os.path.basename(fpath)
+        stem, ext = os.path.splitext(base)
+        cand = base
+        idx = 2
+        while cand.casefold() in used:
+            cand = f"{stem}_{idx}{ext}"
+            idx += 1
+        used.add(cand.casefold())
+        shutil.copy2(fpath, os.path.join(out_dir, cand))
+        copied.append(cand)
+    return out_dir, copied
+
+
 def _detect_yandex_disk_registry_paths() -> list[str]:
     """Пытается прочитать локальный путь синхронизации Яндекс.Диска из реестра Windows."""
     if sys.platform != "win32":
@@ -5122,18 +5887,26 @@ class DatabaseManager:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS directories (
-                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                    dir_type   TEXT NOT NULL,
-                    name       TEXT NOT NULL,
-                    color_key  TEXT NOT NULL DEFAULT '',
-                    position   INTEGER NOT NULL DEFAULT 0,
-                    is_system  INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dir_type      TEXT NOT NULL,
+                    name          TEXT NOT NULL,
+                    color_key     TEXT NOT NULL DEFAULT '',
+                    position      INTEGER NOT NULL DEFAULT 0,
+                    is_system     INTEGER NOT NULL DEFAULT 0,
+                    created_at    TEXT NOT NULL,
+                    contact_email TEXT NOT NULL DEFAULT '',
                     UNIQUE (dir_type, name)
                 );
                 CREATE INDEX IF NOT EXISTS idx_directories_type_pos ON directories(dir_type, position, id);
                 """
             )
+            # v6.0: автомиграция поля contact_email в справочнике «Контрагенты / Объекты»
+            dir_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(directories)").fetchall()
+            }
+            if "contact_email" not in dir_cols:
+                conn.execute("ALTER TABLE directories ADD COLUMN contact_email TEXT NOT NULL DEFAULT ''")
             self._ensure_default_directories(conn)
 
     # -------------------------------------------------------------------------
@@ -7600,7 +8373,8 @@ class DatabaseManager:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, dir_type, name, color_key, position, is_system, created_at
+                SELECT id, dir_type, name, color_key, position, is_system, created_at,
+                       COALESCE(contact_email, '') AS contact_email
                 FROM directories
                 WHERE dir_type = ?
                 ORDER BY position ASC, id ASC
@@ -7682,7 +8456,9 @@ class DatabaseManager:
         for row in rows:
             d = dict(row)
             nm = str(d["name"])
-            if q and q not in nm.casefold():
+            c_email = str(d.get("contact_email") or "").strip()
+            d["contact_email"] = c_email
+            if q and (q not in nm.casefold()) and (q not in c_email.casefold()):
                 continue
             d["is_system"] = bool(d.get("is_system")) or (nm in protected)
             d["color_key"] = str(d.get("color_key") or DEFAULT_DIRECTORY_COLORS.get(dt, {}).get(nm, "blue"))
@@ -7735,6 +8511,7 @@ class DatabaseManager:
         dir_type: str,
         name: str,
         color_key: str = "",
+        contact_email: str = "",
     ) -> int:
         """Добавляет новую запись в указанный справочник и возвращает её ID."""
         dt = self._validate_directory_type(dir_type)
@@ -7760,12 +8537,16 @@ class DatabaseManager:
 
             ordered = self._normalize_directory_positions(conn, dt)
             next_pos = len(ordered)
+            clean_email = format_email_addresses(parse_email_addresses(contact_email)) if dt == "counterparty" else ""
+            for em in parse_email_addresses(clean_email):
+                if not validate_email_address(em):
+                    raise ValueError(f"Некорректный E-mail контрагента: «{em}».")
             cur = conn.execute(
                 """
-                INSERT INTO directories (dir_type, name, color_key, position, is_system, created_at)
-                VALUES (?, ?, ?, ?, 0, ?)
+                INSERT INTO directories (dir_type, name, color_key, position, is_system, created_at, contact_email)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
                 """,
-                (dt, clean_name, ck, next_pos, now_ru_str()),
+                (dt, clean_name, ck, next_pos, now_ru_str(), clean_email),
             )
             return int(cur.lastrowid)
 
@@ -7775,6 +8556,7 @@ class DatabaseManager:
         new_name: str,
         color_key: Optional[str] = None,
         propagate: bool = True,
+        contact_email: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Обновляет наименование и/или цвет бейджа записи справочника.
@@ -7787,7 +8569,7 @@ class DatabaseManager:
 
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, dir_type, name, color_key, is_system FROM directories WHERE id = ?",
+                "SELECT id, dir_type, name, color_key, is_system, COALESCE(contact_email, '') AS contact_email FROM directories WHERE id = ?",
                 (int(item_id),),
             ).fetchone()
             if row is None:
@@ -7819,9 +8601,15 @@ class DatabaseManager:
             if color_key is not None and color_key.strip() in DIRECTORY_BADGE_COLOR_MAP:
                 eff_color = color_key.strip()
 
+            eff_email = str(row["contact_email"] or "").strip()
+            if dt == "counterparty" and contact_email is not None:
+                eff_email = format_email_addresses(parse_email_addresses(contact_email))
+                for em in parse_email_addresses(eff_email):
+                    if not validate_email_address(em):
+                        raise ValueError(f"Некорректный E-mail контрагента: «{em}».")
             conn.execute(
-                "UPDATE directories SET name = ?, color_key = ? WHERE id = ?",
-                (clean_new, eff_color, int(item_id)),
+                "UPDATE directories SET name = ?, color_key = ?, contact_email = ? WHERE id = ?",
+                (clean_new, eff_color, eff_email, int(item_id)),
             )
 
             updated_tasks = 0
@@ -7866,6 +8654,7 @@ class DatabaseManager:
             "old_name": old_name,
             "new_name": clean_new,
             "color_key": eff_color,
+            "contact_email": eff_email,
             "updated_tasks": updated_tasks,
             "updated_templates": updated_templates,
         }
@@ -8059,7 +8848,11 @@ class DatabaseManager:
         for dt in DIRECTORY_TYPES:
             items = self.get_directory_items(dt)
             payload["directories"][dt] = [
-                {"name": it["name"], "color_key": it["color_key"]}
+                (
+                    {"name": it["name"], "color_key": it["color_key"], "contact_email": it.get("contact_email", "")}
+                    if dt == "counterparty"
+                    else {"name": it["name"], "color_key": it["color_key"]}
+                )
                 for it in items
             ]
             total += len(items)
@@ -8090,20 +8883,91 @@ class DatabaseManager:
                 if isinstance(raw_item, dict):
                     nm = " ".join(str(raw_item.get("name") or "").split()).strip()
                     ck = str(raw_item.get("color_key") or "").strip()
+                    cem = str(raw_item.get("contact_email") or "").strip() if dt == "counterparty" else ""
                 else:
                     nm = " ".join(str(raw_item or "").split()).strip()
                     ck = ""
+                    cem = ""
                 if not nm or nm.casefold() in existing_cf:
                     continue
                 if dt in ("category", "status", "priority", "doc_type") and nm.casefold() == "все":
                     continue
                 try:
-                    self.add_directory_item(dt, nm, color_key=ck)
+                    self.add_directory_item(dt, nm, color_key=ck, contact_email=cem)
                 except ValueError:
                     continue
                 existing_cf.add(nm.casefold())
                 imported += 1
         return {"imported_count": imported}
+
+    def get_counterparty_emails_map(self) -> dict[str, str]:
+        """Возвращает карту {наименование_casefold: contact_email} для справочника «Контрагенты / Объекты» (v6.0)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT name, COALESCE(contact_email, '') AS contact_email
+                FROM directories
+                WHERE dir_type = 'counterparty' AND COALESCE(TRIM(contact_email), '') != ''
+                """
+            ).fetchall()
+        return {str(r["name"]).strip().casefold(): str(r["contact_email"]).strip() for r in rows}
+
+    def resolve_emails_for_entity_refs(self, entity_ref: Optional[str]) -> list[str]:
+        """
+        Подбирает список e-mail получателей по строке «Контрагенты / Объекты» (через «; »):
+          1. Ищет e-mail каждого контрагента в справочнике directories.contact_email;
+          2. Дополнительно извлекает e-mail адреса, если они указаны прямо в тексте строки.
+        """
+        tokens = parse_entity_refs(entity_ref)
+        email_map = self.get_counterparty_emails_map()
+        collected: list[str] = []
+        for tok in tokens:
+            mapped = email_map.get(tok.casefold())
+            if mapped:
+                collected.extend(parse_email_addresses(mapped))
+            collected.extend(extract_emails_from_text(tok))
+        return parse_email_addresses("; ".join(collected))
+
+    def get_recent_email_recipients(self, limit: int = 15) -> list[str]:
+        """Возвращает список недавних e-mail получателей из settings БД (v6.0)."""
+        raw = self.get_setting("email_recent_recipients", "")
+        if not raw.strip():
+            return []
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parse_email_addresses("; ".join(str(x) for x in parsed))[:limit]
+        except Exception:
+            pass
+        return []
+
+    def add_recent_email_recipients(self, emails: list[str], limit: int = 15) -> list[str]:
+        """Добавляет использованные e-mail адреса в начало списка недавних получателей."""
+        fresh = parse_email_addresses("; ".join(emails or []))
+        if not fresh:
+            return self.get_recent_email_recipients(limit=limit)
+        prev = self.get_recent_email_recipients(limit=limit * 2)
+        merged = parse_email_addresses("; ".join(fresh + prev))[:limit]
+        self.set_setting("email_recent_recipients", json.dumps(merged, ensure_ascii=False))
+        return merged
+
+    def log_email_sent(
+        self,
+        task_id: int,
+        to_addrs: list[str],
+        subject: str,
+        mode_label: str = "SMTP",
+        attachment_names: Optional[list[str]] = None,
+        cc_addrs: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Фиксирует факт отправки/подготовки письма в журнале «Ход работы» задачи (v6.0)."""
+        to_str = ", ".join(parse_email_addresses("; ".join(to_addrs or []))) or "—"
+        cc_clean = parse_email_addresses("; ".join(cc_addrs or []))
+        cc_part = f" (копия: {', '.join(cc_clean)})" if cc_clean else ""
+        att_list = [str(a).strip() for a in (attachment_names or []) if str(a).strip()]
+        att_part = f" | Вложения ({len(att_list)}): {', '.join(att_list)}" if att_list else " | Без вложений"
+        note = f"Почта [{mode_label}] → {to_str}{cc_part} | Тема: «{(subject or '').strip() or '(без темы)'}»{att_part}."
+        return self.add_log(task_id, note)
 
     def get_task_links_map(self) -> dict[int, list[int]]:
         """

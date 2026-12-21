@@ -72,7 +72,20 @@ from database import (
     merge_documents_to_pdf,
     render_pdf_page_image,
     is_ru_non_working_day,
+    EMAIL_BODY_TEMPLATES,
+    EMAIL_PROVIDER_PRESETS,
     ENTITY_REF_SEPARATOR,
+    build_webmail_compose_url,
+    create_eml_draft,
+    format_email_addresses,
+    load_email_config,
+    open_outlook_draft_win32,
+    parse_email_addresses,
+    prepare_webmail_attachments_folder,
+    save_email_config,
+    send_email_smtp,
+    test_smtp_connection,
+    validate_email_address,
     format_entity_refs,
     format_file_size,
     merge_entity_refs,
@@ -5678,6 +5691,12 @@ def _render_duotone_icon_pil(
         for cx_k in (32, 50, 68):
             d.line([p(cx_k, 28), p(cx_k, 48)], fill=fg, width=sw)
             d.ellipse(box(cx_k - 5, 13, cx_k + 5, 26), fill=fg)
+    elif kind == "mail":
+        # Конверт электронной почты (Duotone, v6.0)
+        rrect(box(8, 18, 92, 82), r_md, fill=tn, outline=fg, width=sw)
+        d.line([p(11, 22), p(50, 56), p(89, 22)], fill=fg, width=sw, joint="curve")
+        d.line([p(11, 78), p(37, 52)], fill=fg, width=max(3, sw - 1))
+        d.line([p(89, 78), p(63, 52)], fill=fg, width=max(3, sw - 1))
 
     resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
     return img.resize((size * 2, size * 2), resample)
@@ -12770,7 +12789,7 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
 
         meta = DIRECTORY_TYPE_META[dir_type]
         self.title(f"Добавить {meta['singular']}")
-        self.geometry("460x255" if dir_type != "counterparty" else "480x195")
+        self.geometry("460x255" if dir_type != "counterparty" else "480x252")
         self.resizable(False, False)
         self.transient(_own)
         self.grab_set()
@@ -12813,6 +12832,26 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
         self.entry_name.bind("<Return>", lambda _e: self._save())
 
         row_next = 2
+        self.entry_email: Optional[ctk.CTkEntry] = None
+        if dir_type == "counterparty":
+            ctk.CTkLabel(
+                box,
+                text="E-mail контрагента (необязательно — для автоподстановки в Почту):",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=palette["muted_text"],
+                anchor="w",
+            ).grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 3))
+            self.entry_email = ctk.CTkEntry(
+                box,
+                height=30,
+                fg_color=INPUT_BG,
+                border_color=INPUT_BORDER,
+                placeholder_text="info@company.ru (можно несколько через «; »)",
+            )
+            self.entry_email.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+            self.parent_app._bind_context_menu(self.entry_email)
+            self.entry_email.bind("<Return>", lambda _e: self._save())
+            row_next = 4
         if dir_type != "counterparty":
             ctk.CTkLabel(
                 box,
@@ -12894,7 +12933,8 @@ class QuickAddDirectoryItemDialog(ctk.CTkToplevel):
     def _save(self) -> None:
         raw = self.entry_name.get().strip()
         try:
-            self.parent_app.db.add_directory_item(self.dir_type, raw, color_key=self._selected_color)
+            c_email = self.entry_email.get().strip() if self.entry_email is not None else ""
+            self.parent_app.db.add_directory_item(self.dir_type, raw, color_key=self._selected_color, contact_email=c_email)
             clean_name = " ".join(raw.split()).strip()
             self.parent_app._reload_directories_ui(sync_opened_task=False)
             if self.on_created is not None:
@@ -13283,9 +13323,11 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
                 chk.grid(row=0, column=0, padx=(10, 4), pady=6)
                 col_txt = 1
 
+            c_em = str(it.get("contact_email") or "").strip()
+            disp_nm = f"{nm}\n✉ {c_em}" if c_em else nm
             l1 = ctk.CTkLabel(
                 box,
-                text=nm,
+                text=disp_nm,
                 font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color=row_bg,
                 text_color=palette["label_fg"],
@@ -13294,7 +13336,7 @@ class CounterpartyPickerDialog(ctk.CTkToplevel):
                 wraplength=430 if self.multi_select else 450,
                 cursor="hand2",
             )
-            l1.grid(row=0, column=col_txt, sticky="ew", padx=(4 if self.multi_select else 10, 8), pady=7)
+            l1.grid(row=0, column=col_txt, sticky="ew", padx=(4 if self.multi_select else 10, 8), pady=6)
 
             l2 = ctk.CTkLabel(
                 box,
@@ -13648,6 +13690,28 @@ class DirectoriesDialog(ctk.CTkToplevel):
         self.entry_name.bind("<Return>", lambda _e: self._save_item())
         self.entry_name.bind("<KeyRelease>", lambda _e: self._update_badge_preview())
 
+        self.email_section = ctk.CTkFrame(right, fg_color="transparent")
+        self.email_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+        self.email_section.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            self.email_section,
+            text="E-mail (для автоподстановки в Почту, необязательно):",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 3))
+        self.entry_contact_email = ctk.CTkEntry(
+            self.email_section,
+            height=32,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            placeholder_text="office@company.ru (можно несколько через «; »)",
+        )
+        self.entry_contact_email.grid(row=1, column=0, sticky="ew")
+        self.parent_app._bind_context_menu(self.entry_contact_email)
+        self.entry_contact_email.bind("<Return>", lambda _e: self._save_item())
+        self.email_section.grid_remove()
+
         self.color_section = ctk.CTkFrame(right, fg_color="transparent")
         self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
         self.color_section.grid_columnconfigure(0, weight=1)
@@ -13810,11 +13874,15 @@ class DirectoriesDialog(ctk.CTkToplevel):
         )
         self.btn_cancel_edit.grid_remove()
 
+        if hasattr(self, "entry_contact_email") and self.entry_contact_email.winfo_exists():
+            self.entry_contact_email.delete(0, "end")
         if self._cur_type == "counterparty":
             self.color_section.grid_remove()
+            self.email_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
         else:
+            self.email_section.grid_remove()
             self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
-            default_ck = "teal" if self._cur_type == "counterparty" else "blue"
+            default_ck = "blue"
             self._select_color(default_ck)
 
     def _begin_edit(self, item: dict[str, Any]) -> None:
@@ -13839,10 +13907,15 @@ class DirectoriesDialog(ctk.CTkToplevel):
             self.entry_name.configure(state="disabled")
 
         if self._cur_type != "counterparty":
+            self.email_section.grid_remove()
             self.color_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
             self._select_color(item.get("color_key") or "blue")
         else:
             self.color_section.grid_remove()
+            self.email_section.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 10))
+            self.entry_contact_email.delete(0, "end")
+            if item.get("contact_email"):
+                self.entry_contact_email.insert(0, str(item["contact_email"]))
 
         self.btn_save.configure(
             text="Сохранить изменения",
@@ -13959,6 +14032,8 @@ class DirectoriesDialog(ctk.CTkToplevel):
                 else f"{unit_lbl}: {it['tasks_count']}"
             )
             usage_parts = [tasks_lbl]
+            if self._cur_type == "counterparty" and it.get("contact_email"):
+                usage_parts.append(f"E-mail: {it['contact_email']}")
             if self._cur_type in ("category", "priority"):
                 usage_parts.append(f"Шаблонов: {it['templates_count']}")
             ctk.CTkLabel(
@@ -14048,12 +14123,18 @@ class DirectoriesDialog(ctk.CTkToplevel):
 
     def _save_item(self) -> None:
         raw_name = self.entry_name.get().strip()
+        raw_email = (
+            self.entry_contact_email.get().strip()
+            if (self._cur_type == "counterparty" and hasattr(self, "entry_contact_email"))
+            else ""
+        )
         try:
             if self._editing_item is None:
                 self.parent_app.db.add_directory_item(
                     self._cur_type,
                     raw_name,
                     color_key=self._selected_color,
+                    contact_email=raw_email,
                 )
                 self._reset_form()
                 self._reload_list()
@@ -14065,6 +14146,7 @@ class DirectoriesDialog(ctk.CTkToplevel):
                     new_name=raw_name,
                     color_key=self._selected_color,
                     propagate=bool(self.var_propagate.get()),
+                    contact_email=raw_email if self._cur_type == "counterparty" else None,
                 )
                 self._reset_form()
                 self._reload_list()
@@ -16097,6 +16179,25 @@ class LibraryDialog(ctk.CTkToplevel):
         )
         self.btn_dossier.pack(side="left", padx=(0, 4))
         attach_tooltip(self.btn_dossier, "Собрать пакет «Досье» (.zip или папка)\nЭкспортирует отмеченные документы (или всю текущую выборку) с автоматической описью HTML и Excel")
+
+        self.btn_email_docs = ctk.CTkButton(
+            h_btns,
+            text="Почта",
+            image=get_ui_icon("mail", "blue", 15),
+            compound="left",
+            width=88,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            command=self._open_email_for_checked_or_selected,
+        )
+        self.btn_email_docs.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.btn_email_docs, "Отправить документы по электронной почте (Почта v6.0)\nОтправляет отмеченные галочками документы или текущий выбранный файл через SMTP, .eml/Outlook или Веб-почту")
 
         self.btn_maximize = ctk.CTkButton(
             h_btns,
@@ -19352,6 +19453,11 @@ class LibraryDialog(ctk.CTkToplevel):
                 command=lambda d=doc: self._compare_selected_with_previous(d),
             )
             menu.add_separator()
+            menu.add_command(
+                label=f"Отправить по электронной почте...{scope_sfx}",
+                command=lambda pairs=target_pairs: self._open_email_for_pairs(pairs),
+            )
+            menu.add_separator()
             menu.add_command(label="Открыть файл", state="normal" if doc["exists"] else "disabled", command=lambda d=doc: self._open_doc_file(d))
             menu.add_command(label="Показать в папке", command=self._open_selected_folder)
             if doc["task_id"] is not None:
@@ -19618,6 +19724,68 @@ class LibraryDialog(ctk.CTkToplevel):
             self._reload_all(preserve_selection=True)
             self.parent_app._set_status(f"Групповое обновление: изменено документов — {cnt}.")
         _LibraryBulkMetaDialog(self, self.parent_app, items, on_applied=_after_bulk)
+
+
+    def _open_email_for_pairs(self, pairs: list[tuple[str, int]]) -> None:
+        docs_list: list[dict[str, Any]] = []
+        for src_kind, did in pairs:
+            d = self.parent_app.db.get_library_document(src_kind, did)
+            if d is not None:
+                docs_list.append(d)
+        if not docs_list:
+            messagebox.showinfo("Отправка почты", "Выберите хотя бы один документ в Библиотеке.", parent=self)
+            return
+
+        addr_tokens: list[str] = []
+        task_ids: set[int] = set()
+        for d in docs_list:
+            if d.get("addressee"):
+                addr_tokens.append(str(d["addressee"]))
+            if d.get("task_entity_ref"):
+                addr_tokens.append(str(d["task_entity_ref"]))
+            if d.get("task_id") is not None:
+                task_ids.add(int(d["task_id"]))
+        resolved_emails = self.parent_app.db.resolve_emails_for_entity_refs("; ".join(addr_tokens))
+
+        linked_task = self.parent_app.db.get_task_by_id(next(iter(task_ids))) if len(task_ids) == 1 else None
+        subj = (
+            linked_task["title"]
+            if linked_task is not None
+            else (os.path.splitext(docs_list[0]["filename"])[0] if len(docs_list) == 1 else f"Документы ({len(docs_list)} шт.)")
+        )
+        atts = [
+            {"abs_path": d["abs_path"], "filename": d["filename"], "checked": bool(d["exists"])}
+            for d in docs_list
+        ]
+
+        def _on_logged(tid: int) -> None:
+            if self.parent_app.current_task_id == tid:
+                self.parent_app._dirty_tabs.add(self.parent_app.TAB_LOGS)
+                l_cnt = self.parent_app.db.get_logs_count(tid)
+                self.parent_app._update_tab_badge(self.parent_app.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+            self.parent_app._on_task_modified_in_place(tid)
+
+        EmailComposeDialog(
+            self.parent_app,
+            owner=self,
+            task=linked_task,
+            attachments=atts,
+            initial_to=resolved_emails,
+            initial_subject=subj,
+            on_sent_logged=_on_logged,
+        )
+
+    def _open_email_for_checked_or_selected(self) -> None:
+        if self._checked_uids:
+            self._open_email_for_pairs(self._get_checked_pairs())
+        elif self._selected_doc is not None:
+            self._open_email_for_pairs([(self._selected_doc["source"], int(self._selected_doc["doc_id"]))])
+        else:
+            messagebox.showinfo(
+                "Отправка почты",
+                "Отметьте галочками нужные документы или выберите один документ в списке.",
+                parent=self,
+            )
 
     def _open_dossier_dialog(self) -> None:
         items = self._get_checked_pairs()
@@ -21773,6 +21941,1424 @@ class FestiveOverlayController:
 # =============================================================================
 # Модальное окно выбора темы оформления (24 темы + плотность частиц + автоподсказка) — v5.8
 # =============================================================================
+
+
+# =============================================================================
+# Комбо-модуль «Почта v6.0»: настройки SMTP/IMAP, выбор получателей и окно письма
+# =============================================================================
+
+class EmailSettingsDialog(ctk.CTkToplevel):
+    """
+    Окно настройки почтового аккаунта (Mail.ru / Яндекс Почта / Gmail / Свой SMTP),
+    пароля приложения, подписи и опционального сохранения копии в «Отправленные» (IMAP).
+    Все параметры сохраняются строго локально в planner_config.json.
+    """
+
+    PROVIDER_LABELS: dict[str, str] = {
+        "mailru": "Mail.ru",
+        "yandex": "Яндекс Почта",
+        "gmail": "Gmail",
+        "custom": "Свой / корпоративный SMTP",
+    }
+    SECURITY_LABELS: dict[str, str] = {
+        "ssl": "SSL / TLS (порт 465)",
+        "starttls": "STARTTLS (порт 587)",
+        "none": "Без шифрования",
+    }
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: Optional[tk.Misc] = None,
+        on_saved: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> None:
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
+        self.parent_app = parent
+        self.on_saved = on_saved
+        self._test_queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+        self._testing = False
+        self._show_pwd = False
+
+        self.title(f"Настройки электронной почты (SMTP / IMAP — v{APP_VERSION})")
+        self.geometry("650x675")
+        self.minsize(600, 620)
+        self.resizable(False, False)
+        self.transient(_own)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._cfg = load_email_config()
+        self._build_ui()
+        self._load_into_fields(self._cfg)
+        self._center_near_parent(_own)
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_user))
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        w, h = 650, 675
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(20, px + (pw - w) // 2)}+{max(12, py + (ph - h) // 2)}")
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        box = ctk.CTkFrame(
+            self,
+            corner_radius=12,
+            border_width=1,
+            fg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box,
+            text="  Настройки отправки почты (SMTP / IMAP)",
+            image=get_ui_icon("mail", "blue", 18),
+            compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 2))
+
+        ctk.CTkLabel(
+            box,
+            text="Логин и пароль приложения хранятся локально в planner_config.json (не попадают в БД и Git).",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        p_row = ctk.CTkFrame(box, fg_color="transparent")
+        p_row.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+        p_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            p_row, text="Почтовый сервис:", font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"], width=148, anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self._label_to_prov = {v: k for k, v in self.PROVIDER_LABELS.items()}
+        self.var_provider = tk.StringVar(value=self.PROVIDER_LABELS.get(self._cfg["provider"], "Mail.ru"))
+        w_prov, _o_prov = create_bordered_option_menu(
+            p_row,
+            values=list(self.PROVIDER_LABELS.values()),
+            variable=self.var_provider,
+            theme_mode=self.parent_app.appearance_mode,
+            height=30,
+            command=self._on_provider_selected,
+        )
+        w_prov.grid(row=0, column=1, sticky="ew")
+
+        self.lbl_prov_hint = ctk.CTkLabel(
+            box,
+            text="",
+            font=ctk.CTkFont(size=11),
+            fg_color=("#eff6ff", "#15233a"),
+            text_color=("#1e40af", "#93c5fd"),
+            corner_radius=7,
+            anchor="w",
+            justify="left",
+            wraplength=580,
+            padx=10,
+            pady=6,
+        )
+        self.lbl_prov_hint.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        srv_row = ctk.CTkFrame(box, fg_color="transparent")
+        srv_row.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 6))
+        srv_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(srv_row, text="SMTP-сервер:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(srv_row, text="Порт:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ctk.CTkLabel(srv_row, text="Шифрование:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=2, sticky="w", padx=(8, 0))
+
+        self.entry_host = ctk.CTkEntry(srv_row, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="smtp.mail.ru")
+        self.entry_host.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.parent_app._bind_context_menu(self.entry_host)
+
+        self.entry_port = ctk.CTkEntry(srv_row, width=74, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, justify="center")
+        self.entry_port.grid(row=1, column=1, padx=(8, 0), pady=(2, 0))
+
+        self._label_to_sec = {v: k for k, v in self.SECURITY_LABELS.items()}
+        self.var_sec = tk.StringVar(value=self.SECURITY_LABELS["ssl"])
+        w_sec, _o_sec = create_bordered_option_menu(
+            srv_row,
+            values=list(self.SECURITY_LABELS.values()),
+            variable=self.var_sec,
+            theme_mode=self.parent_app.appearance_mode,
+            width=185,
+            height=30,
+        )
+        w_sec.grid(row=1, column=2, padx=(8, 0), pady=(2, 0))
+
+        cred = ctk.CTkFrame(box, fg_color="transparent")
+        cred.grid(row=5, column=0, sticky="ew", padx=14, pady=(2, 6))
+        cred.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(cred, text="Ваш E-mail (логин):", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], width=148, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.entry_user = ctk.CTkEntry(cred, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="example@mail.ru")
+        self.entry_user.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_user)
+
+        ctk.CTkLabel(cred, text="Пароль приложения:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], width=148, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self.entry_pwd = ctk.CTkEntry(cred, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, show="•", placeholder_text="Вставьте пароль внешнего приложения")
+        self.entry_pwd.grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_pwd)
+        self.btn_toggle_pwd = ctk.CTkButton(
+            cred, text="Показать", width=86, height=30, corner_radius=7,
+            fg_color=("#e2e8f0", "#263247"), hover_color=("#cbd5e1", "#334155"),
+            text_color=("#0f172a", "#f8fafc"), font=ctk.CTkFont(size=11),
+            command=self._toggle_pwd_vis,
+        )
+        self.btn_toggle_pwd.grid(row=1, column=2, pady=(0, 6))
+
+        ctk.CTkLabel(cred, text="Имя отправителя:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], width=148, anchor="w").grid(row=2, column=0, sticky="w", pady=(0, 4))
+        self.entry_sender_name = ctk.CTkEntry(cred, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Необязательно, например: И.О. Бойбородов, юрисконсульт")
+        self.entry_sender_name.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_sender_name)
+
+        self.var_remember_pwd = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            box,
+            text="Запомнить пароль локально в planner_config.json (иначе пароль вводится на сеанс)",
+            variable=self.var_remember_pwd,
+            font=ctk.CTkFont(size=11),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+        ).grid(row=6, column=0, sticky="w", padx=14, pady=(0, 6))
+
+        imap_box = ctk.CTkFrame(box, corner_radius=8, border_width=1, fg_color=palette["scroll_bg"], border_color=palette["surface_border"])
+        imap_box.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 8))
+        imap_box.grid_columnconfigure(0, weight=1)
+
+        self.var_imap_sent = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            imap_box,
+            text="Сохранять копию отправленного письма в папку «Отправленные» (IMAP)",
+            variable=self.var_imap_sent,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=0, sticky="w", padx=10, pady=(7, 4))
+
+        im_row = ctk.CTkFrame(imap_box, fg_color="transparent")
+        im_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
+        im_row.grid_columnconfigure(0, weight=1)
+        self.entry_imap_host = ctk.CTkEntry(im_row, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="imap.mail.ru")
+        self.entry_imap_host.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.entry_imap_port = ctk.CTkEntry(im_row, width=64, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, justify="center")
+        self.entry_imap_port.grid(row=0, column=1, padx=(0, 6))
+        self.entry_imap_folder = ctk.CTkEntry(im_row, width=165, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER, placeholder_text="Папка: Отправленные / Sent")
+        self.entry_imap_folder.grid(row=0, column=2)
+
+        ctk.CTkLabel(
+            box, text="Подпись в конце письма:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        ).grid(row=8, column=0, sticky="ew", padx=14, pady=(0, 3))
+        self.txt_signature = ctk.CTkTextbox(
+            box, height=64, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
+        )
+        self.txt_signature.grid(row=9, column=0, sticky="ew", padx=14, pady=(0, 6))
+        self.parent_app._bind_context_menu(self.txt_signature)
+
+        self.lbl_status = ctk.CTkLabel(
+            box, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"], anchor="w", justify="left", wraplength=590,
+        )
+        self.lbl_status.grid(row=10, column=0, sticky="ew", padx=14, pady=(0, 6))
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=11, column=0, sticky="ew", padx=14, pady=(2, 12))
+        btns.grid_columnconfigure(1, weight=1)
+
+        self.btn_test = ctk.CTkButton(
+            btns,
+            text="Проверить подключение",
+            image=get_ui_icon("refresh", "teal", 14),
+            compound="left",
+            width=192,
+            height=34,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            text_color=("#0e7490", "#67e8f9"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._run_test_connection,
+        )
+        self.btn_test.grid(row=0, column=0, padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Сохранить настройки",
+            image=get_ui_icon("save", "white", 15),
+            compound="left",
+            height=34,
+            corner_radius=8,
+            fg_color=("#2563eb", "#1d4ed8"),
+            hover_color=("#1d4ed8", "#1e40af"),
+            text_color="#ffffff",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save,
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Отмена",
+            width=92,
+            height=34,
+            corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"),
+            hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"),
+            command=self._close,
+        ).grid(row=0, column=2)
+
+    def _toggle_pwd_vis(self) -> None:
+        self._show_pwd = not self._show_pwd
+        self.entry_pwd.configure(show="" if self._show_pwd else "•")
+        self.btn_toggle_pwd.configure(text="Скрыть" if self._show_pwd else "Показать")
+
+    def _load_into_fields(self, cfg: dict[str, Any]) -> None:
+        prov = cfg.get("provider", "mailru")
+        self.var_provider.set(self.PROVIDER_LABELS.get(prov, "Mail.ru"))
+        self.lbl_prov_hint.configure(text=EMAIL_PROVIDER_PRESETS.get(prov, EMAIL_PROVIDER_PRESETS["custom"])["app_password_hint"])
+        self.entry_host.delete(0, "end")
+        self.entry_host.insert(0, cfg.get("smtp_host", ""))
+        self.entry_port.delete(0, "end")
+        self.entry_port.insert(0, str(cfg.get("smtp_port", 465)))
+        self.var_sec.set(self.SECURITY_LABELS.get(cfg.get("security", "ssl"), self.SECURITY_LABELS["ssl"]))
+        self.entry_user.delete(0, "end")
+        self.entry_user.insert(0, cfg.get("username", ""))
+        self.entry_pwd.delete(0, "end")
+        self.entry_pwd.insert(0, cfg.get("password", ""))
+        self.entry_sender_name.delete(0, "end")
+        self.entry_sender_name.insert(0, cfg.get("sender_name", ""))
+        self.var_remember_pwd.set(bool(cfg.get("remember_password", True)))
+        self.var_imap_sent.set(bool(cfg.get("save_to_imap_sent", False)))
+        self.entry_imap_host.delete(0, "end")
+        self.entry_imap_host.insert(0, cfg.get("imap_host", ""))
+        self.entry_imap_port.delete(0, "end")
+        self.entry_imap_port.insert(0, str(cfg.get("imap_port", 993)))
+        self.entry_imap_folder.delete(0, "end")
+        self.entry_imap_folder.insert(0, cfg.get("imap_sent_folder", "Sent"))
+        self.txt_signature.delete("1.0", "end")
+        self.txt_signature.insert("1.0", cfg.get("signature", ""))
+
+    def _on_provider_selected(self, label: str) -> None:
+        prov = self._label_to_prov.get(label, "custom")
+        preset = EMAIL_PROVIDER_PRESETS[prov]
+        self.lbl_prov_hint.configure(text=preset["app_password_hint"])
+        if prov != "custom":
+            self.entry_host.delete(0, "end")
+            self.entry_host.insert(0, preset["smtp_host"])
+            self.entry_port.delete(0, "end")
+            self.entry_port.insert(0, str(preset["smtp_port"]))
+            self.var_sec.set(self.SECURITY_LABELS.get(preset["security"], self.SECURITY_LABELS["ssl"]))
+            self.entry_imap_host.delete(0, "end")
+            self.entry_imap_host.insert(0, preset["imap_host"])
+            self.entry_imap_port.delete(0, "end")
+            self.entry_imap_port.insert(0, str(preset["imap_port"]))
+            self.entry_imap_folder.delete(0, "end")
+            self.entry_imap_folder.insert(0, preset["imap_sent_folder"])
+
+    def _collect_cfg(self) -> dict[str, Any]:
+        prov = self._label_to_prov.get(self.var_provider.get(), "custom")
+        sec = self._label_to_sec.get(self.var_sec.get(), "ssl")
+        try:
+            port_i = int(self.entry_port.get().strip() or 465)
+        except ValueError:
+            port_i = 465
+        try:
+            imap_p = int(self.entry_imap_port.get().strip() or 993)
+        except ValueError:
+            imap_p = 993
+        return {
+            "provider": prov,
+            "smtp_host": self.entry_host.get().strip(),
+            "smtp_port": port_i,
+            "security": sec,
+            "username": self.entry_user.get().strip(),
+            "password": self.entry_pwd.get().strip(),
+            "remember_password": bool(self.var_remember_pwd.get()),
+            "sender_name": self.entry_sender_name.get().strip(),
+            "signature": self.txt_signature.get("1.0", "end-1c").strip(),
+            "save_to_imap_sent": bool(self.var_imap_sent.get()),
+            "imap_host": self.entry_imap_host.get().strip(),
+            "imap_port": imap_p,
+            "imap_sent_folder": self.entry_imap_folder.get().strip() or "Sent",
+            "default_mode": self._cfg.get("default_mode", "smtp"),
+            "webmail_provider": prov if prov in ("mailru", "yandex", "gmail") else self._cfg.get("webmail_provider", "mailru"),
+        }
+
+    def _run_test_connection(self) -> None:
+        if self._testing:
+            return
+        cfg = self._collect_cfg()
+        self._testing = True
+        self.btn_test.configure(state="disabled", text="Проверка...")
+        self.lbl_status.configure(text="Подключение к SMTP-серверу...", text_color=("#2563eb", "#60a5fa"))
+
+        def _worker() -> None:
+            res = test_smtp_connection(cfg)
+            self._test_queue.put(("done", res))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self.after(80, self._poll_test)
+
+    def _poll_test(self) -> None:
+        if not self.winfo_exists():
+            return
+        try:
+            kind, payload = self._test_queue.get_nowait()
+        except queue.Empty:
+            if self._testing:
+                self.after(80, self._poll_test)
+            return
+        if kind == "done":
+            self._testing = False
+            self.btn_test.configure(state="normal", text="Проверить подключение")
+            if payload.get("ok"):
+                self.lbl_status.configure(text=payload["message"], text_color=("#15803d", "#4ade80"))
+            else:
+                self.lbl_status.configure(text="Ошибка подключения (см. детали).", text_color=("#dc2626", "#f87171"))
+                messagebox.showerror("Проверка SMTP", payload.get("message", "Ошибка подключения."), parent=self)
+
+    def _save(self) -> None:
+        cfg = self._collect_cfg()
+        saved = save_email_config(cfg)
+        if not cfg["remember_password"] and cfg["password"]:
+            setattr(self.parent_app, "_session_email_password", cfg["password"])
+            saved = dict(saved)
+            saved["password"] = cfg["password"]
+        if self.on_saved is not None:
+            self.on_saved(saved)
+        self.parent_app._set_status("Настройки почтового модуля (SMTP / IMAP) сохранены.")
+        self._close()
+
+
+class _EmailRecipientPickerDialog(ctk.CTkToplevel):
+    """Быстрый выбор e-mail получателей из справочника «Контрагенты / Объекты» и недавних адресов."""
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: tk.Misc,
+        on_pick: Callable[[list[str]], None],
+    ) -> None:
+        super().__init__(owner)
+        self._owner = owner
+        self.parent_app = parent
+        self.on_pick = on_pick
+        self._selected: list[str] = []
+
+        self.title("Выбор получателей (E-mail из справочника и недавние)")
+        self.geometry("580x440")
+        self.minsize(480, 360)
+        self.transient(owner)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        palette = parent._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top.grid_columnconfigure(0, weight=1)
+        self.var_q = tk.StringVar()
+        self.entry_q = ctk.CTkEntry(
+            top, textvariable=self.var_q, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Поиск по контрагенту или e-mail...",
+        )
+        self.entry_q.grid(row=0, column=0, sticky="ew")
+        self.var_q.trace_add("write", lambda *_a: self._render())
+
+        self.scroll = SmoothScrollableFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
+        )
+        self.scroll.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll.grid_columnconfigure(0, weight=1)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(0, weight=1)
+        self.btn_apply = ctk.CTkButton(
+            foot, text="Добавить выбранных", height=32, corner_radius=8,
+            fg_color=("#0e7490", "#0284c7"), hover_color=("#0b5e75", "#0369a1"),
+            text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._apply,
+        )
+        self.btn_apply.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ctk.CTkButton(
+            foot, text="Отмена", width=90, height=32, corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._close,
+        ).grid(row=0, column=1)
+
+        self._render()
+        self.update_idletasks()
+        px, py = owner.winfo_rootx(), owner.winfo_rooty()
+        pw, ph = owner.winfo_width(), owner.winfo_height()
+        self.geometry(f"580x440+{max(20, px + (pw - 580) // 2)}+{max(20, py + (ph - 440) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _toggle(self, email_str: str) -> None:
+        addrs = parse_email_addresses(email_str)
+        if not addrs:
+            return
+        all_in = all(a.casefold() in {x.casefold() for x in self._selected} for a in addrs)
+        if all_in:
+            rm = {a.casefold() for a in addrs}
+            self._selected = [x for x in self._selected if x.casefold() not in rm]
+        else:
+            self._selected = parse_email_addresses("; ".join(self._selected + addrs))
+        self.btn_apply.configure(text=f"Добавить выбранных ({len(self._selected)})" if self._selected else "Добавить выбранных")
+        self._render()
+
+    def _render(self) -> None:
+        for ch in self.scroll.winfo_children():
+            ch.destroy()
+        palette = self.parent_app._get_palette()
+        q = self.var_q.get().strip().casefold()
+        cp_items = [it for it in self.parent_app.db.get_directory_items("counterparty") if it.get("contact_email")]
+        recent = self.parent_app.db.get_recent_email_recipients(limit=15)
+
+        row_i = 0
+        sel_cf = {x.casefold() for x in self._selected}
+
+        if cp_items:
+            filtered_cp = [it for it in cp_items if not q or q in it["name"].casefold() or q in it["contact_email"].casefold()]
+            if filtered_cp:
+                ctk.CTkLabel(
+                    self.scroll, text="ИЗ СПРАВОЧНИКА «КОНТРАГЕНТЫ / ОБЪЕКТЫ»",
+                    font=ctk.CTkFont(size=10, weight="bold"), text_color=palette["muted_text"], anchor="w",
+                ).grid(row=row_i, column=0, sticky="ew", padx=4, pady=(2, 4))
+                row_i += 1
+                for it in filtered_cp:
+                    em = str(it["contact_email"])
+                    is_sel = all(a.casefold() in sel_cf for a in parse_email_addresses(em))
+                    bg = ("#e5f4f6" if self.parent_app.appearance_mode == "Light" else "#16303b") if is_sel else palette["item_bg"]
+                    card = ctk.CTkFrame(self.scroll, corner_radius=8, border_width=1, fg_color=bg, border_color=palette["item_border"], cursor="hand2")
+                    card.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 4))
+                    card.grid_columnconfigure(1, weight=1)
+                    row_i += 1
+                    v = tk.BooleanVar(value=is_sel)
+                    ctk.CTkCheckBox(card, text="", width=20, variable=v, command=lambda e=em: self._toggle(e)).grid(row=0, column=0, padx=(8, 4), pady=6)
+                    lbl = ctk.CTkLabel(
+                        card, text=f"{it['name']}\n{em}", font=ctk.CTkFont(size=11, weight="bold"),
+                        text_color=palette["label_fg"], anchor="w", justify="left", wraplength=470, cursor="hand2",
+                    )
+                    lbl.grid(row=0, column=1, sticky="ew", padx=(2, 8), pady=5)
+                    lbl.bind("<Button-1>", lambda _e, e=em: self._toggle(e))
+
+        filtered_rec = [r for r in recent if not q or q in r.casefold()]
+        if filtered_rec:
+            ctk.CTkLabel(
+                self.scroll, text="НЕДАВНИЕ ПОЛУЧАТЕЛИ",
+                font=ctk.CTkFont(size=10, weight="bold"), text_color=palette["muted_text"], anchor="w",
+            ).grid(row=row_i, column=0, sticky="ew", padx=4, pady=(8 if row_i else 2, 4))
+            row_i += 1
+            for r_em in filtered_rec:
+                is_sel = r_em.casefold() in sel_cf
+                bg = ("#e5f4f6" if self.parent_app.appearance_mode == "Light" else "#16303b") if is_sel else palette["item_bg"]
+                card = ctk.CTkFrame(self.scroll, corner_radius=8, border_width=1, fg_color=bg, border_color=palette["item_border"], cursor="hand2")
+                card.grid(row=row_i, column=0, sticky="ew", padx=2, pady=(0, 4))
+                card.grid_columnconfigure(1, weight=1)
+                row_i += 1
+                v = tk.BooleanVar(value=is_sel)
+                ctk.CTkCheckBox(card, text="", width=20, variable=v, command=lambda e=r_em: self._toggle(e)).grid(row=0, column=0, padx=(8, 4), pady=5)
+                lbl = ctk.CTkLabel(card, text=r_em, font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], anchor="w", cursor="hand2")
+                lbl.grid(row=0, column=1, sticky="ew", padx=(2, 8), pady=5)
+                lbl.bind("<Button-1>", lambda _e, e=r_em: self._toggle(e))
+
+        if row_i == 0:
+            ctk.CTkLabel(
+                self.scroll,
+                text="Адреса E-mail пока не сохранены.\nЗадайте E-mail контрагентам в разделе «Справочники → Контрагенты / Объекты»\nили введите адрес вручную в окне письма.",
+                text_color=palette["muted_text"], justify="center",
+            ).grid(row=0, column=0, pady=36, padx=12)
+        self.scroll.sync_layout(reset_scroll=False)
+
+    def _apply(self) -> None:
+        if self._selected:
+            self.on_pick(list(self._selected))
+        self._close()
+
+
+class EmailComposeDialog(ctk.CTkToplevel):
+    """
+    Комбо-модуль «Почта v6.0»: единое окно отправки писем и документов из Карточки,
+    вкладки «Документы» и «Библиотеки документов» в трёх режимах:
+      1. SMTP (прямая отправка — Mail.ru / Яндекс / Gmail / корпоративный SMTP);
+      2. Черновик (.eml / Microsoft Outlook) с вложениями;
+      3. Веб-почта (браузер: Mail.ru / Яндекс / Gmail + подготовленная папка с файлами).
+    """
+
+    MODE_LABELS: dict[str, str] = {
+        "smtp": "SMTP (прямая отправка)",
+        "eml": "Черновик (.eml / Outlook)",
+        "webmail": "Веб-почта (браузер)",
+    }
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: Optional[tk.Misc] = None,
+        task: Optional[dict[str, Any]] = None,
+        attachments: Optional[list[dict[str, Any]]] = None,
+        initial_to: Optional[list[str]] = None,
+        initial_subject: str = "",
+        initial_body: str = "",
+        on_sent_logged: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
+        self.parent_app = parent
+        self._task = dict(task) if task is not None else None
+        self._task_id: Optional[int] = int(task["id"]) if task is not None and task.get("id") is not None else None
+        self.on_sent_logged = on_sent_logged
+
+        self._cfg = load_email_config()
+        sess_pwd = getattr(parent, "_session_email_password", "")
+        if not self._cfg.get("password") and sess_pwd:
+            self._cfg["password"] = sess_pwd
+
+        self._att_items: list[dict[str, Any]] = []
+        seen_p: set[str] = set()
+        for a in (attachments or []):
+            p = os.path.abspath(str(a.get("abs_path") or a.get("path") or ""))
+            if not p or p.casefold() in seen_p:
+                continue
+            seen_p.add(p.casefold())
+            exists = os.path.isfile(p)
+            sz = int(os.path.getsize(p)) if exists else 0
+            self._att_items.append(
+                {
+                    "path": p,
+                    "filename": str(a.get("filename") or os.path.basename(p)),
+                    "size": sz,
+                    "exists": exists,
+                    "checked": bool(a.get("checked", True)) and exists,
+                }
+            )
+        self._att_vars: list[tk.BooleanVar] = []
+        self._worker_queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+        self._busy = False
+
+        resolved_to = list(initial_to or [])
+        if not resolved_to and self._task is not None:
+            resolved_to = self.parent_app.db.resolve_emails_for_entity_refs(self._task.get("entity_ref", ""))
+        self._initial_to_str = format_email_addresses(resolved_to)
+
+        if initial_subject.strip():
+            self._initial_subject = initial_subject.strip()
+        elif self._task is not None:
+            self._initial_subject = str(self._task.get("title") or "").strip()
+        elif len(self._att_items) == 1:
+            self._initial_subject = os.path.splitext(self._att_items[0]["filename"])[0]
+        else:
+            self._initial_subject = "Направление документов"
+
+        self._initial_body = initial_body
+        if not self._initial_body.strip():
+            self._initial_body = self._render_body_template("Сопроводительное письмо")
+
+        self.title(
+            f"Отправка почты — Задача #{self._task_id} (Почта v{APP_VERSION})"
+            if self._task_id is not None
+            else f"Отправка почты и документов (Почта v{APP_VERSION})"
+        )
+        self.geometry("840x710")
+        self.minsize(720, 600)
+        self.resizable(True, True)
+        self.transient(_own)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._center_near_parent(_own)
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_to if not self._initial_to_str else self.txt_body))
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        sw = max(900, int(self.winfo_screenwidth() or 1280))
+        sh = max(640, int(self.winfo_screenheight() or 760))
+        w = min(860, sw - 60)
+        h = min(720, sh - 70)
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        x = max(16, min(sw - w - 16, px + (pw - w) // 2))
+        y = max(12, min(sh - h - 40, py + (ph - h) // 2))
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _close(self) -> None:
+        if self._busy:
+            return
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _get_selected_attachment_paths(self) -> list[str]:
+        return [it["path"] for it in self._att_items if it["checked"] and it["exists"]]
+
+    def _render_body_template(self, tpl_name: str) -> str:
+        tpl_map = dict(EMAIL_BODY_TEMPLATES)
+        raw = tpl_map.get(tpl_name, "")
+        att_names = [it["filename"] for it in self._att_items if it["checked"] and it["exists"]]
+        att_block = (
+            "Прилагаемые документы:\n" + "\n".join(f"— {nm}" for nm in att_names)
+            if att_names
+            else ""
+        )
+        t = self._task or {}
+        desc_plain = strip_rich_markup(str(t.get("description") or "")).strip()
+        rendered = raw.format(
+            task_id=t.get("id") or "—",
+            title=str(t.get("title") or self._initial_subject or "").strip(),
+            entity_ref=str(t.get("entity_ref") or "—").strip() or "—",
+            status=str(t.get("status") or "—").strip(),
+            deadline=str(t.get("deadline_ru") or "не задан").strip() or "не задан",
+            description=desc_plain,
+            attachments_block=att_block,
+        ).strip()
+        sig = (self._cfg.get("signature") or "").strip()
+        if sig:
+            rendered = f"{rendered}\n\n{sig}" if rendered else sig
+        return rendered
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        root_box = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        root_box.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+        root_box.grid_columnconfigure(0, weight=1)
+        root_box.grid_rowconfigure(4, weight=1)
+
+        head = ctk.CTkFrame(root_box, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
+        head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            head,
+            text="  Отправка электронной почты (Комбо-модуль v6.0)",
+            image=get_ui_icon("mail", "blue", 18),
+            compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.lbl_sender_pill = ctk.CTkLabel(
+            head, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"), text_color=("#1e40af", "#93c5fd"),
+            corner_radius=7, height=24, padx=8,
+        )
+        self.lbl_sender_pill.grid(row=0, column=1, padx=(8, 6))
+
+        btn_settings = ctk.CTkButton(
+            head,
+            text="Настройки почты",
+            image=get_ui_icon("database", "indigo", 14),
+            compound="left",
+            width=148,
+            height=30,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#b4bfe8", "#3c4673"),
+            fg_color=("#eceffd", "#1d2238"),
+            hover_color=("#dce2fb", "#272e4c"),
+            text_color=("#3730a3", "#a5b4fc"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._open_email_settings,
+        )
+        btn_settings.grid(row=0, column=2, sticky="e")
+        attach_tooltip(btn_settings, "Настроить почтовый аккаунт (Mail.ru / Яндекс / Gmail / Свой SMTP), пароль приложения и подпись")
+
+        mode_bar = ctk.CTkFrame(root_box, fg_color="transparent")
+        mode_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self._label_to_mode = {v: k for k, v in self.MODE_LABELS.items()}
+        init_mode_lbl = self.MODE_LABELS.get(self._cfg.get("default_mode", "smtp"), self.MODE_LABELS["smtp"])
+        self.var_mode = tk.StringVar(value=init_mode_lbl)
+        self.seg_mode = DistinctButtonGroup(
+            mode_bar,
+            values=list(self.MODE_LABELS.values()),
+            variable=self.var_mode,
+            command=self._on_mode_changed,
+            height=30,
+            corner_radius=8,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            gap=6,
+            button_widths={
+                "SMTP (прямая отправка)": 196,
+                "Черновик (.eml / Outlook)": 204,
+                "Веб-почта (браузер)": 176,
+            },
+            style_keys={
+                "SMTP (прямая отправка)": "blue",
+                "Черновик (.eml / Outlook)": "violet",
+                "Веб-почта (браузер)": "teal",
+            },
+            theme_mode=self.parent_app.appearance_mode,
+            surface_bg=palette["surface_bg"],
+        )
+        self.seg_mode.pack(side="left")
+
+        form = ctk.CTkFrame(root_box, fg_color="transparent")
+        form.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+        form.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(form, text="Кому *:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], width=68, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 5))
+        self.entry_to = ctk.CTkEntry(
+            form, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="recipient@company.ru (несколько — через «; »)",
+        )
+        if self._initial_to_str:
+            self.entry_to.insert(0, self._initial_to_str)
+        self.entry_to.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(0, 5))
+        self.parent_app._bind_context_menu(self.entry_to)
+
+        btn_pick_rec = ctk.CTkButton(
+            form, text="Из справочника", image=get_ui_icon("book", "teal", 13), compound="left",
+            width=132, height=30, corner_radius=7, border_width=1,
+            border_color=("#9acbd2", "#2b505d"), fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"), text_color=("#0e7490", "#67e8f9"),
+            font=ctk.CTkFont(size=11, weight="bold"), command=self._open_recipient_picker,
+        )
+        btn_pick_rec.grid(row=0, column=2, pady=(0, 5))
+        attach_tooltip(btn_pick_rec, "Выбрать e-mail получателей из справочника «Контрагенты / Объекты» и недавних адресов")
+
+        ctk.CTkLabel(form, text="Копия:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["muted_text"], width=68, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 5))
+        self.entry_cc = ctk.CTkEntry(
+            form, height=28, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Необязательно (CC через «; »)",
+        )
+        self.entry_cc.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 5))
+        self.parent_app._bind_context_menu(self.entry_cc)
+
+        ctk.CTkLabel(form, text="Тема *:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"], width=68, anchor="w").grid(row=2, column=0, sticky="w")
+        self.entry_subject = ctk.CTkEntry(form, height=30, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_subject.insert(0, self._initial_subject)
+        self.entry_subject.grid(row=2, column=1, columnspan=2, sticky="ew")
+        self.parent_app._bind_context_menu(self.entry_subject)
+
+        tpl_row = ctk.CTkFrame(root_box, fg_color="transparent")
+        tpl_row.grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 4))
+        ctk.CTkLabel(tpl_row, text="Текст письма:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).pack(side="left", padx=(0, 8))
+        self.var_tpl = tk.StringVar(value=EMAIL_BODY_TEMPLATES[0][0])
+        w_tpl, _o_tpl = create_bordered_option_menu(
+            tpl_row,
+            values=[name for name, _txt in EMAIL_BODY_TEMPLATES],
+            variable=self.var_tpl,
+            theme_mode=self.parent_app.appearance_mode,
+            width=235,
+            height=26,
+        )
+        w_tpl.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            tpl_row, text="Применить шаблон", width=130, height=26, corner_radius=6,
+            fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
+            border_width=1, border_color=("#cbd5e1", "#475569"),
+            text_color=("#0f172a", "#e2e8f0"), font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._apply_selected_template,
+        ).pack(side="left")
+
+        self.txt_body = ctk.CTkTextbox(
+            root_box, wrap="word", corner_radius=8, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
+        )
+        self.txt_body.grid(row=4, column=0, sticky="nsew", padx=14, pady=(0, 8))
+        self.txt_body.insert("1.0", self._initial_body)
+        self.parent_app._bind_context_menu(self.txt_body)
+
+        att_box = ctk.CTkFrame(
+            root_box, corner_radius=9, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
+        )
+        att_box.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
+        att_box.grid_columnconfigure(0, weight=1)
+
+        att_head = ctk.CTkFrame(att_box, fg_color="transparent")
+        att_head.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 4))
+        att_head.grid_columnconfigure(0, weight=1)
+
+        self.lbl_att_hdr = ctk.CTkLabel(
+            att_head, text="Вложения (0)", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        )
+        self.lbl_att_hdr.grid(row=0, column=0, sticky="w")
+
+        self.var_pack_zip = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            att_head, text="Упаковать в .zip", variable=self.var_pack_zip,
+            font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"],
+            checkbox_width=17, checkbox_height=17, border_width=2, border_color=("#64748b", "#64748b"),
+        ).grid(row=0, column=1, padx=(6, 8))
+
+        ctk.CTkButton(
+            att_head, text="+ Файл с диска", width=112, height=24, corner_radius=6,
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            border_width=1, border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"), font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._add_disk_files,
+        ).grid(row=0, column=2, padx=(0, 4))
+
+        ctk.CTkButton(
+            att_head, text="Все", width=42, height=24, corner_radius=6,
+            fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
+            text_color=("#334155", "#cbd5e1"), font=ctk.CTkFont(size=10),
+            command=lambda: self._toggle_all_atts(True),
+        ).grid(row=0, column=3, padx=(0, 3))
+
+        ctk.CTkButton(
+            att_head, text="Снять", width=50, height=24, corner_radius=6,
+            fg_color=("#f1f5f9", "#1e293b"), hover_color=("#e2e8f0", "#334155"),
+            text_color=("#334155", "#cbd5e1"), font=ctk.CTkFont(size=10),
+            command=lambda: self._toggle_all_atts(False),
+        ).grid(row=0, column=4)
+
+        self.scroll_atts = SmoothScrollableFrame(
+            att_box, height=96, corner_radius=7, border_width=0,
+            fg_color=palette["surface_bg"], bg_color=palette["scroll_bg"],
+        )
+        self.scroll_atts.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 7))
+        self.scroll_atts.grid_columnconfigure(0, weight=1)
+
+        self.mode_opts_bar = ctk.CTkFrame(root_box, fg_color="transparent")
+        self.mode_opts_bar.grid(row=6, column=0, sticky="ew", padx=14, pady=(0, 6))
+
+        self.var_prefer_outlook = tk.BooleanVar(value=True)
+        self.chk_outlook = ctk.CTkCheckBox(
+            self.mode_opts_bar,
+            text="Открыть напрямую в Microsoft Outlook (если не установлен — откроется .eml черновик)",
+            variable=self.var_prefer_outlook,
+            font=ctk.CTkFont(size=11),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+        )
+        self.btn_save_eml_as = ctk.CTkButton(
+            self.mode_opts_bar,
+            text="Сохранить .eml как...",
+            width=142,
+            height=26,
+            corner_radius=7,
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            border_width=1,
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._save_eml_as,
+        )
+
+        self._web_lbl_to_key = {"Mail.ru": "mailru", "Яндекс Почта": "yandex", "Gmail": "gmail"}
+        self._web_key_to_lbl = {v: k for k, v in self._web_lbl_to_key.items()}
+        self.var_web_prov = tk.StringVar(
+            value=self._web_key_to_lbl.get(self._cfg.get("webmail_provider", "mailru"), "Mail.ru")
+        )
+        self.lbl_web_prov = ctk.CTkLabel(
+            self.mode_opts_bar, text="Открыть веб-почту:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+        )
+        self.w_web_prov, _o_wp = create_bordered_option_menu(
+            self.mode_opts_bar,
+            values=list(self._web_lbl_to_key.keys()),
+            variable=self.var_web_prov,
+            theme_mode=self.parent_app.appearance_mode,
+            width=145,
+            height=26,
+        )
+        self.lbl_web_note = ctk.CTkLabel(
+            self.mode_opts_bar,
+            text="Откроет окно письма в браузере и папку с выбранными файлами для перетаскивания.",
+            font=ctk.CTkFont(size=10),
+            text_color=palette["muted_text"],
+        )
+
+        foot_top = ctk.CTkFrame(root_box, fg_color="transparent")
+        foot_top.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 4))
+        foot_top.grid_columnconfigure(1, weight=1)
+
+        self.var_log_task = tk.BooleanVar(value=self._task_id is not None)
+        self.chk_log_task = ctk.CTkCheckBox(
+            foot_top,
+            text=(f"Записать отправку в «Ход работы» задачи #{self._task_id}" if self._task_id is not None else "Привязка к задаче отсутствует"),
+            variable=self.var_log_task,
+            state="normal" if self._task_id is not None else "disabled",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+        )
+        self.chk_log_task.grid(row=0, column=0, sticky="w")
+
+        self.lbl_progress = ctk.CTkLabel(
+            foot_top, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#2563eb", "#60a5fa"), anchor="e",
+        )
+        self.lbl_progress.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        foot_btns = ctk.CTkFrame(root_box, fg_color="transparent")
+        foot_btns.grid(row=8, column=0, sticky="ew", padx=14, pady=(2, 12))
+        foot_btns.grid_columnconfigure(0, weight=1)
+
+        self.btn_send = ctk.CTkButton(
+            foot_btns,
+            text="Отправить письмо (SMTP)",
+            image=get_ui_icon("send", "white", 15),
+            compound="left",
+            height=36,
+            corner_radius=9,
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self._execute_primary_action,
+        )
+        self.btn_send.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.btn_close = ctk.CTkButton(
+            foot_btns, text="Закрыть", width=102, height=36, corner_radius=9,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._close,
+        )
+        self.btn_close.grid(row=0, column=1)
+
+        self._refresh_sender_pill()
+        self._render_attachments_list()
+        self._on_mode_changed(self.var_mode.get())
+
+    def _refresh_sender_pill(self) -> None:
+        user = (self._cfg.get("username") or "").strip()
+        prov = EMAIL_PROVIDER_PRESETS.get(self._cfg.get("provider", "mailru"), EMAIL_PROVIDER_PRESETS["custom"])["short_label"]
+        if user:
+            self.lbl_sender_pill.configure(
+                text=f"{prov}: {user}",
+                fg_color=("#e7f5ed", "#162923"),
+                text_color=("#166534", "#86efac"),
+            )
+        else:
+            self.lbl_sender_pill.configure(
+                text="SMTP не настроен (доступны .eml и Веб-почта)",
+                fg_color=("#fef3c7", "#3b2c12"),
+                text_color=("#92400e", "#fbbf24"),
+            )
+
+    def _open_email_settings(self) -> None:
+        def _on_saved(new_cfg: dict[str, Any]) -> None:
+            self._cfg = dict(new_cfg)
+            self._refresh_sender_pill()
+        EmailSettingsDialog(self.parent_app, owner=self, on_saved=_on_saved)
+
+    def _open_recipient_picker(self) -> None:
+        def _on_pick(addrs: list[str]) -> None:
+            cur = parse_email_addresses(self.entry_to.get())
+            merged = format_email_addresses(cur + addrs)
+            self.entry_to.delete(0, "end")
+            self.entry_to.insert(0, merged)
+        _EmailRecipientPickerDialog(self.parent_app, owner=self, on_pick=_on_pick)
+
+    def _apply_selected_template(self) -> None:
+        txt = self._render_body_template(self.var_tpl.get())
+        self.txt_body.delete("1.0", "end")
+        self.txt_body.insert("1.0", txt)
+
+    def _render_attachments_list(self) -> None:
+        for ch in self.scroll_atts.winfo_children():
+            ch.destroy()
+        self._att_vars.clear()
+        palette = self.parent_app._get_palette()
+
+        if not self._att_items:
+            ctk.CTkLabel(
+                self.scroll_atts,
+                text="Вложений нет. Нажмите «+ Файл с диска», чтобы прикрепить документы.",
+                font=ctk.CTkFont(size=11), text_color=palette["muted_text"],
+            ).grid(row=0, column=0, pady=18, padx=8)
+            self._update_att_header()
+            return
+
+        for idx, it in enumerate(self._att_items):
+            v = tk.BooleanVar(value=it["checked"])
+            self._att_vars.append(v)
+            row = ctk.CTkFrame(self.scroll_atts, fg_color="transparent")
+            row.grid(row=idx, column=0, sticky="ew", padx=2, pady=1)
+            row.grid_columnconfigure(1, weight=1)
+
+            def _on_t(i: int = idx, bv: tk.BooleanVar = v) -> None:
+                self._att_items[i]["checked"] = bool(bv.get())
+                self._update_att_header()
+
+            ctk.CTkCheckBox(
+                row, text="", width=20, checkbox_width=17, checkbox_height=17,
+                variable=v, state="normal" if it["exists"] else "disabled",
+                border_width=2, border_color=("#64748b", "#64748b"),
+                command=_on_t,
+            ).grid(row=0, column=0, padx=(4, 4))
+
+            name_lbl = it["filename"] if it["exists"] else f"{it['filename']} [не найден]"
+            ctk.CTkLabel(
+                row, text=name_lbl, font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=palette["label_fg"] if it["exists"] else ("#dc2626", "#f87171"),
+                anchor="w",
+            ).grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+            ctk.CTkLabel(
+                row, text=format_file_size(it["size"]) if it["exists"] else "—",
+                font=ctk.CTkFont(size=10), text_color=palette["muted_text"],
+            ).grid(row=0, column=2, sticky="e", padx=(0, 6))
+
+        self._update_att_header()
+        self.scroll_atts.sync_layout(reset_scroll=False)
+
+    def _update_att_header(self) -> None:
+        chosen = [it for it in self._att_items if it["checked"] and it["exists"]]
+        total_sz = sum(it["size"] for it in chosen)
+        warn = "  ⚠ > 20 МБ (рекомендуется .zip)" if total_sz > 20 * 1024 * 1024 else ""
+        self.lbl_att_hdr.configure(
+            text=f"Вложения: выбрано {len(chosen)} из {len(self._att_items)} ({format_file_size(total_sz)}){warn}",
+            text_color=("#dc2626", "#f87171") if warn else self.parent_app._get_palette()["label_fg"],
+        )
+
+    def _toggle_all_atts(self, flag: bool) -> None:
+        for it in self._att_items:
+            it["checked"] = bool(flag) and it["exists"]
+        self._render_attachments_list()
+
+    def _add_disk_files(self) -> None:
+        paths = filedialog.askopenfilenames(title="Выберите файлы для отправки по почте", parent=self)
+        if not paths:
+            return
+        existing = {it["path"].casefold() for it in self._att_items}
+        for p in paths:
+            ap = os.path.abspath(p)
+            if ap.casefold() in existing or not os.path.isfile(ap):
+                continue
+            existing.add(ap.casefold())
+            self._att_items.append(
+                {
+                    "path": ap,
+                    "filename": os.path.basename(ap),
+                    "size": int(os.path.getsize(ap)),
+                    "exists": True,
+                    "checked": True,
+                }
+            )
+        self._render_attachments_list()
+
+    def _on_mode_changed(self, label: str) -> None:
+        mode = self._label_to_mode.get(label, "smtp")
+        for w in (self.chk_outlook, self.btn_save_eml_as, self.lbl_web_prov, self.w_web_prov, self.lbl_web_note):
+            w.pack_forget()
+        if mode == "smtp":
+            self.btn_send.configure(text="Отправить письмо (SMTP)", fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"))
+        elif mode == "eml":
+            self.chk_outlook.pack(side="left", padx=(0, 8))
+            self.btn_save_eml_as.pack(side="right")
+            self.btn_send.configure(text="Открыть черновик (.eml / Outlook)", fg_color=("#6d48c7", "#6d28d9"), hover_color=("#5b38b0", "#7c3aed"))
+        else:
+            self.lbl_web_prov.pack(side="left", padx=(0, 6))
+            self.w_web_prov.pack(side="left", padx=(0, 10))
+            self.lbl_web_note.pack(side="left")
+            self.btn_send.configure(text="Открыть Веб-почту и папку с файлами", fg_color=("#0e7490", "#0284c7"), hover_color=("#0b5e75", "#0369a1"))
+
+    def _finish_logging(self, to_list: list[str], cc_list: list[str], subject: str, mode_lbl: str, att_names: list[str]) -> None:
+        self.parent_app.db.add_recent_email_recipients(to_list + cc_list)
+        if self._task_id is not None and bool(self.var_log_task.get()):
+            try:
+                self.parent_app.db.log_email_sent(
+                    self._task_id,
+                    to_addrs=to_list,
+                    subject=subject,
+                    mode_label=mode_lbl,
+                    attachment_names=att_names,
+                    cc_addrs=cc_list,
+                )
+                if self.on_sent_logged is not None:
+                    self.on_sent_logged(self._task_id)
+            except Exception:
+                pass
+
+    def _save_eml_as(self) -> None:
+        to_list = parse_email_addresses(self.entry_to.get())
+        cc_list = parse_email_addresses(self.entry_cc.get())
+        subj = self.entry_subject.get().strip() or "Письмо"
+        body = self.txt_body.get("1.0", "end-1c")
+        paths = self._get_selected_attachment_paths()
+        out = filedialog.asksaveasfilename(
+            title="Сохранить черновик письма (.eml)",
+            defaultextension=".eml",
+            initialfile=f"LegalPlanner_{datetime.now().strftime('%Y%m%d_%H%M')}.eml",
+            filetypes=[("Письмо EML", "*.eml"), ("Все файлы", "*.*")],
+            parent=self,
+        )
+        if not out:
+            return
+        try:
+            res = create_eml_draft(
+                to_addrs=to_list, subject=subj, body_text=body, cc_addrs=cc_list,
+                from_addr=self._cfg.get("username", ""), sender_name=self._cfg.get("sender_name", ""),
+                attachment_paths=paths, pack_as_zip=bool(self.var_pack_zip.get()),
+                output_path=out,
+            )
+            self._finish_logging(to_list, cc_list, subj, "Черновик .eml", res["attached_names"])
+            self.parent_app._set_status(f"Черновик письма сохранён: {os.path.basename(res['eml_path'])}")
+            messagebox.showinfo("Черновик сохранён", f"Файл .eml успешно сохранён:\n{res['eml_path']}", parent=self)
+        except Exception as exc:
+            messagebox.showerror("Ошибка создания .eml", str(exc), parent=self)
+
+    def _execute_primary_action(self) -> None:
+        if self._busy:
+            return
+        mode = self._label_to_mode.get(self.var_mode.get(), "smtp")
+        to_list = parse_email_addresses(self.entry_to.get())
+        cc_list = parse_email_addresses(self.entry_cc.get())
+        subj = self.entry_subject.get().strip()
+        body = self.txt_body.get("1.0", "end-1c")
+        paths = self._get_selected_attachment_paths()
+        pack_zip = bool(self.var_pack_zip.get())
+        zip_name = f"Документы_дело_{self._task_id}.zip" if self._task_id is not None else "Документы_LegalPlanner.zip"
+
+        self._cfg["default_mode"] = mode
+        self._cfg["webmail_provider"] = self._web_lbl_to_key.get(self.var_web_prov.get(), "mailru")
+        try:
+            save_email_config(self._cfg)
+        except Exception:
+            pass
+
+        if mode == "webmail":
+            prov = self._web_lbl_to_key.get(self.var_web_prov.get(), "mailru")
+            prov_name = self.var_web_prov.get()
+            url = build_webmail_compose_url(prov, to_list, subj, body, cc_addrs=cc_list)
+            out_dir, copied_names = prepare_webmail_attachments_folder(paths, pack_as_zip=pack_zip, zip_filename=zip_name)
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(body)
+            except tk.TclError:
+                pass
+            webbrowser.open(url)
+            if out_dir:
+                open_path_in_os(out_dir)
+            self._finish_logging(to_list, cc_list, subj, f"Веб-почта {prov_name}", copied_names)
+            self.parent_app._set_status(f"Открыта веб-почта ({prov_name}); текст скопирован в буфер.")
+            if out_dir:
+                messagebox.showinfo(
+                    "Веб-почта открыта",
+                    f"В браузере открыто окно создания письма ({prov_name}), а текст скопирован в буфер обмена.\n\n"
+                    f"В Проводнике открыта папка с выбранными файлами ({len(copied_names)} шт.) — "
+                    f"просто перетащите их мышью в окно письма.",
+                    parent=self,
+                )
+            self._close()
+            return
+
+        if mode == "eml":
+            for addr in to_list + cc_list:
+                if not validate_email_address(addr):
+                    messagebox.showwarning("Проверка адреса", f"Некорректный адрес e-mail: «{addr}».", parent=self)
+                    return
+            if sys.platform == "win32" and bool(self.var_prefer_outlook.get()):
+                self._start_bg_worker("outlook", to_list, cc_list, subj, body, paths, pack_zip, zip_name)
+            else:
+                try:
+                    res = create_eml_draft(
+                        to_addrs=to_list, subject=subj, body_text=body, cc_addrs=cc_list,
+                        from_addr=self._cfg.get("username", ""), sender_name=self._cfg.get("sender_name", ""),
+                        attachment_paths=paths, pack_as_zip=pack_zip, zip_filename=zip_name,
+                    )
+                    open_path_in_os(res["eml_path"])
+                    self._finish_logging(to_list, cc_list, subj, "Черновик .eml", res["attached_names"])
+                    self.parent_app._set_status(f"Открыт черновик .eml ({len(res['attached_names'])} влож.).")
+                    self._close()
+                except Exception as exc:
+                    messagebox.showerror("Ошибка создания черновика", str(exc), parent=self)
+            return
+
+        if not to_list:
+            messagebox.showwarning("Получатель не указан", "Укажите хотя бы одного получателя в поле «Кому».", parent=self)
+            self.entry_to.focus_set()
+            return
+        for addr in to_list + cc_list:
+            if not validate_email_address(addr):
+                messagebox.showwarning("Некорректный E-mail", f"Проверьте адрес электронной почты: «{addr}».", parent=self)
+                return
+        if not (self._cfg.get("smtp_host") and self._cfg.get("username") and self._cfg.get("password")):
+            go_cfg = messagebox.askyesno(
+                "Требуется настройка SMTP",
+                "Для прямой отправки письма через SMTP необходимо один раз указать почтовый сервис, e-mail и пароль приложения.\n\n"
+                "Открыть «Настройки почты» прямо сейчас?",
+                parent=self,
+            )
+            if go_cfg:
+                self._open_email_settings()
+            return
+
+        self._start_bg_worker("smtp", to_list, cc_list, subj, body, paths, pack_zip, zip_name)
+
+    def _start_bg_worker(
+        self,
+        action: str,
+        to_list: list[str],
+        cc_list: list[str],
+        subj: str,
+        body: str,
+        paths: list[str],
+        pack_zip: bool,
+        zip_name: str,
+    ) -> None:
+        self._busy = True
+        self.btn_send.configure(state="disabled")
+        self.btn_close.configure(state="disabled")
+        self.lbl_progress.configure(text="Выполняется...", text_color=("#2563eb", "#60a5fa"))
+        cfg_copy = dict(self._cfg)
+
+        def _worker() -> None:
+            try:
+                if action == "smtp":
+                    res = send_email_smtp(
+                        cfg_copy,
+                        to_addrs=to_list,
+                        subject=subj,
+                        body_text=body,
+                        cc_addrs=cc_list,
+                        attachment_paths=paths,
+                        pack_as_zip=pack_zip,
+                        zip_filename=zip_name,
+                        on_status=lambda msg: self._worker_queue.put(("status", msg)),
+                    )
+                    self._worker_queue.put(("ok_smtp", (res, to_list, cc_list, subj)))
+                else:
+                    try:
+                        res_ol = open_outlook_draft_win32(
+                            to_addrs=to_list, subject=subj, body_text=body,
+                            cc_addrs=cc_list, attachment_paths=paths,
+                            pack_as_zip=pack_zip, zip_filename=zip_name,
+                        )
+                        self._worker_queue.put(("ok_outlook", (res_ol, to_list, cc_list, subj)))
+                    except Exception:
+                        res_eml = create_eml_draft(
+                            to_addrs=to_list, subject=subj, body_text=body, cc_addrs=cc_list,
+                            from_addr=cfg_copy.get("username", ""), sender_name=cfg_copy.get("sender_name", ""),
+                            attachment_paths=paths, pack_as_zip=pack_zip, zip_filename=zip_name,
+                        )
+                        self._worker_queue.put(("ok_eml_fallback", (res_eml, to_list, cc_list, subj)))
+            except Exception as exc:
+                self._worker_queue.put(("err", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self.after(80, self._poll_worker)
+
+    def _poll_worker(self) -> None:
+        if not self.winfo_exists():
+            return
+        while True:
+            try:
+                kind, payload = self._worker_queue.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "status":
+                self.lbl_progress.configure(text=str(payload))
+            elif kind == "ok_smtp":
+                res, to_l, cc_l, subj = payload
+                self._busy = False
+                self._finish_logging(to_l, cc_l, subj, "SMTP", res["attached_names"])
+                imap_msg = ""
+                if self._cfg.get("save_to_imap_sent"):
+                    imap_msg = (
+                        f"\nКопия сохранена в «{res['imap_note']}» (IMAP)."
+                        if res["imap_saved"]
+                        else f"\nПримечание IMAP: не удалось сохранить копию ({res['imap_note']})."
+                    )
+                self.parent_app._set_status(f"Письмо отправлено на {', '.join(to_l)} ({len(res['attached_names'])} влож.).")
+                messagebox.showinfo(
+                    "Письмо отправлено",
+                    f"Письмо успешно отправлено через SMTP!\n\n"
+                    f"Кому: {', '.join(to_l)}\n"
+                    f"Тема: {subj}\n"
+                    f"Вложений: {len(res['attached_names'])} ({format_file_size(res['total_bytes'])}){imap_msg}",
+                    parent=self,
+                )
+                self._close()
+                return
+            elif kind == "ok_outlook":
+                res_ol, to_l, cc_l, subj = payload
+                self._busy = False
+                self._finish_logging(to_l, cc_l, subj, "Outlook", res_ol["attached_names"])
+                self.parent_app._set_status("Открыт черновик письма в Microsoft Outlook.")
+                self._close()
+                return
+            elif kind == "ok_eml_fallback":
+                res_eml, to_l, cc_l, subj = payload
+                self._busy = False
+                open_path_in_os(res_eml["eml_path"])
+                self._finish_logging(to_l, cc_l, subj, "Черновик .eml", res_eml["attached_names"])
+                self.parent_app._set_status(f"Открыт черновик .eml ({len(res_eml['attached_names'])} влож.).")
+                self._close()
+                return
+            elif kind == "err":
+                self._busy = False
+                self.btn_send.configure(state="normal")
+                self.btn_close.configure(state="normal")
+                self.lbl_progress.configure(text="Ошибка отправки.", text_color=("#dc2626", "#f87171"))
+                messagebox.showerror("Ошибка отправки почты", str(payload), parent=self)
+                return
+        if self._busy:
+            self.after(80, self._poll_worker)
+
 
 class ThemeSelectorDialog(ctk.CTkToplevel):
     """
@@ -25237,12 +26823,36 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._card_bg_widgets.append(self.btn_print_card)
 
+        self.btn_email_card = ctk.CTkButton(
+            card_actions,
+            text="Почта",
+            image=get_ui_icon("mail", "blue", 15),
+            compound="left",
+            width=84,
+            height=34,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"),
+            text_color=("#1e40af", "#93c5fd"),
+            bg_color=SCROLL_BG,
+            command=self._open_email_from_card,
+        )
+        self.btn_email_card.grid(row=0, column=3, padx=(0, 5))
+        attach_tooltip(
+            self.btn_email_card,
+            "Отправить письмо по этой задаче (Почта v6.0)\nПодставляет e-mail выбранных контрагентов, тему и вложения задачи (SMTP / .eml / Веб-почта)",
+        )
+        self._card_bg_widgets.append(self.btn_email_card)
+
         self.btn_delete_task = ctk.CTkButton(
             card_actions,
             text="Удалить",
             image=get_ui_icon("trash", "red", 15),
             compound="left",
-            width=96,
+            width=90,
             height=34,
             corner_radius=8,
             border_width=1,
@@ -25254,7 +26864,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._delete_current_task,
         )
-        self.btn_delete_task.grid(row=0, column=3)
+        self.btn_delete_task.grid(row=0, column=4)
         attach_tooltip(
             self.btn_delete_task,
             "Удалить задачу в Корзину\nПереместить дело в корзину (хранится 30 дней с возможностью восстановления)",
@@ -25717,6 +27327,7 @@ class LegalPlannerApp(ctk.CTk):
         btn_row.grid_columnconfigure(0, weight=1)
         btn_row.grid_columnconfigure(1, weight=1)
         btn_row.grid_columnconfigure(2, weight=1)
+        btn_row.grid_columnconfigure(3, weight=1)
         self._detail_bg_frames.append(btn_row)
 
         self.btn_attach_files = ctk.CTkButton(
@@ -25781,12 +27392,36 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._open_task_folder,
         )
-        self.btn_open_folder.grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        self.btn_open_folder.grid(row=0, column=2, sticky="ew", padx=(2, 2))
         attach_tooltip(
             self.btn_open_folder,
             "Открыть папку вложений задачи в Проводнике Windows",
         )
         self._detail_bg_widgets.append(self.btn_open_folder)
+
+        self.btn_email_docs_tab = ctk.CTkButton(
+            btn_row,
+            text="Почта",
+            image=get_ui_icon("mail", "teal", 15),
+            compound="left",
+            height=32,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            bg_color=SCROLL_BG,
+            command=self._open_email_from_docs_tab,
+        )
+        self.btn_email_docs_tab.grid(row=0, column=3, sticky="ew", padx=(4, 0))
+        attach_tooltip(
+            self.btn_email_docs_tab,
+            "Отправить выбранные документы по почте (Почта v6.0)\nОтметьте нужные файлы галочками (или нажмите сразу, чтобы отправить все вложения задачи)",
+        )
+        self._detail_bg_widgets.append(self.btn_email_docs_tab)
+        self._doc_mail_vars: dict[int, tk.BooleanVar] = {}
 
         self.lbl_docs_hint = ctk.CTkLabel(
             tab,
@@ -28526,6 +30161,8 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task.configure(text="Создать задачу")
         self.btn_delete_task.configure(state="disabled")
         self.btn_print_card.configure(state="disabled")
+        if hasattr(self, "btn_email_card"):
+            self.btn_email_card.configure(state="disabled")
         if hasattr(self, "btn_duplicate_task"):
             self.btn_duplicate_task.configure(state="disabled")
         if hasattr(self, "btn_add_link"):
@@ -28590,6 +30227,8 @@ class LegalPlannerApp(ctk.CTk):
         self.btn_save_task.configure(text="Сохранить изменения")
         self.btn_delete_task.configure(state="normal")
         self.btn_print_card.configure(state="normal")
+        if hasattr(self, "btn_email_card"):
+            self.btn_email_card.configure(state="normal")
         if hasattr(self, "btn_duplicate_task"):
             self.btn_duplicate_task.configure(state="normal")
         if hasattr(self, "btn_add_link"):
@@ -28651,6 +30290,8 @@ class LegalPlannerApp(ctk.CTk):
         if hasattr(self, 'btn_paste_clipboard'):
             self.btn_paste_clipboard.configure(state=state)
         self.btn_open_folder.configure(state=state)
+        if hasattr(self, "btn_email_docs_tab"):
+            self.btn_email_docs_tab.configure(state=state)
         self.lbl_docs_hint.configure(text=hint)
         if hint:
             self.lbl_docs_hint.grid()
@@ -29861,6 +31502,8 @@ class LegalPlannerApp(ctk.CTk):
             self.scroll_docs.sync_layout(reset_scroll=True)
             return
 
+        self._doc_mail_vars.clear()
+        self._update_docs_mail_btn_label()
         for idx, att in enumerate(attachments):
             row_frame = ctk.CTkFrame(
                 self.scroll_docs,
@@ -29871,10 +31514,29 @@ class LegalPlannerApp(ctk.CTk):
                 corner_radius=6,
             )
             row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
-            row_frame.grid_columnconfigure(0, weight=1)
+            row_frame.grid_columnconfigure(1, weight=1)
+
+            chk_v = tk.BooleanVar(value=False)
+            self._doc_mail_vars[int(att["id"])] = chk_v
+            chk_att = ctk.CTkCheckBox(
+                row_frame,
+                text="",
+                width=20,
+                checkbox_width=17,
+                checkbox_height=17,
+                variable=chk_v,
+                state="normal" if att["exists"] else "disabled",
+                bg_color=item_bg,
+                border_width=2,
+                border_color=("#64748b", "#64748b"),
+                fg_color=("#0e7490", "#0284c7"),
+                command=self._update_docs_mail_btn_label,
+            )
+            chk_att.grid(row=0, column=0, padx=(7, 2), pady=6)
+            attach_tooltip(chk_att, "Отметить документ для пакетной отправки по электронной почте")
 
             info_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
-            info_box.grid(row=0, column=0, sticky="ew", padx=8, pady=6)
+            info_box.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=6)
             info_box.grid_columnconfigure(0, weight=1)
 
             name_text = att["filename"] if att["exists"] else f"{att['filename']} [файл отсутствует]"
@@ -29888,7 +31550,7 @@ class LegalPlannerApp(ctk.CTk):
                 bg_color=item_bg,
                 text_color=name_color,
                 anchor="w",
-                wraplength=230,
+                wraplength=205,
                 justify="left",
             ).grid(row=0, column=0, sticky="w")
 
@@ -29903,14 +31565,31 @@ class LegalPlannerApp(ctk.CTk):
             ).grid(row=1, column=0, sticky="w")
 
             actions_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
-            actions_box.grid(row=0, column=1, sticky="e", padx=(4, 8), pady=6)
+            actions_box.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=6)
+
+            btn_att_mail = ctk.CTkButton(
+                actions_box,
+                text="",
+                image=get_ui_icon("mail", "blue", 14),
+                width=30,
+                height=28,
+                bg_color=item_bg,
+                border_width=1,
+                border_color=("#9ebce4", "#304a6e"),
+                fg_color=("#e8f1fc", "#172438"),
+                hover_color=("#d5e6fa", "#1e314d"),
+                state="normal" if att["exists"] else "disabled",
+                command=lambda a=dict(att): self._open_email_for_single_attachment(a),
+            )
+            btn_att_mail.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_att_mail, f"Отправить файл «{att['filename']}» по электронной почте")
 
             btn_att_open = ctk.CTkButton(
                 actions_box,
                 text="Открыть",
                 image=get_ui_icon("folder", "white", 13),
                 compound="left",
-                width=88,
+                width=84,
                 height=28,
                 bg_color=item_bg,
                 font=fonts["f12"],
@@ -29921,13 +31600,11 @@ class LegalPlannerApp(ctk.CTk):
 
             btn_att_del = ctk.CTkButton(
                 actions_box,
-                text="Удалить",
-                image=get_ui_icon("trash", "white", 13),
-                compound="left",
-                width=86,
+                text="",
+                image=get_ui_icon("trash", "white", 14),
+                width=30,
                 height=28,
                 bg_color=item_bg,
-                font=fonts["f12"],
                 fg_color=("#dc2626", "#b91c1c"),
                 hover_color=("#b91c1c", "#991b1b"),
                 command=lambda aid=att["id"], fn=att["filename"]: self._delete_attachment(aid, fn),
@@ -29936,6 +31613,74 @@ class LegalPlannerApp(ctk.CTk):
             attach_tooltip(btn_att_del, f"Удалить документ «{att['filename']}» из задачи")
 
         self.scroll_docs.sync_layout(reset_scroll=True)
+
+    def _update_docs_mail_btn_label(self) -> None:
+        if not hasattr(self, "btn_email_docs_tab") or not self.btn_email_docs_tab.winfo_exists():
+            return
+        cnt = sum(1 for v in getattr(self, "_doc_mail_vars", {}).values() if v.get())
+        self.btn_email_docs_tab.configure(text=f"Почта ({cnt})" if cnt > 0 else "Почта")
+
+    def _on_task_email_logged(self, task_id: int) -> None:
+        if self.current_task_id == task_id:
+            if self.tabview.get() == self.TAB_LOGS:
+                self._render_logs(task_id)
+            else:
+                self._dirty_tabs.add(self.TAB_LOGS)
+                l_cnt = self.db.get_logs_count(task_id)
+                self._update_tab_badge(self.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
+        self._on_task_modified_in_place(task_id)
+
+    def _open_email_from_card(self) -> None:
+        if self.current_task_id is None:
+            messagebox.showinfo("Отправка почты", "Сначала выберите или сохраните задачу.")
+            return
+        task = self.db.get_task_by_id(self.current_task_id)
+        if task is None:
+            return
+        atts = self.db.get_attachments(self.current_task_id)
+        att_payload = [
+            {"abs_path": a["abs_path"], "filename": a["filename"], "checked": bool(a["exists"])}
+            for a in atts
+        ]
+        EmailComposeDialog(
+            self,
+            task=task,
+            attachments=att_payload,
+            on_sent_logged=self._on_task_email_logged,
+        )
+
+    def _open_email_for_single_attachment(self, att: dict[str, Any]) -> None:
+        if self.current_task_id is None:
+            return
+        task = self.db.get_task_by_id(self.current_task_id)
+        if task is None:
+            return
+        EmailComposeDialog(
+            self,
+            task=task,
+            attachments=[{"abs_path": att["abs_path"], "filename": att["filename"], "checked": True}],
+            on_sent_logged=self._on_task_email_logged,
+        )
+
+    def _open_email_from_docs_tab(self) -> None:
+        if self.current_task_id is None:
+            return
+        task = self.db.get_task_by_id(self.current_task_id)
+        if task is None:
+            return
+        atts = self.db.get_attachments(self.current_task_id)
+        checked_ids = {aid for aid, v in getattr(self, "_doc_mail_vars", {}).items() if v.get()}
+        chosen = [a for a in atts if int(a["id"]) in checked_ids] if checked_ids else atts
+        att_payload = [
+            {"abs_path": a["abs_path"], "filename": a["filename"], "checked": bool(a["exists"])}
+            for a in chosen
+        ]
+        EmailComposeDialog(
+            self,
+            task=task,
+            attachments=att_payload,
+            on_sent_logged=self._on_task_email_logged,
+        )
 
     def _attach_files(self) -> None:
         if self.current_task_id is None:
