@@ -817,6 +817,358 @@ def get_new_year_info(today: Optional[date] = None) -> dict[str, Any]:
 
 
 
+FESTIVE_THEME_CONTROLS: dict[str, dict[str, Any]] = {
+    "new_year": {
+        "action_label": "Салют", "action_icon": "sparkles", "action_tone": "amber",
+        "action_tooltip": "Запустить праздничный салют!\nФейерверк также запускается автоматически при выполнении задач и этапов",
+        "action_status": "Праздничный новогодний салют запущен!",
+        "garland_prefix": "Гирлянда", "garland_icon": "snowflake", "garland_tone": "teal",
+        "sweep_label": "Смести снег", "sweep_icon": "broom",
+        "sweep_tooltip": "Смести накопившийся сугроб метелью\nСугроб и снеговик начнут расти заново (сугроб также можно разгребать курсором!)",
+        "sweep_status": "Новогодняя метель смела сугроб — снег и снеговик начнут накапливаться заново!",
+        "has_pile": True,
+    },
+    "autumn": {
+        "action_label": "Порыв ветра", "action_icon": "leaf", "action_tone": "peach",
+        "action_tooltip": "Запустить осенний порыв ветра и золотой вихрь кленовых листьев!\nЗапускается также при закрытии задач и этапов",
+        "action_status": "Осенний порыв ветра закружил золотые листья!",
+        "garland_prefix": "Огни", "garland_icon": "leaf", "garland_tone": "amber",
+        "sweep_label": "Убрать листья", "sweep_icon": "broom",
+        "sweep_tooltip": "Смести осенний ковёр из листьев порывом ветра\nКовёр и лесные грибочки в углу начнут расти заново (листья подбрасываются курсором!)",
+        "sweep_status": "Порыв ветра смёл осенний ковёр — листья и грибочки начнут собираться заново!",
+        "has_pile": True,
+        "pile_colors_dark": ("#4d240f", "#78350f", "#b45309", "#f59e0b"),
+        "pile_colors_light": ("#f2c58a", "#d97706", "#fde2b8", "#c2410c"),
+        "burst_colors_dark": ("#f59e0b", "#ea580c", "#dc2626", "#fde047", "#fb923c"),
+        "burst_colors_light": ("#d97706", "#c2410c", "#b91c1c", "#eab308", "#ea580c"),
+        "burst_shape": "leaf",
+    },
+    "march8": {
+        "action_label": "Букет искр", "action_icon": "flower", "action_tone": "red",
+        "action_tooltip": "Запустить весенний фонтан лепестков и золотых искр!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Весенний букет лепестков и искр запущен!",
+        "garland_prefix": "Гирлянда", "garland_icon": "flower", "garland_tone": "red",
+        "sweep_label": "Сдуть лепестки", "sweep_icon": "broom",
+        "sweep_tooltip": "Сдуть осыпавшиеся лепестки весенним ветерком\nПолянка и распускающиеся тюльпаны в правом углу начнут цвести заново!",
+        "sweep_status": "Весенний ветерок сдул лепестки — полянка и тюльпаны распустятся заново!",
+        "has_pile": True,
+        "pile_colors_dark": ("#591c47", "#be185d", "#702459", "#f472b6"),
+        "pile_colors_light": ("#f7c5df", "#db2777", "#fde8f3", "#ec4899"),
+        "burst_colors_dark": ("#f472b6", "#facc15", "#e879f9", "#4ade80", "#fb7185"),
+        "burst_colors_light": ("#db2777", "#d97706", "#a855f7", "#16a34a", "#e11d48"),
+        "burst_shape": "petal",
+    },
+    "halloween": {
+        "action_label": "Стая мышей", "action_icon": "pumpkin", "action_tone": "peach",
+        "action_tooltip": "Выпустить стаю летучих мышей и тыквенные искры!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Мистическая стая летучих мышей и тыквенных искр выпущена!",
+        "garland_prefix": "Огни тыкв", "garland_icon": "pumpkin", "garland_tone": "peach",
+        "sweep_label": "Рассеять туман", "sweep_icon": "broom",
+        "sweep_tooltip": "Рассеять стелющийся мистический туман внизу экрана\nТуман и тыквенная грядка в углу начнут появляться заново!",
+        "sweep_status": "Мистический туман рассеян — ночная дымка и тыквы появятся заново!",
+        "has_pile": True,
+        "pile_colors_dark": ("#24143d", "#6d28d9", "#341c54", "#a855f7"),
+        "pile_colors_light": ("#dfd1f5", "#7c3aed", "#ede5fb", "#ea580c"),
+        "burst_colors_dark": ("#f97316", "#a855f7", "#fde047", "#22c55e", "#fb923c"),
+        "burst_colors_light": ("#ea580c", "#7c3aed", "#d97706", "#15803d", "#c2410c"),
+        "burst_shape": "bat",
+    },
+    "birthday": {
+        "action_label": "Хлопушка", "action_icon": "cake", "action_tone": "amber",
+        "action_tooltip": "Выстрелить праздничной хлопушкой с конфетти!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Праздничная хлопушка с конфетти запущена!",
+        "garland_prefix": "Флажки", "garland_icon": "cake", "garland_tone": "amber",
+        "sweep_label": "Смести конфетти", "sweep_icon": "broom",
+        "sweep_tooltip": "Смести горку конфетти внизу экрана\nКонфетти и стопка подарков с бантами в правом углу начнут собираться заново!",
+        "sweep_status": "Конфетти сметено — праздничная горка и подарки соберутся заново!",
+        "has_pile": True,
+        "pile_colors_dark": ("#3a2459", "#ec4899", "#4a306d", "#fbbf24"),
+        "pile_colors_light": ("#fde4be", "#d97706", "#fff5db", "#db2777"),
+        "burst_colors_dark": ("#fbbf24", "#f472b6", "#38bdf8", "#34d399", "#c084fc", "#fb923c"),
+        "burst_colors_light": ("#d97706", "#db2777", "#2563eb", "#059669", "#7c3aed", "#ea580c"),
+        "burst_shape": "confetti",
+    },
+    "may9": {
+        "action_label": "Победный салют", "action_icon": "star", "action_tone": "amber",
+        "action_tooltip": "Запустить торжественный Победный салют!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Торжественный Победный салют запущен!",
+        "garland_prefix": "Огни ленты", "garland_icon": "star", "garland_tone": "amber",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#fbbf24", "#ef4444", "#f97316", "#fde047", "#ffffff"),
+        "burst_colors_light": ("#d97706", "#dc2626", "#ea580c", "#b91c1c", "#f59e0b"),
+        "burst_shape": "star",
+    },
+    "feb23": {
+        "action_label": "Парадный залп", "action_icon": "shield", "action_tone": "olive",
+        "action_tooltip": "Запустить парадный золотой залп!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Парадный золотой залп запущен!",
+        "garland_prefix": "Звёзды", "garland_icon": "star", "garland_tone": "olive",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#eab308", "#ef4444", "#a3e635", "#fde047", "#fb923c"),
+        "burst_colors_light": ("#ca8a04", "#b91c1c", "#4d7c0f", "#d97706", "#991b1b"),
+        "burst_shape": "star",
+    },
+    "june12": {
+        "action_label": "Салют триколор", "action_icon": "flag", "action_tone": "blue",
+        "action_tooltip": "Запустить праздничный салют в цветах триколора!\nЗапускается также при выполнении задач и этапов",
+        "action_status": "Праздничный салют в цветах триколора запущен!",
+        "garland_prefix": "Флажки", "garland_icon": "flag", "garland_tone": "blue",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#f8fafc", "#3b82f6", "#ef4444", "#93c5fd", "#fca5a5"),
+        "burst_colors_light": ("#2563eb", "#dc2626", "#64748b", "#1d4ed8", "#ef4444"),
+        "burst_shape": "tricolor",
+    },
+    "lawyer_day": {
+        "action_label": "Золотой акцент", "action_icon": "scales", "action_tone": "indigo",
+        "action_tooltip": "Запустить золотую вспышку «Дело закрыто» и пополнить стопку кодексов!",
+        "action_status": "Золотой акцент «Дело закрыто» активирован!",
+        "garland_prefix": "Сияние", "garland_icon": "scales", "garland_tone": "indigo",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#fbbf24", "#fde68a", "#818cf8", "#f59e0b", "#ffffff"),
+        "burst_colors_light": ("#b45309", "#d97706", "#4338ca", "#ca8a04", "#3730a3"),
+        "burst_shape": "diamond",
+    },
+    "constitution": {
+        "action_label": "Торж. залп", "action_icon": "constitution", "action_tone": "amber",
+        "action_tooltip": "Запустить торжественный золотой залп ко Дню Конституции РФ!",
+        "action_status": "Торжественный золотой залп запущен!",
+        "garland_prefix": "Сияние", "garland_icon": "constitution", "garland_tone": "blue",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#D4AF37", "#FDE68A", "#3B82F6", "#DC2626", "#F8FAFC"),
+        "burst_colors_light": ("#C59B27", "#1B3B7A", "#8F1D2C", "#D97706", "#1D4ED8"),
+        "burst_shape": "star",
+    },
+    "official": {
+        "action_label": "Золотая искра", "action_icon": "sparkles", "action_tone": "amber",
+        "action_tooltip": "Сдержанный благородный золотой блеск (деловой кабинетный стиль)",
+        "action_status": "Благородное золотое сияние активировано.",
+        "garland_prefix": "Свет", "garland_icon": "sparkles", "garland_tone": "amber",
+        "sweep_label": "",
+        "has_pile": False,
+        "burst_colors_dark": ("#D4AF37", "#F3E5AB", "#B8860B", "#E5C158"),
+        "burst_colors_light": ("#C59B27", "#8B6914", "#6B1D2F", "#D4AF37"),
+        "burst_shape": "diamond",
+    },
+}
+
+
+def _next_annual_holiday_date(today: date, month: int, day: int) -> tuple[date, int, bool]:
+    """Возвращает (ближайшая_дата, дней_до_неё, это_сегодня) для ежегодного праздника (вечный расчёт)."""
+    cand = date(today.year, month, day)
+    if today == cand:
+        return cand, 0, True
+    if today < cand:
+        return cand, (cand - today).days, False
+    nxt = date(today.year + 1, month, day)
+    return nxt, (nxt - today).days, False
+
+
+def get_holiday_dynamic_info(group_id: str, today: Optional[date] = None) -> dict[str, Any]:
+    """
+    Универсальный вечный расчёт плашки, обратного отсчёта и годовщин для ВСЕХ 11 тематических групп (v6.2).
+    Автоматически работает на текущий и все последующие годы (с учётом високосных лет).
+    """
+    gid = str(group_id or "").strip()
+    d = today if today is not None else date.today()
+    y, m, day = d.year, d.month, d.day
+
+    if gid == "new_year":
+        return get_new_year_info(d)
+    if gid == "birthday":
+        b = get_birthday_age_info(d)
+        return {
+            **b,
+            "season_badge": f"9 июля • {b['current_age_label']} → {b['next_age_label']}",
+        }
+
+    def _pack(
+        badge: str,
+        subtitle: str,
+        season: str,
+        banner: str,
+        desc: str,
+        target_year: int,
+        days_until: int,
+        anniversary: Optional[int] = None,
+    ) -> dict[str, Any]:
+        return {
+            "group_id": gid,
+            "target_year": target_year,
+            "days_until": days_until,
+            "anniversary": anniversary,
+            "badge_text": badge,
+            "subtitle_text": subtitle,
+            "season_badge": season,
+            "banner_text": banner,
+            "card_description": desc,
+        }
+
+    if gid == "feb23":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 2, 23)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        if is_t:
+            badge = f"С Днём защитника Отечества (23.02.{dt_t.year})! • Надёжная правовая защита"
+            season = f"23 февраля {dt_t.year} • Сегодня!"
+        else:
+            badge = f"День защитника Отечества • 23.02.{dt_t.year} (через {du} {dw})"
+            season = f"23 февраля • через {du} {dw}"
+        return _pack(
+            badge,
+            f"День защитника Отечества ({dt_t.year}) • Парадные звёзды и золотые щиты",
+            season,
+            f"День защитника Отечества (23 февраля {dt_t.year})! Включить торжественную тему с парадным залпом?",
+            "Лаврово-золотая гирлянда (4 режима), угловые щиты, парадный золотой залп и вечный отсчёт даты",
+            dt_t.year, du,
+        )
+
+    if gid == "march8":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 3, 8)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        if is_t:
+            badge = f"С Международным женским днём 8 Марта ({dt_t.year})! • Весеннего настроения!"
+            season = f"8 Марта {dt_t.year} • Сегодня!"
+        else:
+            badge = f"8 Марта — Международный женский день • 08.03.{dt_t.year} (через {du} {dw})"
+            season = f"8 марта • через {du} {dw}"
+        return _pack(
+            badge,
+            f"8 Марта ({dt_t.year}) • Цветущая полянка, тюльпаны и весенние лепестки",
+            season,
+            f"С 8 Марта ({dt_t.year})! Включить весеннее оформление с цветущими тюльпанами и лепестками?",
+            "Накапливающиеся лепестки (раздуваются курсором), распускающиеся тюльпаны (3 стадии), живая цветочная лоза и букет искр",
+            dt_t.year, du,
+        )
+
+    if gid == "may9":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 5, 9)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        anniv = max(1, dt_t.year - 1945)
+        if is_t:
+            badge = f"С Днём Победы! {anniv}-я годовщина Великой Победы (09.05.{dt_t.year})"
+            season = f"9 Мая • {anniv}-я годовщина!"
+        else:
+            badge = f"День Победы • {anniv}-я годовщина Великой Победы (09.05.{dt_t.year}, через {du} {dw})"
+            season = f"9 Мая • {anniv}-я годовщина"
+        return _pack(
+            badge,
+            f"День Победы • {anniv}-я годовщина (1945–{dt_t.year}) • Вечный огонь и салют",
+            season,
+            f"С Днём Победы — {anniv}-я годовщина (9 Мая {dt_t.year})! Включить торжественное оформление с Вечным огнём и салютом?",
+            f"Торжественная тема ({anniv}-я годовщина): живой Вечный огонь в углу, алые гвоздики, георгиевская гирлянда и Победный салют",
+            dt_t.year, du, anniversary=anniv,
+        )
+
+    if gid == "june12":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 6, 12)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        if is_t:
+            badge = f"С Днём России (12.06.{dt_t.year})! • Праздничное триколор-оформление"
+            season = f"12 июня {dt_t.year} • Сегодня!"
+        else:
+            badge = f"День России • 12.06.{dt_t.year} (через {du} {dw})"
+            season = f"12 июня • через {du} {dw}"
+        return _pack(
+            badge,
+            f"День России ({dt_t.year}) • Живая волна триколора и праздничный салют",
+            season,
+            f"С Днём России (12 июня {dt_t.year})! Включить праздничную триколор-тему с живой волной и салютом?",
+            "Живая волна триколора внизу с реакцией на курсор, берёзовые веточки, гирлянда из флажков и салют триколор",
+            dt_t.year, du,
+        )
+
+    if gid == "autumn":
+        in_autumn = m in (9, 10, 11)
+        if in_autumn:
+            badge = f"Золотая осень {y} • Тёплая сезонная палитра и шуршащий листопад"
+            season = f"Золотая осень {y}"
+            du = 0
+            ty = y
+        else:
+            dt_t, du, _ = _next_annual_holiday_date(d, 9, 1)
+            dw = _ru_plural(du, "день", "дня", "дней")
+            badge = f"Золотая осень • До начала осени {dt_t.year}: {du} {dw} (01.09.{dt_t.year})"
+            season = f"Осень {dt_t.year} • через {du} {dw}"
+            ty = dt_t.year
+        return _pack(
+            badge,
+            f"Золотая осень ({ty}) • Ковёр из кленовых листьев и порыв ветра",
+            season,
+            f"Золотая осень {y}! Включить уютную тему с накапливающимся ковром из листьев и ветром?",
+            "Накапливающийся ковёр из листьев (подбрасывается курсором), растущие в углу грибочки, 4 режима огней и порыв ветра",
+            ty, du,
+        )
+
+    if gid == "halloween":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 10, 31)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        if is_t:
+            badge = f"Хэллоуин (31.10.{dt_t.year}) • Ночь тыквенных фонарей и летучих мышей!"
+            season = f"31 октября {dt_t.year} • Сегодня!"
+        else:
+            badge = f"Хэллоуин • 31.10.{dt_t.year} (через {du} {dw}) • Атмосферное оформление"
+            season = f"31 октября • через {du} {dw}"
+        return _pack(
+            badge,
+            f"Хэллоуин ({dt_t.year}) • Мистический туман, тыквы-фонари и стая мышей",
+            season,
+            f"Хэллоуин (31 октября {dt_t.year})! Включить атмосферную тему с туманом, тыквами и мышами?",
+            "Стелющийся туман (рассеивается курсором), тыквенная грядка (3 стадии), паучок в углу, отпугивание мышей и вспышки тыкв",
+            dt_t.year, du,
+        )
+
+    if gid == "lawyer_day":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 12, 3)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        if is_t:
+            badge = f"С Днём юриста (03.12.{dt_t.year})! • Точность закона и безупречная практика"
+            season = f"3 декабря {dt_t.year} • Сегодня!"
+        else:
+            badge = f"День юриста • 03.12.{dt_t.year} (через {du} {dw}) • Точность закона"
+            season = f"3 декабря • через {du} {dw}"
+        return _pack(
+            badge,
+            f"День юриста ({dt_t.year}) • Золотая филигрань, Весы и стопка кодексов",
+            season,
+            f"С профессиональным праздником — Днём юриста (3 декабря {dt_t.year})! Включить торжественную тему?",
+            "Кабинетная золотая филигрань (4 режима), покачивающиеся Весы, растущая стопка кодексов (3 стадии) и вспышка «Дело закрыто»",
+            dt_t.year, du,
+        )
+
+    if gid == "constitution":
+        dt_t, du, is_t = _next_annual_holiday_date(d, 12, 12)
+        dw = _ru_plural(du, "день", "дня", "дней")
+        anniv = max(1, dt_t.year - 1993)
+        if is_t:
+            badge = f"12 декабря — День Конституции РФ ({anniv}-я годовщина, 1993–{dt_t.year})"
+            season = f"12 декабря • {anniv}-я годовщина!"
+        else:
+            badge = f"День Конституции РФ • {anniv}-я годовщина (12.12.{dt_t.year}, через {du} {dw})"
+            season = f"12 декабря • {anniv}-я годовщина"
+        return _pack(
+            badge,
+            f"День Конституции РФ ({anniv}-я годовщина, 1993–{dt_t.year}) • Государственная классика",
+            season,
+            f"С Днём Конституции РФ — {anniv}-я годовщина (12 декабря {dt_t.year})! Включить торжественное оформление?",
+            f"Государственная классика ({anniv}-я годовщина, 1993–{dt_t.year}): триколор с золотым кантом, угловые медальоны и торжественный залп",
+            dt_t.year, du, anniversary=anniv,
+        )
+
+    return _pack(
+        f"Торжественная юридическая классика • Юридический кабинет ({y})",
+        f"Торжественная юридическая классика ({y}) • Оливковая ветвь и благородное золото",
+        "Круглый год • Кабинетный стиль",
+        "",
+        "Изысканный кабинетный стиль: оливковая ветвь со светящимися оливками (реакция на курсор), тёплая настольная свеча в углу и золотой акцент",
+        y, 0,
+    )
+
+
+
 def list_festive_holiday_groups() -> list[dict[str, Any]]:
     """Группирует праздничные темы по праздникам с парами Тёмная / Светлая."""
     groups: list[dict[str, Any]] = []
@@ -826,14 +1178,12 @@ def list_festive_holiday_groups() -> list[dict[str, Any]]:
         if gid not in by_id:
             desc_val = spec.get("description") or ""
             season_val = spec.get("season_label") or ""
-            if gid == "birthday":
-                b_info = get_birthday_age_info()
-                desc_val = b_info["card_description"]
-                season_val = f"9 июля • {b_info['current_age_label']} → {b_info['next_age_label']}"
-            elif gid == "new_year":
-                ny_info = get_new_year_info()
-                desc_val = ny_info["card_description"]
-                season_val = ny_info["season_badge"]
+            if gid in FESTIVE_THEME_CONTROLS:
+                h_info = get_holiday_dynamic_info(gid)
+                if h_info.get("card_description"):
+                    desc_val = h_info["card_description"]
+                if h_info.get("season_badge"):
+                    season_val = h_info["season_badge"]
             grp: dict[str, Any] = {
                 "group_id": gid,
                 "title": spec.get("holiday_title") or spec["name"],
@@ -899,12 +1249,13 @@ def detect_holiday_theme_for_date(today: Optional[date] = None) -> Optional[dict
             "dismiss_id": f"{y}:march8",
         }
     if m == 5 and 7 <= day <= 10:
+        mi = get_holiday_dynamic_info("may9", d)
         return {
             "group_id": "may9",
             "dark_key": "may9_dark",
             "light_key": "may9_light",
-            "title": "День Победы",
-            "banner_text": "С Днём Победы (9 Мая)! Включить торжественное оформление с георгиевскими лентами?",
+            "title": f"День Победы ({mi['anniversary']}-я годовщина)",
+            "banner_text": mi["banner_text"],
             "icon_kind": "star",
             "icon_tone": "amber",
             "dismiss_id": f"{y}:may9",
@@ -966,12 +1317,13 @@ def detect_holiday_theme_for_date(today: Optional[date] = None) -> Optional[dict
             "dismiss_id": f"{y}:lawyer_day",
         }
     if m == 12 and 11 <= day <= 13:
+        ci = get_holiday_dynamic_info("constitution", d)
         return {
             "group_id": "constitution",
             "dark_key": "constitution_dark",
             "light_key": "constitution_light",
-            "title": "День Конституции РФ",
-            "banner_text": "С Днём Конституции РФ (12 декабря)! Включить торжественное оформление?",
+            "title": f"День Конституции РФ ({ci['anniversary']}-я годовщина)",
+            "banner_text": ci["banner_text"],
             "icon_kind": "constitution",
             "icon_tone": "blue",
             "dismiss_id": f"{y}:constitution",
@@ -1307,19 +1659,8 @@ def _build_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dic
     lm = bool(is_light or state.get("is_light"))
     is_full = h >= 140
 
-    # 1. Мягкие переливы северного сияния вверху экрана (в тёмной теме)
-    aurora_ids: list[int] = []
-    if is_full and not lm:
-        for band_i, (a_col, y_off, amp) in enumerate((("#0d9488", 24.0, 9.0), ("#3b82f6", 36.0, 7.0), ("#7c3aed", 46.0, 5.5))):
-            apts: list[float] = []
-            steps_a = 16
-            for si in range(steps_a + 1):
-                ax = (w * si) / steps_a
-                ay = y_off + math.sin(si * 0.72 + band_i * 1.4) * amp
-                apts.extend([ax, ay])
-            aid = canvas.create_line(apts, fill=a_col, width=2.2, smooth=True, dash=(10, 6))
-            aurora_ids.append(aid)
-    state["aurora_ids"] = tuple(aurora_ids)
+    # Верхняя панель остаётся чистой (пунктирные линии поверх кнопок шапки убраны)
+    state["aurora_ids"] = ()
 
     # 2. Живой накапливающийся двухслойный сугроб внизу экрана
     bins = state.get("snow_bins")
@@ -1635,12 +1976,7 @@ def _step_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dict
         for ti, tl in enumerate(state.get("tree_lights") or ()):
             cols = tl["cols"]
             canvas.itemconfigure(tl["id"], fill=cols[(tick // 8 + ti) % len(cols)])
-        aurora_ids = state.get("aurora_ids") or ()
-        if aurora_ids:
-            a_pals = (("#0d9488", "#10b981", "#06b6d4"), ("#3b82f6", "#38bdf8", "#6366f1"), ("#7c3aed", "#a855f7", "#ec4899"))
-            for ai, aid in enumerate(aurora_ids):
-                ap = a_pals[ai % len(a_pals)]
-                canvas.itemconfigure(aid, fill=ap[(tick // 8 + ai) % len(ap)])
+
 
     # 2. Метель при нажатии «Смести снег»
     bins = state.get("snow_bins") or []
@@ -1652,10 +1988,15 @@ def _step_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dict
 
     sweep = int(state.get("sweep_ticks") or 0)
     if sweep > 0 and is_full and n_bins >= 8:
-        state["sweep_ticks"] = sweep - 1
-        for i in range(n_bins):
-            if bins[i] > base_b[i]:
-                bins[i] = max(base_b[i], bins[i] - (bins[i] - base_b[i]) * 0.24 - 0.6)
+        next_sw = sweep - 1
+        state["sweep_ticks"] = next_sw
+        if next_sw == 0:
+            for i in range(n_bins):
+                bins[i] = base_b[i]
+        else:
+            for i in range(n_bins):
+                if bins[i] > base_b[i]:
+                    bins[i] = max(base_b[i], bins[i] - (bins[i] - base_b[i]) * 0.26 - 0.85)
         drift_changed = True
         if (sweep % 2) == 0:
             _ny_emit_splash(canvas, state, (w * (22 - sweep)) / 22.0, hf - 14.0, vx_bias=8.0, count=2)
@@ -2853,18 +3194,731 @@ def _step_birthday_scene(canvas: tk.Canvas, width: int, height: int, state: dict
             canvas.move(oid, mdx, mdy)
 
 
-# Регистрация всех 11 высокопроизводительных праздничных движков
+
+# =============================================================================
+# Универсальный интерактивный слой v6.2 для всех 10 остальных тематических групп:
+#   - 4 режима свечения гирлянды (wave/twinkle/rainbow/calm) + реакция на курсор;
+#   - Накапливающийся нижний декор (листья, лепестки, конфетти, туман) с защитой статус-бара;
+#   - 3-стадийный растущий угловой декор (грибочки, тюльпаны, тыквы, подарки, кодексы);
+#   - Уникальные живые анимации (Вечный огонь 9 Мая, волна триколора 12 Июня, паучок, свеча, Весы);
+#   - Вихрь/отталкивание частиц от курсора + тематический праздничный залп за задачи и этапы.
+# =============================================================================
+
+def _attach_bulb_coords(canvas: tk.Canvas, w: int, h: int, bulbs: list[dict[str, Any]]) -> None:
+    """Определяет (cx, cy) для каждого огонька гирлянды (для реакции на курсор без правки геометрии)."""
+    if not bulbs:
+        return
+    n = len(bulbs)
+    for i, b in enumerate(bulbs):
+        if "cx" in b and "cy" in b:
+            continue
+        cx, cy = (w * (i + 0.5)) / max(1, n), 14.0
+        bid = b.get("body_id")
+        if bid is not None:
+            bbox_fn = getattr(canvas, "bbox", None)
+            if callable(bbox_fn):
+                try:
+                    bb = bbox_fn(bid)
+                    if bb and len(bb) == 4:
+                        cx = (float(bb[0]) + float(bb[2])) * 0.5
+                        cy = (float(bb[1]) + float(bb[3])) * 0.5
+                except Exception:
+                    pass
+        b["cx"] = cx
+        b["cy"] = cy
+        b.setdefault("excite", 0)
+
+
+def _step_interactive_bulbs(
+    canvas: tk.Canvas,
+    bulbs: list[dict[str, Any]],
+    tick: int,
+    state: dict[str, Any],
+) -> None:
+    """Обновляет гирлянду с поддержкой 4 режимов свечения (wave/twinkle/rainbow/calm) и вспышек от курсора."""
+    if not bulbs:
+        return
+    ptr = state.get("_pointer")
+    has_ptr = isinstance(ptr, tuple) and len(ptr) == 4
+    mx, my, mvx, mvy = (ptr if has_ptr else (-9999.0, -9999.0, 0.0, 0.0))
+    ptr_speed = abs(mvx) + abs(mvy)
+
+    g_mode = normalize_new_year_garland_mode(state.get("garland_mode", "wave"))
+    pal = state.get("bulb_colors") or ()
+    for b in bulbs:
+        body_id = b.get("body_id")
+        halo_id = b.get("halo_id")
+        cx = float(b.get("cx", -999.0))
+        cy = float(b.get("cy", -999.0))
+        if has_ptr and abs(mx - cx) < 58.0 and abs(my - cy) < 58.0 and ptr_speed >= 1.5:
+            b["excite"] = 10
+
+        ex = int(b.get("excite") or 0)
+        if ex > 0:
+            b["excite"] = ex - 1
+            if body_id is not None:
+                canvas.itemconfigure(body_id, fill="#ffffff" if ex > 6 else "#fde047", outline=b.get("core", "#fbbf24"))
+            if halo_id is not None:
+                canvas.itemconfigure(halo_id, outline="#fef08a")
+            b["last_state"] = 99
+            continue
+
+        if tick > 0 and (tick % 3) != 0 and b.get("last_state") != 99:
+            continue
+
+        if g_mode == "rainbow":
+            if pal:
+                ci = (b["idx"] + (tick // 5)) % len(pal)
+                mc, _dc, cc = pal[ci]
+            else:
+                rb = ("#fbbf24", "#ef4444", "#34d399", "#38bdf8", "#f472b6", "#c084fc")
+                ci = (b["idx"] + (tick // 5)) % len(rb)
+                mc, cc = rb[ci], "#ffffff"
+            if body_id is not None:
+                canvas.itemconfigure(body_id, fill=mc, outline=cc)
+            if halo_id is not None:
+                canvas.itemconfigure(halo_id, outline=mc)
+            b["last_state"] = 10 + ci
+        elif g_mode == "calm":
+            if b.get("last_state") != 50:
+                if body_id is not None:
+                    canvas.itemconfigure(body_id, fill=b["main"], outline=b.get("core", ""))
+                if halo_id is not None:
+                    canvas.itemconfigure(halo_id, outline=b.get("dim", ""))
+                b["last_state"] = 50
+        elif g_mode == "twinkle":
+            pulse = 0.5 + 0.5 * math.sin(tick * 0.24 + b["idx"] * 2.35)
+            st = 2 if pulse > 0.58 else (1 if pulse > 0.25 else 0)
+            if st != b.get("last_state"):
+                b["last_state"] = st
+                if st == 2:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b["main"], outline="#ffffff")
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline=b["main"])
+                elif st == 1:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b["main"], outline=b.get("core", ""))
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline=b.get("dim", ""))
+                else:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b.get("dim", b["main"]), outline="")
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline="")
+        else:
+            wave_val = 0.5 + 0.5 * math.sin(tick * 0.19 - b["idx"] * 0.55)
+            st = 2 if wave_val > 0.66 else (1 if wave_val > 0.28 else 0)
+            if st != b.get("last_state"):
+                b["last_state"] = st
+                if st == 2:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b["main"], outline=b.get("core", "#ffffff"))
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline=b["main"])
+                elif st == 1:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b["main"], outline=b.get("mid_out", ""))
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline=b.get("dim", ""))
+                else:
+                    if body_id is not None:
+                        canvas.itemconfigure(body_id, fill=b.get("dim", b["main"]), outline="")
+                    if halo_id is not None:
+                        canvas.itemconfigure(halo_id, outline="")
+
+
+def _tricolor_wave_polygons(w: int, h: int, tick: int, ripple_x: float = -999.0, ripple_amp: float = 0.0) -> tuple[list[float], list[float], list[float]]:
+    """Строит 3 плавные волнистые полосы триколора внизу экрана (выше по краям, тонкие в центре)."""
+    n = 36
+    step = w / max(1, n - 1)
+    top_y: list[float] = []
+    mid1_y: list[float] = []
+    mid2_y: list[float] = []
+    for i in range(n):
+        px = i * step
+        frac = i / max(1, n - 1)
+        edge = max(0.0, (0.18 - min(frac, 1.0 - frac)) / 0.18)
+        band_h = 3.2 + (edge * edge) * 5.2
+        rip = 0.0
+        if ripple_amp > 0.1:
+            dist = abs(px - ripple_x)
+            if dist < 160.0:
+                rip = math.sin(dist * 0.08 - tick * 0.45) * ripple_amp * (1.0 - dist / 160.0)
+        wave = math.sin(i * 0.42 + tick * 0.09) * (1.4 + edge * 2.2) + rip
+        y0 = float(h) - band_h * 3.0 - wave
+        top_y.append(y0)
+        mid1_y.append(y0 + band_h)
+        mid2_y.append(y0 + band_h * 2.0)
+
+    def _strip(upper: list[float], lower: list[float]) -> list[float]:
+        pts: list[float] = []
+        for i in range(n):
+            pts.extend([i * step, upper[i]])
+        for i in range(n - 1, -1, -1):
+            pts.extend([i * step, lower[i]])
+        return pts
+
+    bottom_y = [float(h)] * n
+    return _strip(top_y, mid1_y), _strip(mid1_y, mid2_y), _strip(mid2_y, bottom_y)
+
+
+def _init_theme_interactive_state(state: dict[str, Any], w: int, h: int, effect_key: str, is_light: bool) -> None:
+    """Дополняет state любой из 10 тематических групп универсальными интерактивными полями v6.2."""
+    spec = FESTIVE_THEME_CONTROLS.get(effect_key, {})
+    has_pile = bool(spec.get("has_pile"))
+    n_bins = max(48, min(76, w // 18))
+    if has_pile:
+        init_b, base_b, max_b = _ny_compute_snow_profile(w, h, n_bins)
+    else:
+        init_b, base_b, max_b = [], [], []
+    state["effect_key"] = effect_key
+    state["garland_mode"] = normalize_new_year_garland_mode(state.get("garland_mode", "wave"))
+    state["has_pile"] = has_pile
+    state["pile_bins"] = init_b
+    state["pile_base"] = base_b
+    state["pile_max"] = max_b
+    state["pile_back_id"] = None
+    state["pile_front_id"] = None
+    state["pile_dirty"] = False
+    state["corner_parts"] = {"s1": (), "s2": (), "s3": ()}
+    state["corner_stage"] = -1
+    state["ambient"] = {}
+    state["splash_pool"] = []
+    state["fw_pool"] = []
+    state["pending_fireworks"] = 0
+    state["sweep_ticks"] = 0
+    state["sweep_cooldown"] = 0
+    state["lawyer_progress"] = 0.0
+    state["_pointer"] = None
+    state["_ripple_x"] = -999.0
+    state["_ripple_amp"] = 0.0
+    state["_rng"] = random.Random(hash((effect_key, is_light)) & 0xFFFFFFFF)
+
+
+def _build_theme_living_decor(
+    canvas: tk.Canvas,
+    w: int,
+    h: int,
+    state: dict[str, Any],
+    effect_key: str,
+    is_light: bool,
+) -> None:
+    """Строит тематический нижний живой декор, 3-стадийные угловые элементы, splash и пул залпов (v6.2)."""
+    lm = bool(is_light or state.get("is_light"))
+    is_full = h >= 140
+    spec = FESTIVE_THEME_CONTROLS.get(effect_key, {})
+
+    _attach_bulb_coords(canvas, w, h, state.get("bulbs") or [])
+
+    if state.get("has_pile") and is_full:
+        bins = state.get("pile_bins") or []
+        if len(bins) < 8:
+            n_bins = max(48, min(76, w // 18))
+            bins, base_b, max_b = _ny_compute_snow_profile(w, h, n_bins)
+            state["pile_bins"], state["pile_base"], state["pile_max"] = bins, base_b, max_b
+        p_cols = spec.get("pile_colors_light" if lm else "pile_colors_dark") or ("#e2e8f0", "#64748b", "#f8fafc", "#38bdf8")
+        back_pts, front_pts = _ny_drift_polygons(w, h, bins)
+        state["pile_back_id"] = canvas.create_polygon(back_pts, fill=p_cols[0], outline=p_cols[1], width=1.0, smooth=True)
+        state["pile_front_id"] = canvas.create_polygon(front_pts, fill=p_cols[2], outline=p_cols[3], width=1.4, smooth=True)
+
+    c_parts: dict[str, tuple[int, ...]] = {"s1": (), "s2": (), "s3": ()}
+    ambient: dict[str, Any] = {}
+    if is_full:
+        lx, ly = 34.0, float(h - 10)
+        rx, ry = float(w - 40), float(h - 10)
+
+        if effect_key == "autumn":
+            canvas.create_oval(lx - 7, ly - 10, lx + 7, ly + 2, fill="#b45309", outline="#78350f", width=1.0)
+            canvas.create_arc(lx - 8, ly - 14, lx + 8, ly - 3, start=0, extent=180, fill="#78350f", outline="#fbbf24", width=0.8)
+            canvas.create_polygon([lx + 10, ly - 14, lx + 17, ly - 6, lx + 11, ly + 1, lx + 5, ly - 6], fill="#ea580c", outline="#fde047", width=0.7)
+            c_parts["s1"] = (
+                canvas.create_rectangle(rx - 3, ry - 12, rx + 3, ry + 1, fill="#fef3c7", outline="#92400e", width=0.8, state="hidden"),
+                canvas.create_arc(rx - 10, ry - 20, rx + 10, ry - 5, start=0, extent=180, fill="#b45309", outline="#fde047", width=0.9, state="hidden"),
+            )
+            c_parts["s2"] = (
+                canvas.create_rectangle(rx - 17, ry - 16, rx - 11, ry + 1, fill="#fef3c7", outline="#92400e", width=0.8, state="hidden"),
+                canvas.create_arc(rx - 25, ry - 26, rx - 3, ry - 9, start=0, extent=180, fill="#dc2626", outline="#fef08a", width=0.9, state="hidden"),
+                canvas.create_oval(rx - 19, ry - 22, rx - 16, ry - 19, fill="#ffffff", outline="", state="hidden"),
+                canvas.create_oval(rx - 11, ry - 21, rx - 8, ry - 18, fill="#ffffff", outline="", state="hidden"),
+            )
+            c_parts["s3"] = (
+                canvas.create_polygon([rx + 4, ry - 30, rx + 14, ry - 20, rx + 9, ry - 8, rx - 2, ry - 18], fill="#f59e0b", outline="#dc2626", width=0.8, state="hidden"),
+                canvas.create_polygon([rx - 12, ry - 36, rx - 2, ry - 26, rx - 8, ry - 15, rx - 18, ry - 25], fill="#ea580c", outline="#fde047", width=0.8, state="hidden"),
+            )
+
+        elif effect_key == "march8":
+            canvas.create_line(lx - 10, ly + 2, lx + 8, ly - 24, fill="#15803d", width=2.2)
+            for mx_o, my_o in ((lx - 4, ly - 8), (lx + 3, ly - 10), (lx + 1, ly - 16), (lx + 7, ly - 20), (lx + 2, ly - 24)):
+                canvas.create_oval(mx_o - 3.5, my_o - 3.5, mx_o + 3.5, my_o + 3.5, fill="#facc15", outline="#eab308", width=0.7)
+            c_parts["s1"] = (
+                canvas.create_line(rx - 12, ry + 2, rx - 14, ry - 22, fill="#16a34a", width=2.2, state="hidden"),
+                canvas.create_line(rx, ry + 2, rx, ry - 28, fill="#15803d", width=2.4, state="hidden"),
+                canvas.create_line(rx + 12, ry + 2, rx + 14, ry - 20, fill="#16a34a", width=2.2, state="hidden"),
+            )
+            c_parts["s2"] = (
+                canvas.create_oval(rx - 19, ry - 31, rx - 9, ry - 19, fill="#f472b6", outline="#be185d", width=0.9, state="hidden"),
+                canvas.create_oval(rx + 9, ry - 29, rx + 19, ry - 17, fill="#e879f9", outline="#9333ea", width=0.9, state="hidden"),
+            )
+            c_parts["s3"] = (
+                canvas.create_polygon([rx - 7, ry - 26, rx - 6, ry - 40, rx, ry - 34, rx + 6, ry - 40, rx + 7, ry - 26], fill="#ec4899", outline="#fef08a", width=1.0, state="hidden"),
+                canvas.create_oval(rx - 2.5, ry - 33, rx + 2.5, ry - 28, fill="#facc15", outline="", state="hidden"),
+            )
+
+        elif effect_key == "halloween":
+            sp_line = canvas.create_line(24.0, 0.0, 24.0, 48.0, fill="#a855f7", width=1.0)
+            sp_body = canvas.create_oval(19.5, 45.0, 28.5, 54.0, fill="#1e1b4b", outline="#f97316", width=0.9)
+            sp_head = canvas.create_oval(21.5, 53.0, 26.5, 57.5, fill="#1e1b4b", outline="#fde047", width=0.7)
+            ambient["spider"] = {"line": sp_line, "body": sp_body, "head": sp_head, "y": 48.0}
+            canvas.create_rectangle(lx - 4, ly - 16, lx + 4, ly + 2, fill="#fef3c7", outline="#92400e", width=0.8)
+            hc_flame = canvas.create_polygon([lx, ly - 26, lx - 4, ly - 17, lx + 4, ly - 17], fill="#f97316", outline="#fde047", width=0.7)
+            ambient["candle_flame"] = hc_flame
+            c_parts["s1"] = (
+                canvas.create_oval(rx - 10, ry - 14, rx + 10, ry + 2, fill="#ea580c", outline="#9a3412", width=1.0, state="hidden"),
+                canvas.create_line(rx, ry - 14, rx + 2, ry - 19, fill="#15803d", width=2.0, state="hidden"),
+            )
+            c_parts["s2"] = (
+                canvas.create_oval(rx - 24, ry - 20, rx - 4, ry + 1, fill="#f97316", outline="#fde047", width=1.0, state="hidden"),
+                canvas.create_polygon([rx - 18, ry - 12, rx - 15, ry - 12, rx - 16.5, ry - 15], fill="#fef08a", outline="", state="hidden"),
+                canvas.create_polygon([rx - 13, ry - 12, rx - 10, ry - 12, rx - 11.5, ry - 15], fill="#fef08a", outline="", state="hidden"),
+            )
+            c_parts["s3"] = (
+                canvas.create_polygon([rx - 22, ry - 19, rx - 6, ry - 19, rx - 14, ry - 35], fill="#4c1d95", outline="#f97316", width=1.0, state="hidden"),
+                canvas.create_line(rx - 25, ry - 19, rx - 3, ry - 19, fill="#6d28d9", width=2.5, state="hidden"),
+            )
+
+        elif effect_key == "birthday":
+            canvas.create_rectangle(lx - 12, ly - 14, lx + 12, ly + 2, fill="#f472b6", outline="#be185d", width=1.0)
+            canvas.create_rectangle(lx - 12, ly - 14, lx + 12, ly - 9, fill="#fef3c7", outline="")
+            canvas.create_line(lx, ly - 14, lx, ly - 22, fill="#38bdf8", width=2.2)
+            bc_flame = canvas.create_oval(lx - 3, ly - 28, lx + 3, ly - 21, fill="#fbbf24", outline="#ef4444", width=0.8)
+            ambient["candle_flame"] = bc_flame
+            c_parts["s1"] = (
+                canvas.create_rectangle(rx - 14, ry - 16, rx + 14, ry + 2, fill="#3b82f6", outline="#fde047", width=1.0, state="hidden"),
+                canvas.create_line(rx, ry - 16, rx, ry + 2, fill="#fbbf24", width=2.4, state="hidden"),
+                canvas.create_line(rx - 14, ry - 7, rx + 14, ry - 7, fill="#fbbf24", width=2.2, state="hidden"),
+            )
+            c_parts["s2"] = (
+                canvas.create_rectangle(rx - 11, ry - 30, rx + 11, ry - 16, fill="#ec4899", outline="#ffffff", width=0.9, state="hidden"),
+                canvas.create_line(rx, ry - 30, rx, ry - 16, fill="#fef08a", width=2.0, state="hidden"),
+            )
+            c_parts["s3"] = (
+                canvas.create_rectangle(rx - 8, ry - 41, rx + 8, ry - 30, fill="#10b981", outline="#fde047", width=0.9, state="hidden"),
+                canvas.create_polygon(_star5_polygon(rx, ry - 45, 5.2, 2.2), fill="#fbbf24", outline="#ef4444", width=0.7, state="hidden"),
+            )
+
+        elif effect_key == "may9":
+            fx, fy = 36.0, float(h - 10)
+            canvas.create_polygon(_star5_polygon(fx, fy - 2, 16.0, 7.2), fill="#92400e", outline="#fbbf24", width=1.2)
+            fl_outer = canvas.create_polygon([fx, fy - 34, fx - 9, fy - 12, fx, fy - 4, fx + 9, fy - 12], fill="#ea580c", outline="#f97316", width=0.9, smooth=True)
+            fl_mid = canvas.create_polygon([fx, fy - 27, fx - 5.5, fy - 11, fx, fy - 5, fx + 5.5, fy - 11], fill="#f59e0b", outline="", smooth=True)
+            fl_core = canvas.create_polygon([fx, fy - 19, fx - 3.0, fy - 10, fx, fy - 6, fx + 3.0, fy - 10], fill="#fef08a", outline="", smooth=True)
+            ambient["eternal_flame"] = {"fx": fx, "fy": fy, "outer": fl_outer, "mid": fl_mid, "core": fl_core}
+            for gx, ang in ((rx - 10, -0.35), (rx + 4, 0.25)):
+                canvas.create_line(gx, ry + 2, gx + ang * 22, ry - 18, fill="#15803d", width=2.0)
+                bx_g, by_g = gx + ang * 22, ry - 20
+                canvas.create_polygon(_star8_polygon(bx_g, by_g, 6.2, 3.6), fill="#dc2626", outline="#991b1b", width=0.8)
+
+        elif effect_key == "feb23":
+            for sx_c in (30.0, float(w - 30)):
+                sy_c = float(h - 14)
+                canvas.create_polygon(
+                    [sx_c - 10, sy_c - 12, sx_c + 10, sy_c - 12, sx_c + 9, sy_c + 1, sx_c, sy_c + 10, sx_c - 9, sy_c + 1],
+                    fill="#365314" if not lm else "#4d7c0f", outline="#eab308", width=1.3,
+                )
+                canvas.create_polygon(_star5_polygon(sx_c, sy_c - 2, 5.2, 2.2), fill="#dc2626", outline="#fde047", width=0.7)
+
+        elif effect_key == "june12":
+            p_w, p_b, p_r = _tricolor_wave_polygons(w, h, 0)
+            id_w = canvas.create_polygon(p_w, fill="#f8fafc" if not lm else "#e2e8f0", outline="#cbd5e1", width=0.6)
+            id_b = canvas.create_polygon(p_b, fill="#2563eb", outline="")
+            id_r = canvas.create_polygon(p_r, fill="#dc2626", outline="")
+            ambient["tricolor_wave"] = (id_w, id_b, id_r)
+            for bx_t, sgn in ((22.0, 1.0), (float(w - 22), -1.0)):
+                canvas.create_line(bx_t, float(h - 24), bx_t + sgn * 16, float(h - 42), fill="#15803d", width=1.8)
+                for ox, oy in ((6, -6), (12, -13), (15, -18)):
+                    canvas.create_oval(bx_t + sgn * ox - 3, float(h - 24) + oy - 2, bx_t + sgn * ox + 3, float(h - 24) + oy + 2, fill="#22c55e", outline="#14532d", width=0.6)
+
+        elif effect_key == "lawyer_day":
+            sc_x, sc_y = 34.0, float(h - 22)
+            canvas.create_line(sc_x, sc_y - 14, sc_x, sc_y + 12, fill="#fbbf24" if not lm else "#b45309", width=2.0)
+            canvas.create_line(sc_x - 8, sc_y + 12, sc_x + 8, sc_y + 12, fill="#fbbf24" if not lm else "#b45309", width=2.2)
+            beam = canvas.create_line(sc_x - 14, sc_y - 10, sc_x + 14, sc_y - 10, fill="#fbbf24" if not lm else "#b45309", width=1.8)
+            pan_l = canvas.create_arc(sc_x - 19, sc_y - 4, sc_x - 9, sc_y + 4, start=180, extent=180, fill="#fde68a", outline="#b45309", width=1.0)
+            pan_r = canvas.create_arc(sc_x + 9, sc_y - 4, sc_x + 19, sc_y + 4, start=180, extent=180, fill="#fde68a", outline="#b45309", width=1.0)
+            ambient["scales"] = {"x": sc_x, "y": sc_y, "beam": beam, "pan_l": pan_l, "pan_r": pan_r}
+            c_parts["s1"] = (
+                canvas.create_rectangle(rx - 18, ry - 9, rx + 18, ry + 1, fill="#312e81", outline="#fbbf24", width=1.0, state="hidden"),
+                canvas.create_line(rx - 14, ry - 4, rx + 14, ry - 4, fill="#fde68a", width=1.0, state="hidden"),
+            )
+            c_parts["s2"] = (
+                canvas.create_rectangle(rx - 16, ry - 19, rx + 16, ry - 9, fill="#7f1d1d", outline="#fbbf24", width=1.0, state="hidden"),
+                canvas.create_line(rx - 12, ry - 14, rx + 12, ry - 14, fill="#fde68a", width=1.0, state="hidden"),
+            )
+            c_parts["s3"] = (
+                canvas.create_rectangle(rx - 14, ry - 29, rx + 14, ry - 19, fill="#14532d", outline="#fbbf24", width=1.0, state="hidden"),
+                canvas.create_line(rx - 10, ry - 24, rx + 10, ry - 24, fill="#fde68a", width=1.0, state="hidden"),
+            )
+
+        elif effect_key == "constitution":
+            med_ids: list[int] = []
+            for mx_c in (28.0, float(w - 28)):
+                my_c = float(h - 16)
+                canvas.create_oval(mx_c - 11, my_c - 11, mx_c + 11, my_c + 11, fill="#1B3B7A", outline="#D4AF37", width=1.5)
+                mid_s = canvas.create_polygon(_star8_polygon(mx_c, my_c, 6.2, 2.8), fill="#D4AF37", outline="#FDE68A", width=0.6)
+                med_ids.append(mid_s)
+            ambient["medallions"] = tuple(med_ids)
+
+        elif effect_key == "official":
+            canvas.create_rectangle(lx - 4, ly - 14, lx + 4, ly + 2, fill="#FAF3E0", outline="#C59B27", width=0.9)
+            of_halo = canvas.create_oval(lx - 11, ly - 30, lx + 11, ly - 12, fill="", outline="#D4AF37", width=1.1)
+            of_flame = canvas.create_polygon([lx, ly - 26, lx - 3.5, ly - 15, lx + 3.5, ly - 15], fill="#F59E0B", outline="#FEF08A", width=0.7)
+            ambient["candle_flame"] = of_flame
+            ambient["candle_halo"] = of_halo
+
+    state["corner_parts"] = c_parts
+    state["corner_stage"] = -1
+    state["ambient"] = ambient
+
+    b_cols = spec.get("burst_colors_light" if lm else "burst_colors_dark") or ("#fbbf24", "#38bdf8", "#f472b6")
+    splash_pool: list[dict[str, Any]] = []
+    for si in range(18):
+        sc = b_cols[si % len(b_cols)]
+        sid = canvas.create_oval(-20, -20, -15, -15, fill=sc, outline="#ffffff" if not lm else sc, width=0.5, state="hidden")
+        splash_pool.append({"id": sid, "active": False, "x": -20.0, "y": -20.0, "vx": 0.0, "vy": 0.0, "life": 0})
+    state["splash_pool"] = splash_pool
+
+    b_shape = spec.get("burst_shape", "star")
+    fw_pool: list[dict[str, Any]] = []
+    for fi in range(36):
+        fc = b_cols[fi % len(b_cols)]
+        if b_shape == "bat":
+            fid = canvas.create_polygon(_bat_polygon(-40.0, -40.0, 9.0, 0.2), fill=fc, outline="#fde047" if not lm else "#1e1b4b", width=0.6, state="hidden")
+        elif b_shape == "diamond":
+            fid = canvas.create_polygon(_diamond4_polygon(-40.0, -40.0, 5.0), fill=fc, outline="#ffffff" if not lm else fc, width=0.6, state="hidden")
+        elif b_shape in ("petal", "leaf", "confetti"):
+            fid = canvas.create_oval(-44.0, -43.0, -36.0, -37.0, fill=fc, outline="#ffffff" if not lm else fc, width=0.5, state="hidden")
+        else:
+            fid = canvas.create_polygon(_star5_polygon(-40.0, -40.0, 5.0, 2.1), fill=fc, outline="#ffffff" if not lm else fc, width=0.6, state="hidden")
+        fw_pool.append({"id": fid, "active": False, "x": -40.0, "y": -40.0, "vx": 0.0, "vy": 0.0, "life": 0, "shape": b_shape, "col": fc})
+    state["fw_pool"] = fw_pool
+
+
+def _spawn_themed_burst(canvas: tk.Canvas, w: int, h: int, state: dict[str, Any], effect_key: str, is_light: bool) -> None:
+    """Активирует тематический залп (салют / стая мышей / порыв листьев / букет лепестков / хлопушка / золотая вспышка)."""
+    pool = state.get("fw_pool") or []
+    free_slots = [p for p in pool if not p["active"]]
+    if len(free_slots) < 10:
+        return
+    rng = state.get("_rng") or random.Random()
+    spec = FESTIVE_THEME_CONTROLS.get(effect_key, {})
+    b_cols = spec.get("burst_colors_light" if is_light else "burst_colors_dark") or ("#fbbf24", "#ef4444", "#38bdf8")
+    bx = rng.uniform(w * 0.16, w * 0.84)
+    by = rng.uniform(max(24.0, h * 0.16), max(32.0, min(h - 44.0, h * 0.52)))
+    take = free_slots[:12]
+    n_sp = len(take)
+    for i, sp in enumerate(take):
+        ang = (math.tau * i) / n_sp + rng.uniform(-0.15, 0.15)
+        spd = rng.uniform(2.5, 5.2) if effect_key != "official" else rng.uniform(1.6, 3.2)
+        col = b_cols[i % len(b_cols)]
+        sp["active"] = True
+        sp["x"], sp["y"] = bx, by
+        sp["vx"] = math.cos(ang) * spd
+        sp["vy"] = math.sin(ang) * spd - (1.2 if sp["shape"] != "bat" else 0.5)
+        sp["life"] = 24
+        sp["col"] = col
+        if sp["shape"] == "bat":
+            canvas.coords(sp["id"], *_bat_polygon(bx, by, 9.5, 0.4))
+        elif sp["shape"] == "diamond":
+            canvas.coords(sp["id"], *_diamond4_polygon(bx, by, 5.2))
+        elif sp["shape"] in ("petal", "leaf", "confetti"):
+            canvas.coords(sp["id"], bx - 4.5, by - 3.2, bx + 4.5, by + 3.2)
+        else:
+            canvas.coords(sp["id"], *_star5_polygon(bx, by, 5.2, 2.2))
+        canvas.itemconfigure(sp["id"], fill=col, state="normal")
+    if effect_key == "lawyer_day":
+        state["lawyer_progress"] = min(1.0, float(state.get("lawyer_progress") or 0.0) + 0.35)
+
+
+def _step_theme_living_decor(
+    canvas: tk.Canvas,
+    w: int,
+    h: int,
+    state: dict[str, Any],
+    effect_key: str,
+    tick: int,
+    is_light: bool,
+    dt_scale: float,
+) -> None:
+    """Обновляет интерактивность, нижний декор, угловой рост и тематические залпы на каждом тике (v6.2)."""
+    wf, hf = float(max(240, w)), float(max(28, h))
+    is_full = h >= 140
+    dts = max(0.35, min(2.40, float(dt_scale)))
+    lm = bool(is_light or state.get("is_light"))
+
+    ptr = state.get("_pointer")
+    has_ptr = isinstance(ptr, tuple) and len(ptr) == 4
+    mx, my, mvx, mvy = (ptr if has_ptr else (-9999.0, -9999.0, 0.0, 0.0))
+    ptr_speed = abs(mvx) + abs(mvy)
+
+    _step_interactive_bulbs(canvas, state.get("bulbs") or [], tick, state)
+
+    sweep = int(state.get("sweep_ticks") or 0)
+    cooldown = int(state.get("sweep_cooldown") or 0)
+    if cooldown > 0:
+        state["sweep_cooldown"] = cooldown - 1
+
+    # Во время очистки (порыв ветра / метель) сдуваем частицы вправо, чтобы они не оседали обратно сразу же
+    if sweep > 0:
+        wind_dx = 5.2 * dts
+        for p in state.get("particles") or ():
+            old_x = float(p.get("x", 0.0))
+            nx = old_x + wind_dx
+            if nx > wf + 10.0:
+                nx = -6.0
+            ddx = nx - old_x
+            p["x"] = nx
+            for oid in p.get("ids") or ():
+                canvas.move(oid, ddx, 0.0)
+    elif has_ptr and ptr_speed >= 4.0:
+        for p in state.get("particles") or ():
+            dx_p = float(p.get("x", 0.0)) - mx
+            dy_p = float(p.get("y", 0.0)) - my
+            dist2 = dx_p * dx_p + dy_p * dy_p
+            if dist2 < 9025.0:
+                dist = max(4.0, math.sqrt(dist2))
+                infl = (1.0 - dist / 95.0)
+                if p.get("kind") in ("balloon", "bat"):
+                    push_x = (dx_p / dist) * 3.8 * infl
+                    push_y = (dy_p / dist) * 2.2 * infl
+                else:
+                    push_x = mvx * 0.28 * infl
+                    push_y = mvy * 0.14 * infl
+                p["x"] = max(4.0, min(wf - 4.0, float(p["x"]) + push_x))
+                p["y"] = max(4.0, min(hf - 4.0, float(p["y"]) + push_y))
+                for oid in p.get("ids") or ():
+                    canvas.move(oid, push_x, push_y)
+
+    bins = state.get("pile_bins") or []
+    base_b = state.get("pile_base") or []
+    max_b = state.get("pile_max") or []
+    n_bins = len(bins)
+    pile_changed = bool(state.get("pile_dirty"))
+    state["pile_dirty"] = False
+
+    if state.get("has_pile") and is_full and n_bins >= 8:
+        if sweep > 0:
+            next_sw = sweep - 1
+            state["sweep_ticks"] = next_sw
+            if next_sw == 0:
+                # Финальный тик очистки: точно возвращаем базовый профиль и даём короткую паузу перед новым накоплением
+                for i in range(n_bins):
+                    bins[i] = base_b[i]
+                state["sweep_cooldown"] = 18
+            else:
+                for i in range(n_bins):
+                    if bins[i] > base_b[i]:
+                        bins[i] = max(base_b[i], bins[i] - (bins[i] - base_b[i]) * 0.28 - 0.85)
+            pile_changed = True
+            if (sweep % 2) == 0:
+                _ny_emit_splash(canvas, state, (w * (22 - sweep)) / 22.0, hf - 14.0, vx_bias=8.0, count=2)
+        elif cooldown == 0:
+            if has_ptr and (hf - 56.0) <= my <= (hf + 6.0) and ptr_speed >= 2.5:
+                c_bi = int(max(0, min(n_bins - 1, round((mx / wf) * (n_bins - 1)))))
+                dug = False
+                for di in range(-3, 4):
+                    bi = c_bi + di
+                    if 0 <= bi < n_bins:
+                        falloff = max(0.25, 1.0 - abs(di) * 0.24)
+                        drop = min(4.5, ptr_speed * 0.24) * falloff
+                        if bins[bi] > base_b[bi] + 0.4:
+                            bins[bi] = max(base_b[bi], bins[bi] - drop)
+                            dug = True
+                if dug:
+                    pile_changed = True
+                    _ny_emit_splash(canvas, state, mx, hf - bins[c_bi], vx_bias=mvx, count=3)
+
+            for p in state.get("particles") or ():
+                if p.get("kind") in ("balloon", "bat"):
+                    continue
+                py = float(p.get("y", 0.0))
+                px = float(p.get("x", 0.0))
+                if py >= hf - 14.0:
+                    bi = int(max(0, min(n_bins - 1, round((px / wf) * (n_bins - 1)))))
+                    if bins[bi] < max_b[bi]:
+                        bins[bi] = min(max_b[bi], bins[bi] + 1.15)
+                        for nb in (bi - 1, bi + 1):
+                            if 0 <= nb < n_bins and bins[nb] < max_b[nb]:
+                                bins[nb] = min(max_b[nb], bins[nb] + 0.50)
+                        pile_changed = True
+            if effect_key == "halloween" and (tick % 6) == 0:
+                for edge_i in (0, 1, 2, n_bins - 3, n_bins - 2, n_bins - 1):
+                    if bins[edge_i] < max_b[edge_i]:
+                        bins[edge_i] = min(max_b[edge_i], bins[edge_i] + 0.45)
+                        pile_changed = True
+
+        if pile_changed and state.get("pile_front_id") is not None:
+            if ((tick % 3) == 0 or sweep > 0) and sweep != 1:
+                for i in range(1, n_bins - 1):
+                    avg = (bins[i - 1] + bins[i] * 2.0 + bins[i + 1]) * 0.25
+                    bins[i] = min(max_b[i], max(base_b[i], avg))
+            back_pts, front_pts = _ny_drift_polygons(w, h, bins)
+            canvas.coords(state["pile_back_id"], *back_pts)
+            canvas.coords(state["pile_front_id"], *front_pts)
+
+            r_slice = max(3, n_bins // 12)
+            cur_s = sum(bins[-r_slice:]) - sum(base_b[-r_slice:])
+            cap_s = max(1.0, sum(max_b[-r_slice:]) - sum(base_b[-r_slice:]))
+            ratio = max(0.0, min(1.0, cur_s / cap_s))
+            t_stage = 3 if ratio >= 0.58 else (2 if ratio >= 0.36 else (1 if ratio >= 0.15 else 0))
+            if t_stage != state.get("corner_stage"):
+                state["corner_stage"] = t_stage
+                cp = state.get("corner_parts") or {}
+                for sn, sk in ((1, "s1"), (2, "s2"), (3, "s3")):
+                    vis = "normal" if t_stage >= sn else "hidden"
+                    for cid in cp.get(sk, ()):
+                        canvas.itemconfigure(cid, state=vis)
+
+    if effect_key == "lawyer_day" and is_full:
+        lp = min(1.0, float(state.get("lawyer_progress") or 0.0) + 0.008 * dts)
+        state["lawyer_progress"] = lp
+        t_stage = 3 if lp >= 0.65 else (2 if lp >= 0.35 else (1 if lp >= 0.12 else 0))
+        if t_stage != state.get("corner_stage"):
+            state["corner_stage"] = t_stage
+            cp = state.get("corner_parts") or {}
+            for sn, sk in ((1, "s1"), (2, "s2"), (3, "s3")):
+                vis = "normal" if t_stage >= sn else "hidden"
+                for cid in cp.get(sk, ()):
+                    canvas.itemconfigure(cid, state=vis)
+
+    amb = state.get("ambient") or {}
+    if is_full and amb:
+        if "eternal_flame" in amb:
+            ef = amb["eternal_flame"]
+            fx, fy = ef["fx"], ef["fy"]
+            sw = math.sin(tick * 0.32) * 2.8
+            ht = math.cos(tick * 0.24) * 3.2
+            canvas.coords(ef["outer"], fx + sw, fy - 34 - ht, fx - 9, fy - 12, fx, fy - 4, fx + 9, fy - 12)
+            canvas.coords(ef["mid"], fx + sw * 0.7, fy - 27 - ht * 0.7, fx - 5.5, fy - 11, fx, fy - 5, fx + 5.5, fy - 11)
+            canvas.coords(ef["core"], fx + sw * 0.4, fy - 19 - ht * 0.4, fx - 3.0, fy - 10, fx, fy - 6, fx + 3.0, fy - 10)
+        if "tricolor_wave" in amb:
+            if has_ptr and my >= hf - 54.0 and ptr_speed >= 2.0:
+                state["_ripple_x"] = mx
+                state["_ripple_amp"] = min(8.0, float(state.get("_ripple_amp") or 0.0) + 3.0)
+            else:
+                state["_ripple_amp"] = float(state.get("_ripple_amp") or 0.0) * 0.90
+            if (tick % 2) == 0:
+                p_w, p_b, p_r = _tricolor_wave_polygons(w, h, tick, float(state.get("_ripple_x", -999.0)), float(state.get("_ripple_amp", 0.0)))
+                id_w, id_b, id_r = amb["tricolor_wave"]
+                canvas.coords(id_w, *p_w)
+                canvas.coords(id_b, *p_b)
+                canvas.coords(id_r, *p_r)
+        if "spider" in amb:
+            sp_d = amb["spider"]
+            sy = 46.0 + math.sin(tick * 0.07) * 18.0
+            dy_s = sy - sp_d["y"]
+            sp_d["y"] = sy
+            canvas.coords(sp_d["line"], 24.0, 0.0, 24.0, sy)
+            canvas.move(sp_d["body"], 0.0, dy_s)
+            canvas.move(sp_d["head"], 0.0, dy_s)
+        if "candle_flame" in amb and (tick % 3) == 0:
+            cols_f = ("#fbbf24", "#f97316", "#fde047", "#f59e0b")
+            canvas.itemconfigure(amb["candle_flame"], fill=cols_f[(tick // 3) % len(cols_f)])
+            if "candle_halo" in amb:
+                canvas.itemconfigure(amb["candle_halo"], outline="#fde68a" if ((tick // 3) % 2 == 0) else "#B8860B")
+        if "scales" in amb and (tick % 3) == 0:
+            sc = amb["scales"]
+            tilt = math.sin(tick * 0.09) * 3.0
+            canvas.coords(sc["beam"], sc["x"] - 14, sc["y"] - 10 + tilt, sc["x"] + 14, sc["y"] - 10 - tilt)
+            canvas.coords(sc["pan_l"], sc["x"] - 19, sc["y"] - 4 + tilt, sc["x"] - 9, sc["y"] + 4 + tilt)
+            canvas.coords(sc["pan_r"], sc["x"] + 9, sc["y"] - 4 - tilt, sc["x"] + 19, sc["y"] + 4 - tilt)
+        if "medallions" in amb and (tick % 8) == 0:
+            mc = "#FDE68A" if ((tick // 8) % 2 == 0) else "#D4AF37"
+            for mid_id in amb["medallions"]:
+                canvas.itemconfigure(mid_id, fill=mc)
+
+    for sp in state.get("splash_pool") or ():
+        if not sp["active"]:
+            continue
+        sp["life"] -= 1
+        if sp["life"] <= 0:
+            sp["active"] = False
+            canvas.itemconfigure(sp["id"], state="hidden")
+            continue
+        sp["vy"] += 0.34 * dts
+        dx, dy = sp["vx"] * dts, sp["vy"] * dts
+        sp["x"] += dx
+        sp["y"] += dy
+        canvas.move(sp["id"], dx, dy)
+
+    pend = int(state.get("pending_fireworks") or 0)
+    if pend > 0 and (tick % 4) == 0:
+        _spawn_themed_burst(canvas, w, h, state, effect_key, lm)
+        state["pending_fireworks"] = pend - 1
+
+    for fw in state.get("fw_pool") or ():
+        if not fw["active"]:
+            continue
+        fw["life"] -= 1
+        if fw["life"] <= 0:
+            fw["active"] = False
+            canvas.itemconfigure(fw["id"], state="hidden")
+            continue
+        fw["vx"] *= 0.96
+        fw["vy"] = fw["vy"] * 0.96 + (0.04 if fw["shape"] == "bat" else 0.15) * dts
+        dx, dy = fw["vx"] * dts, fw["vy"] * dts
+        fw["x"] += dx
+        fw["y"] += dy
+        if fw["shape"] == "bat":
+            flap = math.sin(tick * 0.55 + fw["life"])
+            canvas.coords(fw["id"], *_bat_polygon(fw["x"], fw["y"], 9.5, flap))
+        else:
+            canvas.move(fw["id"], dx, dy)
+
+
+def _wrap_interactive_festive_effect(
+    effect_key: str,
+    init_fn: Callable[..., dict[str, Any]],
+    build_fn: Callable[..., None],
+    step_fn: Callable[..., None],
+) -> tuple[Callable[..., dict[str, Any]], Callable[..., None], Callable[..., None]]:
+    """Подключает универсальный интерактивный слой v6.2 к любому из 10 остальных движков без дублирования кода."""
+    def _w_init(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
+        st = init_fn(width, height, is_light=is_light, density=density)
+        _init_theme_interactive_state(st, max(240, int(width)), max(28, int(height)), effect_key, bool(is_light))
+        return st
+
+    def _w_build(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], is_light: bool = False) -> None:
+        build_fn(canvas, width, height, state, is_light=is_light)
+        _build_theme_living_decor(canvas, max(240, int(width)), max(28, int(height)), state, effect_key, bool(is_light))
+
+    def _w_step(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False, dt_scale: float = 1.0) -> None:
+        saved_bulbs = state.get("bulbs")
+        state["bulbs"] = []
+        try:
+            step_fn(canvas, width, height, state, tick, is_light=is_light, dt_scale=dt_scale)
+        finally:
+            state["bulbs"] = saved_bulbs if saved_bulbs is not None else []
+        _step_theme_living_decor(canvas, max(240, int(width)), max(28, int(height)), state, effect_key, tick, bool(is_light), dt_scale)
+
+    return _w_init, _w_build, _w_step
+
+
+# Регистрация всех 11 высокопроизводительных интерактивных праздничных движков (v6.2)
 register_festive_effect("new_year", _init_new_year_effect_state, _build_new_year_scene, _step_new_year_scene)
-register_festive_effect("feb23", _init_feb23_effect_state, _build_feb23_scene, _step_feb23_scene)
-register_festive_effect("march8", _init_march8_effect_state, _build_march8_scene, _step_march8_scene)
-register_festive_effect("may9", _init_may9_effect_state, _build_may9_scene, _step_may9_scene)
-register_festive_effect("june12", _init_june12_effect_state, _build_june12_scene, _step_june12_scene)
-register_festive_effect("autumn", _init_autumn_effect_state, _build_autumn_scene, _step_autumn_scene)
-register_festive_effect("halloween", _init_halloween_effect_state, _build_halloween_scene, _step_halloween_scene)
-register_festive_effect("birthday", _init_birthday_effect_state, _build_birthday_scene, _step_birthday_scene)
-register_festive_effect("lawyer_day", _init_lawyer_day_effect_state, _build_lawyer_day_scene, _step_lawyer_day_scene)
-register_festive_effect("constitution", _init_constitution_effect_state, _build_constitution_scene, _step_constitution_scene)
-register_festive_effect("official", _init_official_effect_state, _build_official_scene, _step_official_scene)
+for _ek, _ifn, _bfn, _sfn in (
+    ("feb23", _init_feb23_effect_state, _build_feb23_scene, _step_feb23_scene),
+    ("march8", _init_march8_effect_state, _build_march8_scene, _step_march8_scene),
+    ("may9", _init_may9_effect_state, _build_may9_scene, _step_may9_scene),
+    ("june12", _init_june12_effect_state, _build_june12_scene, _step_june12_scene),
+    ("autumn", _init_autumn_effect_state, _build_autumn_scene, _step_autumn_scene),
+    ("halloween", _init_halloween_effect_state, _build_halloween_scene, _step_halloween_scene),
+    ("birthday", _init_birthday_effect_state, _build_birthday_scene, _step_birthday_scene),
+    ("lawyer_day", _init_lawyer_day_effect_state, _build_lawyer_day_scene, _step_lawyer_day_scene),
+    ("constitution", _init_constitution_effect_state, _build_constitution_scene, _step_constitution_scene),
+    ("official", _init_official_effect_state, _build_official_scene, _step_official_scene),
+):
+    register_festive_effect(_ek, *_wrap_interactive_festive_effect(_ek, _ifn, _bfn, _sfn))
 
 
 def _make_dark_palette(
@@ -3508,6 +4562,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "feb23_dark": {
         "corner_radius": 6,
+        "header_badge": {"text": "День защитника Отечества", "icon": "shield", "icon_tone": "olive", "bg": "#1e331b", "border": "#eab308", "fg": "#ecfccb"},
         "header_subtitle": "С Днём защитника Отечества • Надёжная правовая защита и твёрдый результат",
         "accent_primary": "#4d7c0f",
         "accent_hover": "#3f6212",
@@ -3522,6 +4577,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "feb23_light": {
         "corner_radius": 6,
+        "header_badge": {"text": "День защитника Отечества", "icon": "shield", "icon_tone": "olive", "bg": "#e6f2dd", "border": "#65a30d", "fg": "#365314"},
         "header_subtitle": "С Днём защитника Отечества • Надёжная правовая защита и твёрдый результат",
         "accent_primary": "#3f6212",
         "accent_hover": "#365314",
@@ -3536,6 +4592,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "march8_dark": {
         "corner_radius": 15,
+        "header_badge": {"text": "8 Марта", "icon": "flower", "icon_tone": "red", "bg": "#45193b", "border": "#f472b6", "fg": "#fce7f3"},
         "header_subtitle": "С 8 Марта • Весеннего настроения, вдохновения и лёгкого решения задач",
         "accent_primary": "#be185d",
         "accent_hover": "#9d174d",
@@ -3550,6 +4607,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "march8_light": {
         "corner_radius": 15,
+        "header_badge": {"text": "8 Марта", "icon": "flower", "icon_tone": "red", "bg": "#fce4f1", "border": "#db2777", "fg": "#831843"},
         "header_subtitle": "С 8 Марта • Весеннего настроения, вдохновения и лёгкого решения задач",
         "accent_primary": "#db2777",
         "accent_hover": "#be185d",
@@ -3564,6 +4622,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "may9_dark": {
         "corner_radius": 6,
+        "header_badge": {"text": "День Победы", "icon": "star", "icon_tone": "amber", "bg": "#3b1c12", "border": "#f97316", "fg": "#ffedd5"},
         "header_subtitle": "С Днём Победы (9 Мая) • Торжественное праздничное оформление",
         "accent_primary": "#c2410c",
         "accent_hover": "#9a3412",
@@ -3578,6 +4637,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "may9_light": {
         "corner_radius": 6,
+        "header_badge": {"text": "День Победы", "icon": "star", "icon_tone": "amber", "bg": "#fee8d4", "border": "#ea580c", "fg": "#7c2d12"},
         "header_subtitle": "С Днём Победы (9 Мая) • Торжественное праздничное оформление",
         "accent_primary": "#c2410c",
         "accent_hover": "#9a3412",
@@ -3592,6 +4652,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "june12_dark": {
         "corner_radius": 14,
+        "header_badge": {"text": "День России", "icon": "flag", "icon_tone": "blue", "bg": "#142d59", "border": "#60a5fa", "fg": "#e0f2fe"},
         "header_subtitle": "С Днём России (12 июня) • Праздничное триколор-оформление",
         "accent_primary": "#1d4ed8",
         "accent_hover": "#1e40af",
@@ -3606,6 +4667,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "june12_light": {
         "corner_radius": 14,
+        "header_badge": {"text": "День России", "icon": "flag", "icon_tone": "blue", "bg": "#dbeafe", "border": "#2563eb", "fg": "#1e3a8a"},
         "header_subtitle": "С Днём России (12 июня) • Праздничное триколор-оформление",
         "accent_primary": "#1d4ed8",
         "accent_hover": "#1e40af",
@@ -3620,6 +4682,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "autumn_dark": {
         "corner_radius": 15,
+        "header_badge": {"text": "Золотая осень", "icon": "leaf", "icon_tone": "peach", "bg": "#3d2410", "border": "#f59e0b", "fg": "#fef3c7"},
         "header_subtitle": "Золотая осень • Тёплая сезонная палитра и уютная рабочая атмосфера",
         "accent_primary": "#b45309",
         "accent_hover": "#92400e",
@@ -3634,6 +4697,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "autumn_light": {
         "corner_radius": 15,
+        "header_badge": {"text": "Золотая осень", "icon": "leaf", "icon_tone": "peach", "bg": "#fef0d5", "border": "#d97706", "fg": "#78350f"},
         "header_subtitle": "Золотая осень • Тёплая сезонная палитра и уютная рабочая атмосфера",
         "accent_primary": "#c2410c",
         "accent_hover": "#9a3412",
@@ -3648,6 +4712,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "lawyer_day_dark": {
         "corner_radius": 7,
+        "header_badge": {"text": "День юриста", "icon": "scales", "icon_tone": "amber", "bg": "#212554", "border": "#fbbf24", "fg": "#fef3c7"},
         "header_subtitle": "С Днём юриста (3 декабря) • Точность закона и безупречная практика",
         "accent_primary": "#4338ca",
         "accent_hover": "#3730a3",
@@ -3662,6 +4727,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "lawyer_day_light": {
         "corner_radius": 7,
+        "header_badge": {"text": "День юриста", "icon": "scales", "icon_tone": "indigo", "bg": "#ebe8ff", "border": "#4f46e5", "fg": "#312e81"},
         "header_subtitle": "С Днём юриста (3 декабря) • Точность закона и безупречная практика",
         "accent_primary": "#4338ca",
         "accent_hover": "#3730a3",
@@ -3722,6 +4788,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "official_dark": {
         "corner_radius": 6,
+        "header_badge": {"text": "Торжественная юридическая классика", "icon": "scales", "icon_tone": "amber", "bg": "#1b2436", "border": "#D4AF37", "fg": "#F3E5AB"},
         "header_subtitle": "Торжественная юридическая классика • Полночный синий, матовое золото и оливковая ветвь",
         "subtitle_color": "#D4AF37",
         "accent_primary": "#D4AF37",
@@ -3737,6 +4804,7 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "official_light": {
         "corner_radius": 6,
+        "header_badge": {"text": "Торжественная юридическая классика", "icon": "scales", "icon_tone": "amber", "bg": "#FBF5E4", "border": "#C59B27", "fg": "#6B1D2F"},
         "header_subtitle": "Торжественная юридическая классика • Слоновая кость, глубокий винный и античное золото",
         "subtitle_color": "#6B1D2F",
         "accent_primary": "#6B1D2F",
@@ -3854,21 +4922,17 @@ def get_theme_skin(theme_key: str, today: Optional[date] = None) -> dict[str, An
         skin = THEME_SKIN_PROFILES["base_light"]
     else:
         skin = THEME_SKIN_PROFILES["base_dark"]
-    if rk in ("birthday_dark", "birthday_light"):
-        b_info = get_birthday_age_info(today)
+    spec = THEME_REGISTRY.get(rk) or {}
+    h_gid = str(spec.get("holiday_group") or "")
+    if h_gid in FESTIVE_THEME_CONTROLS:
+        h_info = get_holiday_dynamic_info(h_gid, today)
         skin_copy = dict(skin)
-        skin_copy["header_subtitle"] = b_info["subtitle_text"]
-        hb = dict(skin.get("header_badge") or {})
-        hb["text"] = b_info["badge_text"]
-        skin_copy["header_badge"] = hb
-        return skin_copy
-    if rk in ("new_year_dark", "new_year_light"):
-        ny_info = get_new_year_info(today)
-        skin_copy = dict(skin)
-        skin_copy["header_subtitle"] = ny_info["subtitle_text"]
-        hb = dict(skin.get("header_badge") or {})
-        hb["text"] = ny_info["badge_text"]
-        skin_copy["header_badge"] = hb
+        if h_info.get("subtitle_text"):
+            skin_copy["header_subtitle"] = h_info["subtitle_text"]
+        if skin.get("header_badge") and h_info.get("badge_text"):
+            hb = dict(skin["header_badge"])
+            hb["text"] = h_info["badge_text"]
+            skin_copy["header_badge"] = hb
         return skin_copy
     return skin
 
@@ -23087,7 +24151,7 @@ class FestiveOverlayController:
         if (size_changed or not self._state) and self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
             init_fn, build_fn, _step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
             self._state = init_fn(rw, rh, is_light=self._is_light, density=self._density)
-            if self._effect_key == "new_year":
+            if isinstance(self._state, dict):
                 self._state["garland_mode"] = self._garland_mode
             try:
                 build_fn(self._canvas, rw, rh, self._state, is_light=self._is_light)
@@ -23144,7 +24208,7 @@ class FestiveOverlayController:
         if (self._tick_num % 45) == 1:
             self.ensure_zorder()
         if self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
-            if self._effect_key == "new_year":
+            if isinstance(self._state, dict):
                 self._state["garland_mode"] = self._garland_mode
                 try:
                     px_abs, py_abs = self._root.winfo_pointerxy()
@@ -23192,26 +24256,37 @@ class FestiveOverlayController:
             self._zorder_after_id = None
 
     def set_garland_mode(self, mode: str) -> None:
-        """Переключает режим свечения новогодней гирлянды (wave / twinkle / rainbow / calm)."""
+        """Переключает режим свечения гирлянды (wave / twinkle / rainbow / calm) для любой праздничной темы."""
         clean = normalize_new_year_garland_mode(mode)
         self._garland_mode = clean
         if isinstance(self._state, dict):
             self._state["garland_mode"] = clean
 
-    def trigger_firework(self, bursts: int = 3) -> bool:
-        """Запускает залпы праздничного салюта в новогоднем оверлее (v6.1)."""
-        if not self.is_active or self._effect_key != "new_year" or not isinstance(self._state, dict):
+    def trigger_celebration(self, bursts: int = 3) -> bool:
+        """Запускает тематический праздничный залп в активном праздничном оверлее (все 11 тем — v6.2)."""
+        if not self.is_active or self._effect_key not in FESTIVE_EFFECT_RENDERERS or not isinstance(self._state, dict):
             return False
         cur = int(self._state.get("pending_fireworks") or 0)
         self._state["pending_fireworks"] = min(8, cur + max(1, int(bursts)))
         return True
 
-    def clear_snowdrift(self) -> bool:
-        """Запускает короткую метель и очищает накопившийся сугроб (снеговик начнёт лепиться заново)."""
-        if not self.is_active or self._effect_key != "new_year" or not isinstance(self._state, dict):
+    def trigger_firework(self, bursts: int = 3) -> bool:
+        """Совместимый псевдоним trigger_celebration()."""
+        return self.trigger_celebration(bursts=bursts)
+
+    def trigger_sweep(self) -> bool:
+        """Очищает накапливающийся нижний слой (сугроб / листья / лепестки / туман / конфетти) с анимацией."""
+        if not self.is_active or not isinstance(self._state, dict):
+            return False
+        spec = FESTIVE_THEME_CONTROLS.get(str(self._effect_key or ""), {})
+        if not spec.get("has_pile"):
             return False
         self._state["sweep_ticks"] = 22
         return True
+
+    def clear_snowdrift(self) -> bool:
+        """Совместимый псевдоним trigger_sweep()."""
+        return self.trigger_sweep()
 
     def destroy_overlay(self) -> None:
         self.stop()
@@ -29034,6 +30109,7 @@ class LegalPlannerApp(ctk.CTk):
             self._btn_ny_sweep,
             "Смести накопившийся сугроб метелью\nСугроб и снеговик в правом углу начнут расти заново (сугроб также можно разгребать курсором!)",
         )
+        self._festive_controls_frame = self._ny_controls_frame
         self._ny_controls_frame.grid_remove()
 
         self._status_theme_pill = ctk.CTkButton(
@@ -29266,16 +30342,68 @@ class LegalPlannerApp(ctk.CTk):
                 density=self.festive_particle_density,
             )
 
+    def _get_active_festive_effect_key(self) -> str:
+        spec = get_theme_spec(self.active_theme_key)
+        return str(spec.get("festive_effect") or "")
+
     def _is_new_year_theme_active(self) -> bool:
         return self.active_theme_key in ("new_year_dark", "new_year_light")
 
-    def _trigger_new_year_firework(self, bursts: int = 3, announce: bool = False) -> None:
-        if not self._is_new_year_theme_active() or not self.festive_animations_enabled:
+    def _refresh_festive_status_controls(self) -> None:
+        """Обновляет контекстные мини-кнопки в статус-баре под любую из 11 праздничных тем (v6.2)."""
+        if not hasattr(self, "_ny_controls_frame") or not self._ny_controls_frame.winfo_exists():
+            return
+        eff_key = self._get_active_festive_effect_key()
+        ctrl = FESTIVE_THEME_CONTROLS.get(eff_key)
+        if not ctrl:
+            self._ny_controls_frame.grid_remove()
+            return
+        self._ny_controls_frame.grid(row=1, column=1, sticky="e", padx=(4, 4), pady=3)
+        mode_lbl = NEW_YEAR_GARLAND_MODE_LABELS.get(
+            normalize_new_year_garland_mode(getattr(self, "new_year_garland_mode", "wave")),
+            "Волна",
+        )
+        act_lbl = ctrl["action_label"]
+        self._btn_ny_firework.configure(
+            text=act_lbl,
+            width=max(74, min(124, 28 + len(act_lbl) * 6)),
+            image=get_ui_icon(ctrl["action_icon"], ctrl["action_tone"], 12),
+        )
+        attach_tooltip(self._btn_ny_firework, ctrl["action_tooltip"])
+
+        g_txt = f"{ctrl['garland_prefix']}: {mode_lbl}"
+        self._btn_ny_garland.configure(
+            text=g_txt,
+            width=max(106, min(148, 28 + len(g_txt) * 6)),
+            image=get_ui_icon(ctrl["garland_icon"], ctrl["garland_tone"], 12),
+        )
+
+        sweep_lbl = str(ctrl.get("sweep_label") or "")
+        if sweep_lbl:
+            self._btn_ny_sweep.configure(
+                text=sweep_lbl,
+                width=max(92, min(132, 28 + len(sweep_lbl) * 6)),
+                image=get_ui_icon(ctrl.get("sweep_icon", "broom"), "blue", 12),
+            )
+            attach_tooltip(self._btn_ny_sweep, ctrl.get("sweep_tooltip", ""))
+            if not self._btn_ny_sweep.winfo_ismapped():
+                self._btn_ny_sweep.pack(side="left")
+        else:
+            self._btn_ny_sweep.pack_forget()
+
+    def _trigger_festive_celebration(self, bursts: int = 3, announce: bool = False) -> None:
+        eff_key = self._get_active_festive_effect_key()
+        if not eff_key or not self.festive_animations_enabled:
             return
         ov = getattr(self, "festive_overlay", None)
-        if ov is not None and ov.trigger_firework(bursts=bursts):
+        if ov is not None and ov.trigger_celebration(bursts=bursts):
             if announce:
-                self._set_status("Праздничный новогодний салют запущен!")
+                ctrl = FESTIVE_THEME_CONTROLS.get(eff_key, {})
+                self._set_status(ctrl.get("action_status") or "Праздничный эффект запущен!")
+
+    def _trigger_new_year_firework(self, bursts: int = 3, announce: bool = False) -> None:
+        """Универсальный запуск тематического залпа (для всех 11 праздничных тем — v6.2)."""
+        self._trigger_festive_celebration(bursts=bursts, announce=announce)
 
     def _cycle_new_year_garland_mode(self) -> None:
         keys = [k for k, _lbl in NEW_YEAR_GARLAND_MODES]
@@ -29286,18 +30414,19 @@ class LegalPlannerApp(ctk.CTk):
             self.db.set_setting("new_year_garland_mode", next_mode)
         except Exception:
             pass
-        lbl = NEW_YEAR_GARLAND_MODE_LABELS.get(next_mode, "Волна")
-        if hasattr(self, "_btn_ny_garland") and self._btn_ny_garland.winfo_exists():
-            self._btn_ny_garland.configure(text=f"Гирлянда: {lbl}")
+        self._refresh_festive_status_controls()
         ov = getattr(self, "festive_overlay", None)
         if ov is not None:
             ov.set_garland_mode(next_mode)
-        self._set_status(f"Режим новогодней гирлянды: «{lbl}».")
+        lbl = NEW_YEAR_GARLAND_MODE_LABELS.get(next_mode, "Волна")
+        self._set_status(f"Режим свечения гирлянды: «{lbl}».")
 
     def _clear_new_year_snowdrift(self) -> None:
+        eff_key = self._get_active_festive_effect_key()
         ov = getattr(self, "festive_overlay", None)
-        if ov is not None and ov.clear_snowdrift():
-            self._set_status("Новогодняя метель смела сугроб — снег и снеговик начнут накапливаться заново!")
+        if ov is not None and ov.trigger_sweep():
+            ctrl = FESTIVE_THEME_CONTROLS.get(eff_key, {})
+            self._set_status(ctrl.get("sweep_status") or "Нижний декор очищен и начнёт собираться заново!")
 
     def _set_festive_effect_scope(self, scope: str) -> None:
         clean = scope if scope in ("overlay", "banner", "none") else "overlay"
@@ -29769,11 +30898,7 @@ class LegalPlannerApp(ctk.CTk):
                 border_color=sp_bd,
                 text_color=sp_fg,
             )
-        if hasattr(self, "_ny_controls_frame") and self._ny_controls_frame.winfo_exists():
-            if self.active_theme_key in ("new_year_dark", "new_year_light"):
-                self._ny_controls_frame.grid(row=1, column=1, sticky="e", padx=(4, 4), pady=3)
-            else:
-                self._ny_controls_frame.grid_remove()
+        self._refresh_festive_status_controls()
 
         if not defer_overlay:
             self._apply_festive_visuals()
