@@ -120,13 +120,13 @@ echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v62_msg
-echo Release v6.2: Universal Interactive Upgrade for all 10 remaining festive theme groups (all 24 themes), eternal dates/anniversaries and adaptive status-bar controls> "%COMMIT_MSG_FILE%"
+echo Release v6.2: All 24 interactive themes, eternal holiday calendar, UI rendering performance optimization and New Year styled docs> "%COMMIT_MSG_FILE%"
 echo.>> "%COMMIT_MSG_FILE%"
 echo Изменения релиза v6.2:>> "%COMMIT_MSG_FILE%"
-echo - feat(themes,dates): add eternal get_holiday_dynamic_info(group_id, today) for all 11 festive groups with auto-calculated Victory (since 1945) and Constitution (since 1993) anniversaries, annual countdowns and styled full-width header badges>> "%COMMIT_MSG_FILE%"
-echo - feat(effects,interactive): add unified interactive layer for all 10 remaining theme groups (Autumn leaf carpet + growing mushrooms, March 8 petals + blooming tulips, Halloween creeping mist + spider + 3-stage pumpkin patch, Birthday confetti + gift stack + cursor-pushed balloons, May 9 living Eternal Flame + carnations, June 12 animated Tricolor wave with cursor ripple, Feb 23 heraldic shields, Lawyer Day swaying Scales + 3-stage Legal Codes stack, Constitution medallions, Official study candle)>> "%COMMIT_MSG_FILE%"
-echo - feat(effects,controls): extend 4-mode cursor-reactive garland, cursor swirl/digging, clean sweep reset, themed celebration bursts on task/subtask completion and context-adaptive status-bar mini-controls (FESTIVE_THEME_CONTROLS) to all 11 festive theme groups>> "%COMMIT_MSG_FILE%"
-echo - chore(release): bump APP_VERSION to 6.2, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+echo - feat(themes,dates): add eternal get_holiday_dynamic_info(group_id, today) for all 11 festive groups with auto-calculated Victory (1945) and Constitution (1993) anniversaries, annual countdowns and full-width header badges>> "%COMMIT_MSG_FILE%"
+echo - feat(effects,interactive): add unified interactive layer for all 10 remaining theme groups, 4-mode cursor-reactive garland, clean sweep reset, themed celebration bursts, adaptive status-bar controls (FESTIVE_THEME_CONTROLS) and remove dashed top lines in New Year Dark>> "%COMMIT_MSG_FILE%"
+echo - perf(ui,db): lazy per-tab detail palette sync, visual signature caching on tabs/buttons/KPI/toolbars, cached SmoothScrollableFrame inner window, chunked rendering for logs and attachments, native tk.Label on flat texts, cached directory names and logs_count in get_tasks>> "%COMMIT_MSG_FILE%"
+echo - docs(release): New Year festive styling for LegalPlanner_Guide.html (with toggleable CSS snow and live countdown), README.md and CHANGELOG.md for v6.2>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v61_msg

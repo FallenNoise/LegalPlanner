@@ -6,14 +6,14 @@
     <title>Юридический планер v6.2 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
-            --bg: #f8fafc;
-            --surface: #ffffff;
-            --border: #dbe2ea;
+            --bg: #eef5fc;
+            --surface: #fffdfa;
+            --border: #d8c6ae;
             --text: #1e293b;
             --muted: #475569;
-            --accent: #1d4ed8;
-            --accent-soft: #eff6ff;
-            --accent-dark: #1e3a5f;
+            --accent: #be123c;
+            --accent-soft: #fff5f6;
+            --accent-dark: #14532d;
             --success: #15803d;
             --success-soft: #f0fdf4;
             --warn: #b45309;
@@ -38,12 +38,79 @@
             margin: 0 auto;
         }
         .hero {
-            background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 65%, #1d4ed8 100%);
+            position: relative;
+            overflow: hidden;
+            background: linear-gradient(135deg, #071a2f 0%, #123c33 52%, #7f1d30 100%);
             color: #ffffff;
-            border-radius: 12px;
-            padding: 28px 30px;
+            border: 2px solid #d97706;
+            border-radius: 14px;
+            padding: 28px 30px 24px 30px;
             margin-bottom: 20px;
-            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+            box-shadow: 0 12px 30px rgba(7, 26, 47, 0.22);
+        }
+        .hero::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 6px;
+            background: repeating-linear-gradient(90deg, #15803d 0 28px, #dc2626 28px 56px, #fbbf24 56px 84px, #38bdf8 84px 112px);
+        }
+        .ny-snow-layer {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            overflow: hidden;
+            z-index: 1;
+        }
+        body.snow-off .ny-snow-layer {
+            display: none;
+        }
+        .ny-flake {
+            position: absolute;
+            top: -18px;
+            color: rgba(255, 255, 255, 0.78);
+            font-size: 13px;
+            text-shadow: 0 0 6px rgba(186, 230, 253, 0.8);
+            animation: nyFall linear infinite;
+            user-select: none;
+        }
+        @keyframes nyFall {
+            0% { transform: translateY(-10px) translateX(0) rotate(0deg); opacity: 0; }
+            15% { opacity: 0.9; }
+            85% { opacity: 0.85; }
+            100% { transform: translateY(230px) translateX(18px) rotate(180deg); opacity: 0; }
+        }
+        .hero-inner {
+            position: relative;
+            z-index: 2;
+        }
+        .ny-countdown-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 12px;
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: rgba(255, 243, 214, 0.14);
+            border: 1px solid rgba(251, 191, 36, 0.65);
+            color: #fef3c7;
+            font-size: 12.5px;
+            font-weight: 700;
+        }
+        .snow-toggle-btn {
+            background: #e5f4f6;
+            color: #0e5c70;
+            border: 1px solid #68a5d8;
+            border-radius: 6px;
+            padding: 5px 11px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .snow-toggle-btn:hover {
+            background: #cee9ed;
         }
         .hero-top {
             display: flex;
@@ -301,13 +368,13 @@
         }
         .jubilee-banner {
             position: relative;
-            background: linear-gradient(135deg, #0b1630 0%, #152b54 55%, #1e3a6d 100%);
-            border: 2px solid #f59e0b;
-            border-radius: 12px;
+            background: linear-gradient(135deg, #0b1f38 0%, #133b30 55%, #4a1526 100%);
+            border: 2px solid #fbbf24;
+            border-radius: 14px;
             padding: 20px 24px;
             margin-bottom: 20px;
             color: #f8fafc;
-            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
             overflow: hidden;
         }
         .jubilee-banner::before {
@@ -317,7 +384,7 @@
             left: 0;
             right: 0;
             height: 5px;
-            background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 25%, #38bdf8 50%, #34d399 75%, #f59e0b 100%);
+            background: repeating-linear-gradient(90deg, #16a34a 0 24px, #ef4444 24px 48px, #fbbf24 48px 72px, #38bdf8 72px 96px);
         }
         .jubilee-head {
             display: flex;
@@ -403,8 +470,8 @@
                 background: #ffffff;
                 padding: 0;
             }
-            .nav, .print-btn {
-                display: none;
+            .nav, .print-btn, .snow-toggle-btn, .ny-snow-layer {
+                display: none !important;
             }
             section {
                 border: none;
@@ -423,16 +490,31 @@
 <div class="page">
 
     <header class="hero">
-        <div class="hero-top">
-            <div>
-                <h1>Юридический планер — Задачник юрисконсульта</h1>
-                <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов и журнала работы</p>
-            </div>
-            <div class="version-badge jubilee">★ Версия 6.2 (Линейка 6.x) &nbsp;|&nbsp; 21.12.2026</div>
+        <div class="ny-snow-layer" aria-hidden="true">
+            <span class="ny-flake" style="left:4%;animation-duration:7.5s;animation-delay:0s;">❄</span>
+            <span class="ny-flake" style="left:13%;animation-duration:9.2s;animation-delay:1.3s;font-size:11px;">✦</span>
+            <span class="ny-flake" style="left:22%;animation-duration:6.8s;animation-delay:2.6s;">❄</span>
+            <span class="ny-flake" style="left:33%;animation-duration:8.4s;animation-delay:0.8s;font-size:15px;">❅</span>
+            <span class="ny-flake" style="left:45%;animation-duration:10.1s;animation-delay:3.1s;font-size:11px;">❄</span>
+            <span class="ny-flake" style="left:57%;animation-duration:7.9s;animation-delay:1.7s;">❆</span>
+            <span class="ny-flake" style="left:68%;animation-duration:9.0s;animation-delay:0.4s;font-size:12px;">✦</span>
+            <span class="ny-flake" style="left:79%;animation-duration:7.2s;animation-delay:2.2s;">❄</span>
+            <span class="ny-flake" style="left:89%;animation-duration:8.8s;animation-delay:1.1s;font-size:14px;">❅</span>
+            <span class="ny-flake" style="left:95%;animation-duration:6.9s;animation-delay:3.5s;font-size:11px;">❄</span>
         </div>
-        <div class="hero-copyright">
-            <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
-            <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
+        <div class="hero-inner">
+            <div class="hero-top">
+                <div>
+                    <h1>🎄 Юридический планер — Задачник юрисконсульта</h1>
+                    <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов, электронной почты и журнала работы</p>
+                </div>
+                <div class="version-badge jubilee">❄ Версия 6.2 • Новогоднее издание &nbsp;|&nbsp; 21.12.2026</div>
+            </div>
+            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.2 • Пусть все сроки и дела будут в идеальном порядке!</div>
+            <div class="hero-copyright">
+                <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
+                <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
+            </div>
         </div>
     </header>
 
@@ -443,6 +525,7 @@
         <a href="#files">Структура файлов</a>
         <a href="#hotkeys">Горячие клавиши и советы</a>
         <a href="#changelog">История изменений по версиям</a>
+        <button class="snow-toggle-btn" id="btnToggleSnow" onclick="toggleGuideSnow()">❄ Снег: Вкл</button>
         <button class="print-btn" onclick="window.print()">Печать / PDF</button>
     </nav>
 
@@ -794,6 +877,7 @@
                 <li><strong>Вечные плашки и годовщины (<code>get_holiday_dynamic_info</code>):</strong> все 11 тематических групп получили стилизованную полноширинную плашку в шапке с автоматическим расчётом на все будущие годы — включая годовщину Великой Победы (<code>YYYY - 1945</code>), годовщину Конституции РФ (<code>YYYY - 1993</code>) и обратный отсчёт до всех праздников.</li>
                 <li><strong>Уникальный живой нижний и угловой декор для всех 10 групп:</strong> накапливающиеся ковёр из осенних листьев с грибочками (<em>Золотая осень</em>), полянка лепестков с распускающимися тюльпанами (<em>8 Марта</em>), мистический туман с паучком и 3-стадийными тыквами (<em>Хэллоуин</em>), горка конфетти с подарками и отталкиваемые курсором шары (<em>День рождения</em>), живой <strong>Вечный огонь</strong> и гвоздики (<em>9 Мая</em>), живая <strong>волна триколора</strong> с рябью от мыши (<em>12 Июня</em>), геральдические щиты (<em>23 Февраля</em>), покачивающиеся Весы и растущая стопка кодексов (<em>День юриста</em>), золотые медальоны (<em>День Конституции РФ</em>) и уютная свеча (<em>Торжественная классика</em>).</li>
                 <li><strong>Единая интерактивность и контекстная панель в статус-баре (<code>FESTIVE_THEME_CONTROLS</code>):</strong> 4 режима свечения гирлянды с реакцией на курсор, вихрь/разгребание/отталкивание частиц, тематический праздничный залп при выполнении любой задачи или этапа и адаптивные мини-кнопки в статус-баре (3 кнопки для накапливающихся тем, 2 кнопки для строгих тем, 0 кнопок на базовых темах).</li>
+                <li><strong>Ускорение отрисовки интерфейса (во всех 24 темах, без изменения дизайна):</strong> ленивая синхронизация палитры только активной вкладки (<code>_sync_active_detail_tab_palette</code>), кеш визуальных сигнатур в <code>DistinctTabView</code>, <code>DistinctButtonGroup</code>, <code>DashboardCard</code> и <code>RichTextToolbar</code>, устранение каскадных <code>update_idletasks()</code> в <code>SmoothScrollableFrame</code> и таймеров в <code>RichTextDisplay</code>, чанковая догрузка длинных списков («Ход работы», «Документы»), нативные <code>tk.Label</code> на плоских текстах, кеш имён справочников и подгрузка <code>logs_count</code> в <code>get_tasks()</code> (0 лишних SQLite-открытий на клик по карточке); чистая шапка в тёмной новогодней теме без пунктирных линий и новогоднее оформление документации.</li>
             </ul>
         </div>
 
@@ -1515,5 +1599,48 @@
     </footer>
 
 </div>
+<script>
+(function() {
+    function ruPlural(n, f1, f2, f5) {
+        var m = Math.abs(n) % 100;
+        var d = m % 10;
+        if (m >= 11 && m <= 19) return f5;
+        if (d === 1) return f1;
+        if (d >= 2 && d <= 4) return f2;
+        return f5;
+    }
+    var badge = document.getElementById("nyCountdownBadge");
+    if (badge) {
+        var now = new Date();
+        var y = now.getFullYear(), m = now.getMonth() + 1, day = now.getDate();
+        if (m === 1 && day <= 14) {
+            badge.textContent = "🎄 С Новым " + y + " годом! • Пусть все дела и сроки будут в идеальном порядке!";
+        } else if (m === 12 && day === 31) {
+            badge.textContent = "🎄 С наступающим Новым " + (y + 1) + " годом! • До полуночи — считанные часы!";
+        } else {
+            var target = new Date(y + 1, 0, 1);
+            var todayStart = new Date(y, now.getMonth(), day);
+            var days = Math.max(1, Math.round((target - todayStart) / 86400000));
+            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.2";
+        }
+    }
+    var btn = document.getElementById("btnToggleSnow");
+    function syncSnowBtn() {
+        var off = document.body.classList.contains("snow-off");
+        if (btn) btn.textContent = off ? "❄ Снег: Выкл" : "❄ Снег: Вкл";
+    }
+    try {
+        if (localStorage.getItem("lp_guide_snow") === "0") document.body.classList.add("snow-off");
+    } catch (e) {}
+    syncSnowBtn();
+    window.toggleGuideSnow = function() {
+        document.body.classList.toggle("snow-off");
+        try {
+            localStorage.setItem("lp_guide_snow", document.body.classList.contains("snow-off") ? "0" : "1");
+        } catch (e) {}
+        syncSnowBtn();
+    };
+})();
+</script>
 </body>
 </html>

@@ -6858,7 +6858,8 @@ class DatabaseManager:
                 COALESCE(s.done_cnt, 0)  AS subtasks_done,
                 COALESCE(s.total_cnt, 0) AS subtasks_total,
                 COALESCE(s.next_sub_dl, '') AS next_subtask_deadline,
-                COALESCE(a.att_cnt, 0)   AS attachments_count
+                COALESCE(a.att_cnt, 0)   AS attachments_count,
+                COALESCE(l.log_cnt, 0)   AS logs_count
             FROM tasks t
             LEFT JOIN (
                 SELECT task_id,
@@ -6873,6 +6874,11 @@ class DatabaseManager:
                 FROM attachments
                 GROUP BY task_id
             ) a ON a.task_id = t.id
+            LEFT JOIN (
+                SELECT task_id, COUNT(*) AS log_cnt
+                FROM logs
+                GROUP BY task_id
+            ) l ON l.task_id = t.id
             {where_sql}
             ORDER BY
                 COALESCE(t.is_pinned, 0) DESC,
