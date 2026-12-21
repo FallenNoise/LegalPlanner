@@ -314,24 +314,24 @@ TASK_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
 
 FESTIVE_CARD_PASTEL_PALETTES: dict[str, tuple[tuple[str, str], ...]] = {
     "new_year_dark": (
-        ("#122c4a", "#356ba3"),  # Морозный сапфир
-        ("#0f2f27", "#2b6e5a"),  # Хвойный изумруд
-        ("#332815", "#755c2e"),  # Золото шампанского
-        ("#351925", "#783852"),  # Зимняя клюква
-        ("#0f2e3b", "#2a6c87"),  # Ледяная бирюза
-        ("#221e42", "#4f4691"),  # Северное сияние
-        ("#332219", "#734d38"),  # Имбирный пряник
-        ("#1a2b42", "#3f628f"),  # Серебристый иней
+        ("#132b4d", "#38bdf8"),  # Морозный сапфир
+        ("#0f3329", "#34d399"),  # Хвойный изумруд
+        ("#382914", "#f59e0b"),  # Золото шампанского
+        ("#3b1724", "#fb7185"),  # Праздничная клюква
+        ("#103242", "#22d3ee"),  # Полярная бирюза
+        ("#251f4a", "#a78bfa"),  # Северное сияние
+        ("#3a2417", "#fb923c"),  # Имбирный пряник
+        ("#1a2c47", "#60a5fa"),  # Серебристый иней
     ),
     "new_year_light": (
-        ("#d8eefc", "#6db0e8"),  # Морозно-голубой
-        ("#ddf4ea", "#71c4a2"),  # Хвойно-мятный
-        ("#fdf2d6", "#dfb965"),  # Тёплое шампанское
-        ("#fde3eb", "#e08fa6"),  # Клюквенный иней
-        ("#daf4fa", "#6ec0d6"),  # Ледяная бирюза
-        ("#eae7fd", "#a298e6"),  # Северное сияние
-        ("#fcebe0", "#dea97e"),  # Имбирный крем
-        ("#e2eefb", "#8fb3dc"),  # Серебристый снег
+        ("#fde3e9", "#e15b7a"),  # Праздничная клюква
+        ("#fef2cc", "#dca428"),  # Золотое шампанское
+        ("#dbf5e8", "#2da56f"),  # Еловая хвоя
+        ("#d9edfe", "#3b8de0"),  # Морозный сапфир
+        ("#ffebd6", "#e68535"),  # Новогодний мандарин
+        ("#ede5fe", "#9376e0"),  # Северное сияние
+        ("#fce9dc", "#d48a54"),  # Имбирный пряник
+        ("#e4f3fc", "#5fa3d8"),  # Серебристый снег
     ),
     "feb23_dark": (
         ("#1c2e1d", "#48704c"),  # Хвойный хаки
@@ -736,6 +736,87 @@ def get_birthday_age_info(today: Optional[date] = None) -> dict[str, Any]:
     }
 
 
+NEW_YEAR_GARLAND_MODES: tuple[tuple[str, str], ...] = (
+    ("wave", "Волна"),
+    ("twinkle", "Мерцание"),
+    ("rainbow", "Перелив"),
+    ("calm", "Спокойный"),
+)
+NEW_YEAR_GARLAND_MODE_LABELS: dict[str, str] = dict(NEW_YEAR_GARLAND_MODES)
+
+
+def normalize_new_year_garland_mode(raw: Optional[str]) -> str:
+    clean = (raw or "").strip().lower()
+    return clean if clean in NEW_YEAR_GARLAND_MODE_LABELS else "wave"
+
+
+def get_new_year_info(today: Optional[date] = None) -> dict[str, Any]:
+    """
+    Универсальный вечный расчёт новогодней плашки на текущий и все последующие годы (v6.1):
+      - 1–14 января: поздравление с наступившим Новым {year} годом;
+      - 31 декабря: «С наступающим Новым {year + 1} годом! До полуночи — считанные часы!»;
+      - 15 января – 30 декабря: точный обратный отсчёт дней до 01.01.{year + 1} (с учётом високосных лет).
+    """
+    d = today if today is not None else date.today()
+    y, m, day = d.year, d.month, d.day
+    is_celebration = (m == 1 and day <= 14)
+
+    if is_celebration:
+        target_year = y
+        next_ny = date(y, 1, 1)
+        days_until = 0
+        days_label = "0 дней"
+        if day == 1:
+            badge_text = (
+                f"С Новым {target_year} годом! Ура! • Пусть в {target_year} году "
+                f"все дела и сроки будут в идеальном порядке!"
+            )
+        else:
+            badge_text = f"С Новым {target_year} годом! • Праздничное зимнее оформление"
+        subtitle_text = f"С Новым {target_year} годом! • Зимняя сказка и живой сугроб"
+        season_badge = f"С Новым {target_year} годом!"
+        banner_text = f"С Новым {target_year} годом! Включить яркое новогоднее оформление с живым сугробом и салютом?"
+    else:
+        target_year = y + 1
+        next_ny = date(target_year, 1, 1)
+        days_until = max(1, (next_ny - d).days)
+        days_w = _ru_plural(days_until, "день", "дня", "дней")
+        days_label = f"{days_until} {days_w}"
+        if m == 12 and day == 31:
+            badge_text = f"С наступающим Новым {target_year} годом! • До полуночи — считанные часы!"
+            season_badge = f"Новый {target_year} год • Сегодня!"
+            banner_text = f"С наступающим Новым {target_year} годом! Включить праздничную тему с сугробом и салютом?"
+        else:
+            badge_text = (
+                f"До Нового {target_year} года: {days_until} {days_w} (01.01.{target_year}) • "
+                f"Праздничное оформление"
+            )
+            season_badge = f"Новый {target_year} год • через {days_until} {days_w}"
+            banner_text = (
+                f"Скоро Новый {target_year} год (через {days_until} {days_w})! "
+                f"Включить яркое новогоднее оформление с живым сугробом и салютом?"
+            )
+        subtitle_text = f"Новогоднее оформление {target_year} • Живой сугроб, гирлянда и салют"
+
+    return {
+        "target_year": target_year,
+        "next_new_year_date": next_ny,
+        "next_new_year_ru": next_ny.strftime("%d.%m.%Y"),
+        "days_until": days_until,
+        "days_until_label": days_label,
+        "is_celebration": is_celebration,
+        "badge_text": badge_text,
+        "subtitle_text": subtitle_text,
+        "season_badge": season_badge,
+        "banner_text": banner_text,
+        "card_description": (
+            f"Яркая новогодняя тема ({season_badge}): живой накапливающийся сугроб, "
+            f"растущий снеговик, «живая» гирлянда (4 режима), вихрь снежинок и салют"
+        ),
+    }
+
+
+
 def list_festive_holiday_groups() -> list[dict[str, Any]]:
     """Группирует праздничные темы по праздникам с парами Тёмная / Светлая."""
     groups: list[dict[str, Any]] = []
@@ -749,6 +830,10 @@ def list_festive_holiday_groups() -> list[dict[str, Any]]:
                 b_info = get_birthday_age_info()
                 desc_val = b_info["card_description"]
                 season_val = f"9 июля • {b_info['current_age_label']} → {b_info['next_age_label']}"
+            elif gid == "new_year":
+                ny_info = get_new_year_info()
+                desc_val = ny_info["card_description"]
+                season_val = ny_info["season_badge"]
             grp: dict[str, Any] = {
                 "group_id": gid,
                 "title": spec.get("holiday_title") or spec["name"],
@@ -777,20 +862,16 @@ def detect_holiday_theme_for_date(today: Optional[date] = None) -> Optional[dict
     d = today if today is not None else date.today()
     m, day, y = d.month, d.day, d.year
 
-    # Новый год (15 декабря — 14 января): сезон относится к наступающему/текущему Новому году
+    # Новый год (15 декабря — 14 января): вечный расчёт для любого года
     if (m == 12 and day >= 15) or (m == 1 and day <= 14):
-        ny_year = (y + 1) if m == 12 else y
-        greeting = (
-            f"Скоро Новый {ny_year} год! Включить новогоднее оформление со снегом и гирляндами?"
-            if m == 12
-            else f"С Новым {ny_year} годом! Включить новогоднее оформление со снегом и гирляндами?"
-        )
+        ny_info = get_new_year_info(d)
+        ny_year = ny_info["target_year"]
         return {
             "group_id": "new_year",
             "dark_key": "new_year_dark",
             "light_key": "new_year_light",
-            "title": "Новый год",
-            "banner_text": greeting,
+            "title": f"Новый {ny_year} год",
+            "banner_text": ny_info["banner_text"],
             "icon_kind": "snowflake",
             "icon_tone": "teal",
             "dismiss_id": f"{ny_year}:new_year",
@@ -1117,42 +1198,106 @@ def _scaled_count(base_full: int, base_banner: int, w: int, h: int, density: int
     return max(8, min(64, int(round(base * d_scale))))
 
 
-# --- 1. Новый год (хвойные ветки + ёлочные шары и огоньки + 3-слойный снегопад) ---
+# --- 1. Новый год v6.1 «Максимальный праздник» (живой сугроб, снеговик, ёлочка, живая гирлянда 4 режимов, вихрь и салют) ---
+
+def _ny_compute_snow_profile(w: int, h: int, n_bins: int) -> tuple[list[float], list[float], list[float]]:
+    """
+    Возвращает кортеж (init_bins, base_bins, max_bins) для накапливающегося сугроба внизу экрана:
+      - по краям окна сугроб может вырастать до 36–46 px (место для мини-ёлочки и растущего снеговика);
+      - в центральной зоне над текстом и кнопками статус-бара мягко ограничен 11–14 px для 100% читаемости.
+    """
+    is_full = h >= 140
+    if not is_full:
+        base = [2.5] * n_bins
+        return list(base), list(base), [5.0] * n_bins
+
+    init_b: list[float] = []
+    base_b: list[float] = []
+    max_b: list[float] = []
+    for i in range(n_bins):
+        frac = i / max(1, n_bins - 1)
+        edge_dist = min(frac, 1.0 - frac)
+        corner_boost = max(0.0, (0.16 - edge_dist) / 0.16)
+        corner_curve = corner_boost * corner_boost
+        wave = 1.6 * math.sin(i * 0.65) + 0.9 * math.cos(i * 1.35)
+        b_h = max(2.2, 3.0 + corner_curve * 4.5 + wave * 0.45)
+        m_h = 12.0 + corner_curve * 32.0 + max(0.0, wave)
+        base_b.append(b_h)
+        init_b.append(b_h + 1.8 + corner_curve * 3.2)
+        max_b.append(m_h)
+    return init_b, base_b, max_b
+
+
+def _ny_drift_polygons(w: int, h: int, bins: list[float]) -> tuple[list[float], list[float]]:
+    """Строит координаты заднего теневого гребня и переднего снежного сугроба по массиву высот."""
+    n = len(bins)
+    step = w / max(1, n - 1)
+    front: list[float] = [0.0, float(h)]
+    back: list[float] = [0.0, float(h)]
+    for i, bh in enumerate(bins):
+        px = i * step
+        front.extend([px, float(h) - bh])
+        back.extend([px, float(h) - (bh * 1.18 + 2.4 + 1.1 * math.sin(i * 0.9))])
+    front.extend([float(w), float(h)])
+    back.extend([float(w), float(h)])
+    return back, front
+
 
 def _init_new_year_effect_state(width: int, height: int, is_light: bool = False, density: int = 100) -> dict[str, Any]:
     w, h = max(240, int(width)), max(28, int(height))
     rng = random.Random(20261231 if not is_light else 20261230)
-    cnt = _scaled_count(40, 26, w, h, density)
+    cnt = _scaled_count(46, 26, w, h, density)
     flakes = []
     for _ in range(cnt):
-        layer = rng.choices((0, 1, 2), weights=(40, 36, 24))[0]
+        layer = rng.choices((0, 1, 2, 3), weights=(34, 34, 22, 10))[0]
         flakes.append(
             {
-                "x": rng.uniform(4.0, float(w - 4)),
-                "y": rng.uniform(4.0, float(h - 4)),
-                "r": (2.3 if layer == 0 else (4.0 if layer == 1 else 6.2)),
-                "vy": (0.48 if layer == 0 else (0.78 if layer == 1 else 1.08)) * rng.uniform(0.85, 1.2),
+                "x": rng.uniform(6.0, float(w - 6)),
+                "y": rng.uniform(4.0, float(max(12, h - 18))),
+                "r": (2.3 if layer == 0 else (4.2 if layer == 1 else (6.2 if layer == 2 else 4.0))),
+                "vy": (0.55 if layer == 0 else (0.85 if layer == 1 else (1.15 if layer == 2 else 0.72))) * rng.uniform(0.85, 1.2),
+                "vx_boost": 0.0,
+                "vy_boost": 0.0,
                 "phase": rng.uniform(0.0, math.tau),
-                "sway": rng.uniform(0.20, 0.56),
+                "sway": rng.uniform(0.22, 0.58),
                 "layer": layer,
                 "ids": (),
             }
         )
     bulbs_dark = (
-        ("#fbbf24", "#78490a", "#fef3c7"), ("#fb7185", "#7a1c30", "#ffe4e6"),
-        ("#34d399", "#105c43", "#d1fae5"), ("#38bdf8", "#0e4d73", "#e0f2fe"),
-        ("#fef08a", "#716210", "#fefce8"), ("#c084fc", "#4d2378", "#f3e8ff"),
+        ("#ef4444", "#7f1d1d", "#fecaca"), ("#fbbf24", "#78490a", "#fef3c7"),
+        ("#34d399", "#0f5c41", "#d1fae5"), ("#38bdf8", "#0c4a6e", "#e0f2fe"),
+        ("#f472b6", "#831843", "#fce7f3"), ("#c084fc", "#4c1d95", "#f3e8ff"),
     )
     bulbs_light = (
-        ("#d97706", "#f59e0b", "#fef3c7"), ("#e11d48", "#fb7185", "#ffe4e6"),
-        ("#059669", "#34d399", "#d1fae5"), ("#0284c7", "#38bdf8", "#e0f2fe"),
-        ("#7c3aed", "#a78bfa", "#ede9fe"), ("#ea580c", "#fb923c", "#ffedd5"),
+        ("#dc2626", "#f87171", "#fee2e2"), ("#d97706", "#fbbf24", "#fef3c7"),
+        ("#15803d", "#4ade80", "#dcfce7"), ("#0284c7", "#38bdf8", "#e0f2fe"),
+        ("#db2777", "#f472b6", "#fce7f3"), ("#7c3aed", "#a78bfa", "#ede9fe"),
     )
+    n_bins = max(48, min(80, w // 18))
+    init_b, base_b, max_b = _ny_compute_snow_profile(w, h, n_bins)
     return {
         "particles": flakes,
         "bulbs": [],
         "bulb_colors": bulbs_light if is_light else bulbs_dark,
         "is_light": bool(is_light),
+        "garland_mode": "wave",
+        "snow_bins": init_b,
+        "snow_base": base_b,
+        "snow_max": max_b,
+        "drift_back_id": None,
+        "drift_front_id": None,
+        "drift_dirty": False,
+        "snowman_parts": {"s1": (), "s2": (), "s3": ()},
+        "snowman_stage": 0,
+        "tree_lights": [],
+        "aurora_ids": (),
+        "splash_pool": [],
+        "fw_pool": [],
+        "pending_fireworks": 0,
+        "sweep_ticks": 0,
+        "_pointer": None,
+        "_rng": rng,
     }
 
 
@@ -1160,68 +1305,161 @@ def _build_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dic
     w, h = max(240, int(width)), max(28, int(height))
     canvas.delete("all")
     lm = bool(is_light or state.get("is_light"))
+    is_full = h >= 140
 
-    # Мягкий снежный сугроб внизу
-    drift_pts: list[float] = [0.0, float(h)]
-    steps = max(14, w // 72)
-    for i in range(steps + 1):
-        px = (w * i) / steps
-        wave = 4.8 + 2.3 * math.sin(i * 1.15) + 1.0 * math.cos(i * 2.1)
-        drift_pts.extend([px, float(h) - wave])
-    drift_pts.extend([float(w), float(h)])
-    canvas.create_polygon(
-        drift_pts,
-        fill="#c8e4fb" if lm else "#163052",
-        outline="#3b82f6" if lm else "#38bdf8",
-        width=1.3,
+    # 1. Мягкие переливы северного сияния вверху экрана (в тёмной теме)
+    aurora_ids: list[int] = []
+    if is_full and not lm:
+        for band_i, (a_col, y_off, amp) in enumerate((("#0d9488", 24.0, 9.0), ("#3b82f6", 36.0, 7.0), ("#7c3aed", 46.0, 5.5))):
+            apts: list[float] = []
+            steps_a = 16
+            for si in range(steps_a + 1):
+                ax = (w * si) / steps_a
+                ay = y_off + math.sin(si * 0.72 + band_i * 1.4) * amp
+                apts.extend([ax, ay])
+            aid = canvas.create_line(apts, fill=a_col, width=2.2, smooth=True, dash=(10, 6))
+            aurora_ids.append(aid)
+    state["aurora_ids"] = tuple(aurora_ids)
+
+    # 2. Живой накапливающийся двухслойный сугроб внизу экрана
+    bins = state.get("snow_bins")
+    if not bins or len(bins) < 8:
+        n_bins = max(48, min(80, w // 18))
+        bins, base_b, max_b = _ny_compute_snow_profile(w, h, n_bins)
+        state["snow_bins"] = bins
+        state["snow_base"] = base_b
+        state["snow_max"] = max_b
+
+    back_pts, front_pts = _ny_drift_polygons(w, h, bins)
+    state["drift_back_id"] = canvas.create_polygon(
+        back_pts,
+        fill="#b8dcf7" if lm else "#18365e",
+        outline="#7db8eb" if lm else "#38bdf8",
+        width=1.0,
+        smooth=True,
+    )
+    state["drift_front_id"] = canvas.create_polygon(
+        front_pts,
+        fill="#f8fcff" if lm else "#295285",
+        outline="#3b82f6" if lm else "#7dd3fc",
+        width=1.5,
+        smooth=True,
     )
 
-    # Пушистая хвойная гирлянда + ёлочные шары и каплевидные лампочки
+    # 3. Заснеженная мини-ёлочка в левом нижнем углу и растущий 3-стадийный снеговик в правом углу
+    tree_lights: list[dict[str, Any]] = []
+    snowman_parts: dict[str, tuple[int, ...]] = {"s1": (), "s2": (), "s3": ()}
+    if is_full:
+        tx, ty = 30.0, float(h - 10)
+        pine_t = "#15803d" if lm else "#16a34a"
+        pine_e = "#0f5132" if lm else "#86efac"
+        canvas.create_rectangle(tx - 3.0, ty - 6.0, tx + 3.0, ty + 2.0, fill="#78350f", outline="")
+        for tier_y, half_w, tier_h in ((ty - 5.0, 17.0, 15.0), (ty - 15.0, 13.5, 13.0), (ty - 24.0, 9.5, 11.0)):
+            canvas.create_polygon(
+                [tx, tier_y - tier_h, tx - half_w, tier_y, tx + half_w, tier_y],
+                fill=pine_t, outline=pine_e, width=0.9,
+            )
+            canvas.create_line(tx - half_w * 0.55, tier_y - tier_h * 0.35, tx, tier_y - tier_h, tx + half_w * 0.55, tier_y - tier_h * 0.35, fill="#ffffff", width=1.4)
+        star_id = canvas.create_polygon(_star5_polygon(tx, ty - 37.0, 5.2, 2.3), fill="#fbbf24", outline="#dc2626", width=0.7)
+        tree_lights.append({"id": star_id, "cols": ("#fbbf24", "#fef08a", "#f59e0b")})
+        for ox, oy, oc in ((tx - 6.0, ty - 10.0, "#ef4444"), (tx + 5.5, ty - 12.0, "#fbbf24"), (tx - 3.5, ty - 20.0, "#38bdf8"), (tx + 3.0, ty - 26.0, "#f472b6")):
+            oid = canvas.create_oval(ox - 2.2, oy - 2.2, ox + 2.2, oy + 2.2, fill=oc, outline="#ffffff", width=0.5)
+            tree_lights.append({"id": oid, "cols": (oc, "#ffffff", "#fbbf24")})
+
+        sx, sy = float(w - 38), float(h - 8)
+        snow_fill = "#ffffff" if lm else "#e0f2fe"
+        snow_out = "#60a5fa" if lm else "#38bdf8"
+        s1_ids = (
+            canvas.create_oval(sx - 13.5, sy - 22.0, sx + 13.5, sy + 2.0, fill=snow_fill, outline=snow_out, width=1.2, state="hidden"),
+        )
+        s2_ids = (
+            canvas.create_oval(sx - 10.0, sy - 38.0, sx + 10.0, sy - 19.0, fill=snow_fill, outline=snow_out, width=1.1, state="hidden"),
+            canvas.create_line(sx - 9.0, sy - 29.0, sx - 19.0, sy - 35.0, fill="#78350f", width=1.6, state="hidden"),
+            canvas.create_line(sx + 9.0, sy - 29.0, sx + 19.0, sy - 35.0, fill="#78350f", width=1.6, state="hidden"),
+            canvas.create_oval(sx - 1.5, sy - 31.0, sx + 1.5, sy - 28.0, fill="#1e293b", outline="", state="hidden"),
+            canvas.create_oval(sx - 1.5, sy - 25.0, sx + 1.5, sy - 22.0, fill="#1e293b", outline="", state="hidden"),
+        )
+        s3_ids = (
+            canvas.create_oval(sx - 7.5, sy - 51.0, sx + 7.5, sy - 36.0, fill=snow_fill, outline=snow_out, width=1.1, state="hidden"),
+            canvas.create_rectangle(sx - 7.2, sy - 39.5, sx + 7.2, sy - 36.0, fill="#dc2626", outline="", state="hidden"),
+            canvas.create_rectangle(sx + 2.5, sy - 36.5, sx + 6.5, sy - 29.5, fill="#ef4444", outline="", state="hidden"),
+            canvas.create_oval(sx - 3.6, sy - 46.2, sx - 1.6, sy - 44.2, fill="#0f172a", outline="", state="hidden"),
+            canvas.create_oval(sx + 1.6, sy - 46.2, sx + 3.6, sy - 44.2, fill="#0f172a", outline="", state="hidden"),
+            canvas.create_polygon([sx, sy - 43.5, sx + 8.5, sy - 42.0, sx, sy - 40.8], fill="#f97316", outline="", state="hidden"),
+            canvas.create_polygon([sx - 7.0, sy - 50.0, sx + 7.0, sy - 50.0, sx + 1.5, sy - 60.5], fill="#dc2626", outline="#ffffff", width=0.7, state="hidden"),
+            canvas.create_oval(sx - 0.8, sy - 63.0, sx + 3.8, sy - 58.4, fill="#fbbf24", outline="#ffffff", width=0.5, state="hidden"),
+        )
+        snowman_parts = {"s1": s1_ids, "s2": s2_ids, "s3": s3_ids}
+    state["tree_lights"] = tree_lights
+    state["snowman_parts"] = snowman_parts
+    state["snowman_stage"] = -1
+
+    # 4. Пышная хвойная гирлянда + праздничные бантики в углах + ёлочные шары и яркие лампочки
     top_pts, left_pts, right_pts, anchors = _perimeter_festoon_points(
-        w, h, top_span=132.0, top_sag=16.0, side_span=148.0, side_sag=9.0, include_sides=True
+        w, h, top_span=128.0, top_sag=17.0, side_span=142.0, side_sag=9.5, include_sides=True
     )
     pine_dark = "#14532d" if lm else "#166534"
-    pine_bright = "#16a34a" if lm else "#34d399"
-    gold_cap = "#b45309" if lm else "#fbbf24"
+    pine_mid = "#15803d" if lm else "#22c55e"
+    pine_frost = "#e0f2fe" if lm else "#bae6fd"
+    gold_cap = "#d97706" if lm else "#fbbf24"
 
-    for pts, wd in ((top_pts, 3.0), (left_pts, 2.4), (right_pts, 2.4)):
+    for pts, wd in ((top_pts, 3.6), (left_pts, 2.8), (right_pts, 2.8)):
         if len(pts) >= 4:
             canvas.create_line(pts, fill=pine_dark, width=wd, smooth=True)
             for k in range(0, len(pts) - 2, 2):
                 px, py = pts[k], pts[k + 1]
-                canvas.create_line(px - 4.5, py - 2.5, px + 4.5, py + 2.8, fill=pine_bright, width=1.3)
-                canvas.create_line(px - 4.0, py + 2.8, px + 4.0, py - 2.5, fill=pine_dark, width=1.1)
+                canvas.create_line(px - 5.2, py - 2.8, px + 5.2, py + 3.2, fill=pine_mid, width=1.6)
+                canvas.create_line(px - 4.6, py + 3.2, px + 4.6, py - 2.8, fill=pine_dark, width=1.3)
+                if (k % 6) == 0:
+                    canvas.create_line(px - 2.5, py - 2.4, px + 2.5, py - 1.2, fill=pine_frost, width=1.1)
+
+    if is_full:
+        for bx in (14.0, float(w - 14)):
+            by = 12.0
+            canvas.create_polygon([bx, by, bx - 9.0, by - 5.5, bx - 9.0, by + 5.5], fill="#dc2626", outline="#fde047", width=0.8)
+            canvas.create_polygon([bx, by, bx + 9.0, by - 5.5, bx + 9.0, by + 5.5], fill="#dc2626", outline="#fde047", width=0.8)
+            canvas.create_line(bx, by + 2.0, bx - 5.0, by + 12.0, fill="#ef4444", width=2.2)
+            canvas.create_line(bx, by + 2.0, bx + 5.0, by + 12.0, fill="#ef4444", width=2.2)
+            canvas.create_oval(bx - 3.2, by - 3.2, bx + 3.2, by + 3.2, fill="#fbbf24", outline="#ffffff", width=0.6)
 
     bulbs: list[dict[str, Any]] = []
     pal = state["bulb_colors"]
     for idx, (ax, ay, nx, ny, is_side) in enumerate(anchors):
         main_col, dim_col, core_col = pal[idx % len(pal)]
-        cx, cy = ax + nx * 6.5, ay + ny * 6.5
-        if (idx % 3) == 1 and not is_side:
-            # Ёлочный шар с золотой шапочкой и блеском
-            canvas.create_rectangle(ax - 2.0, ay - 0.5, ax + 2.0, ay + 2.8, fill=gold_cap, outline="")
-            halo_id = canvas.create_oval(cx - 8.2, cy - 8.2, cx + 8.2, cy + 8.2, fill="", outline=dim_col, width=1.3)
-            body_id = canvas.create_oval(cx - 5.4, cy - 5.4, cx + 5.4, cy + 5.4, fill=main_col, outline=core_col, width=1.1)
-            canvas.create_oval(cx - 2.4, cy - 3.0, cx - 0.6, cy - 1.2, fill="#ffffff", outline="")
+        cx, cy = ax + nx * 7.2, ay + ny * 7.2
+        is_orn = ((idx % 3) == 1 and not is_side)
+        if is_orn:
+            cap_id = canvas.create_rectangle(ax - 2.3, ay - 0.5, ax + 2.3, ay + 3.2, fill=gold_cap, outline="")
+            halo_id = canvas.create_oval(cx - 9.4, cy - 9.4, cx + 9.4, cy + 9.4, fill="", outline=dim_col, width=1.5)
+            body_id = canvas.create_oval(cx - 6.2, cy - 6.2, cx + 6.2, cy + 6.2, fill=main_col, outline=core_col, width=1.2)
+            shine_id = canvas.create_oval(cx - 2.9, cy - 3.6, cx - 0.7, cy - 1.4, fill="#ffffff", outline="")
         else:
-            # Каплевидная новогодняя лампочка
-            canvas.create_rectangle(ax - 1.5, ay - 1.0, ax + 1.5, ay + 2.0, fill=pine_dark, outline="")
-            halo_id = canvas.create_oval(cx - 6.8, cy - 6.8, cx + 6.8, cy + 6.8, fill="", outline=dim_col, width=1.3)
-            body_id = canvas.create_oval(cx - 3.2, cy - 4.4, cx + 3.2, cy + 4.4, fill=main_col, outline=core_col, width=1.0)
-        bulbs.append({"idx": idx, "halo_id": halo_id, "body_id": body_id, "main": main_col, "dim": dim_col, "core": core_col, "last_state": -1})
+            cap_id = canvas.create_rectangle(ax - 1.6, ay - 1.0, ax + 1.6, ay + 2.2, fill=pine_dark, outline="")
+            halo_id = canvas.create_oval(cx - 7.4, cy - 7.4, cx + 7.4, cy + 7.4, fill="", outline=dim_col, width=1.4)
+            body_id = canvas.create_oval(cx - 3.5, cy - 4.7, cx + 3.5, cy + 4.7, fill=main_col, outline=core_col, width=1.1)
+            shine_id = None
+        bulbs.append(
+            {
+                "idx": idx, "cx": cx, "cy": cy, "is_orn": is_orn,
+                "cap_id": cap_id, "halo_id": halo_id, "body_id": body_id, "shine_id": shine_id,
+                "main": main_col, "dim": dim_col, "core": core_col,
+                "last_state": -1, "excite": 0, "sway_dx": 0.0,
+            }
+        )
     state["bulbs"] = bulbs
 
-    # Снежинки (3 слоя: крупинки, 8-лучевые звёздочки-кристаллы, крупные 6-лучевые резные снежинки)
-    c0 = "#60a5fa" if lm else "#9cc3e8"
+    # 5. Снежинки и праздничные золотые звёздочки-искры (4 слоя)
+    c0 = "#38bdf8" if lm else "#9cc3e8"
     c1 = "#0284c7" if lm else "#e0f2fe"
-    c2 = "#0369a1" if lm else "#ffffff"
+    c2 = "#1d4ed8" if lm else "#ffffff"
+    c_gold = "#d97706" if lm else "#fde047"
     for fl in state["particles"]:
         fx, fy, fr, layer = fl["x"], fl["y"], fl["r"], int(fl["layer"])
         if layer == 0:
             fl["ids"] = (canvas.create_oval(fx - fr, fy - fr, fx + fr, fy + fr, fill=c0, outline=""),)
         elif layer == 1:
             fl["ids"] = (canvas.create_polygon(_star8_polygon(fx, fy, fr, fr * 0.34), fill=c1, outline=c2, width=0.6),)
-        else:
+        elif layer == 2:
             ids = []
             for deg in (0, 60, 120):
                 rad = math.radians(deg)
@@ -1229,12 +1467,329 @@ def _build_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dic
                 ids.append(canvas.create_line(fx - dx, fy - dy, fx + dx, fy + dy, fill=c2, width=1.5))
             ids.append(canvas.create_oval(fx - 1.5, fy - 1.5, fx + 1.5, fy + 1.5, fill="#ffffff", outline=c1, width=0.7))
             fl["ids"] = tuple(ids)
-    _step_persistent_bulbs(canvas, state["bulbs"], 0)
+        else:
+            fl["ids"] = (canvas.create_polygon(_diamond4_polygon(fx, fy, fr), fill=c_gold, outline="#ffffff" if not lm else "#f59e0b", width=0.5),)
+
+    # 6. Пул снежных брызг
+    splash_pool: list[dict[str, Any]] = []
+    sp_col = "#ffffff" if not lm else "#38bdf8"
+    for _ in range(18):
+        sid = canvas.create_oval(-20, -20, -16, -16, fill=sp_col, outline="#ffffff", width=0.5, state="hidden")
+        splash_pool.append({"id": sid, "active": False, "x": -20.0, "y": -20.0, "vx": 0.0, "vy": 0.0, "life": 0})
+    state["splash_pool"] = splash_pool
+
+    # 7. Пул праздничного салюта (36 постоянных искр = до 3 одновременных залпов по 12 лучей)
+    fw_colors = ("#fbbf24", "#ef4444", "#34d399", "#38bdf8", "#f472b6", "#c084fc")
+    fw_pool: list[dict[str, Any]] = []
+    for fi in range(36):
+        fc = fw_colors[fi % len(fw_colors)]
+        fid = canvas.create_polygon(_star5_polygon(-40.0, -40.0, 4.8, 2.0), fill=fc, outline="#ffffff", width=0.6, state="hidden")
+        fw_pool.append({"id": fid, "active": False, "x": -40.0, "y": -40.0, "vx": 0.0, "vy": 0.0, "life": 0, "max_life": 24, "col": fc})
+    state["fw_pool"] = fw_pool
+
+
+def _ny_spawn_firework_burst(canvas: tk.Canvas, w: int, h: int, state: dict[str, Any]) -> None:
+    """Активирует один залп фейерверка (12 искр) из постоянного пула Canvas."""
+    pool = state.get("fw_pool") or []
+    free_slots = [p for p in pool if not p["active"]]
+    if len(free_slots) < 10:
+        return
+    rng = state.get("_rng") or random.Random()
+    bx = rng.uniform(w * 0.16, w * 0.84)
+    by = rng.uniform(max(24.0, h * 0.14), max(30.0, min(h - 40.0, h * 0.48)))
+    burst_cols = ("#fbbf24", "#ef4444", "#34d399", "#38bdf8", "#f472b6", "#c084fc", "#fde047")
+    base_ci = rng.randint(0, len(burst_cols) - 1)
+    take = free_slots[:12]
+    n_sp = len(take)
+    for i, sp in enumerate(take):
+        ang = (math.tau * i) / n_sp + rng.uniform(-0.14, 0.14)
+        spd = rng.uniform(2.6, 5.4)
+        col = burst_cols[(base_ci + (i % 3)) % len(burst_cols)]
+        sp["active"] = True
+        sp["x"] = bx
+        sp["y"] = by
+        sp["vx"] = math.cos(ang) * spd
+        sp["vy"] = math.sin(ang) * spd - 1.2
+        sp["life"] = 24
+        sp["max_life"] = 24
+        sp["col"] = col
+        canvas.coords(sp["id"], *_star5_polygon(bx, by, 5.2, 2.2))
+        canvas.itemconfigure(sp["id"], fill=col, state="normal")
+
+
+def _ny_emit_splash(canvas: tk.Canvas, state: dict[str, Any], x: float, y: float, vx_bias: float = 0.0, count: int = 3) -> None:
+    pool = state.get("splash_pool") or []
+    rng = state.get("_rng") or random.Random()
+    emitted = 0
+    for sp in pool:
+        if sp["active"]:
+            continue
+        sp["active"] = True
+        sp["x"] = x + rng.uniform(-8.0, 8.0)
+        sp["y"] = y - rng.uniform(1.0, 5.0)
+        sp["vx"] = vx_bias * 0.25 + rng.uniform(-2.6, 2.6)
+        sp["vy"] = rng.uniform(-4.2, -1.6)
+        sp["life"] = 14
+        r = rng.uniform(2.0, 3.4)
+        canvas.coords(sp["id"], sp["x"] - r, sp["y"] - r, sp["x"] + r, sp["y"] + r)
+        canvas.itemconfigure(sp["id"], state="normal")
+        emitted += 1
+        if emitted >= count:
+            break
 
 
 def _step_new_year_scene(canvas: tk.Canvas, width: int, height: int, state: dict[str, Any], tick: int, is_light: bool = False, dt_scale: float = 1.0) -> None:
-    _step_persistent_bulbs(canvas, state.get("bulbs", ()), tick)
-    _step_persistent_particles(canvas, width, height, state.get("particles", ()), tick, direction=1, dt_scale=dt_scale)
+    w, h = max(240, int(width)), max(28, int(height))
+    wf, hf = float(w), float(h)
+    is_full = h >= 140
+    dts = max(0.35, min(2.40, float(dt_scale)))
+    lm = bool(is_light or state.get("is_light"))
+
+    ptr = state.get("_pointer")
+    has_ptr = isinstance(ptr, tuple) and len(ptr) == 4
+    mx, my, mvx, mvy = (ptr if has_ptr else (-9999.0, -9999.0, 0.0, 0.0))
+    ptr_speed = abs(mvx) + abs(mvy)
+
+    # 1. Живая гирлянда (4 режима: wave / twinkle / rainbow / calm + вспышки и покачивание от курсора)
+    g_mode = normalize_new_year_garland_mode(state.get("garland_mode", "wave"))
+    pal = state.get("bulb_colors") or ()
+    bulbs = state.get("bulbs") or ()
+    for b in bulbs:
+        if has_ptr and abs(mx - b["cx"]) < 58.0 and abs(my - b["cy"]) < 58.0 and ptr_speed >= 1.5:
+            b["excite"] = 10
+        ex = int(b.get("excite") or 0)
+        if ex > 0:
+            b["excite"] = ex - 1
+            canvas.itemconfigure(b["body_id"], fill="#ffffff" if ex > 6 else "#fde047", outline="#fbbf24")
+            if b.get("halo_id") is not None:
+                canvas.itemconfigure(b["halo_id"], outline="#fef08a")
+            b["last_state"] = 99
+            if b.get("is_orn"):
+                target_dx = math.sin(ex * 1.1) * 2.2
+                ddx = target_dx - float(b.get("sway_dx") or 0.0)
+                if abs(ddx) > 0.05:
+                    b["sway_dx"] = target_dx
+                    for oid in (b["body_id"], b["halo_id"], b["shine_id"]):
+                        if oid is not None:
+                            canvas.move(oid, ddx, 0.0)
+            continue
+        elif b.get("is_orn") and abs(float(b.get("sway_dx") or 0.0)) > 0.05:
+            ddx = -float(b["sway_dx"])
+            b["sway_dx"] = 0.0
+            for oid in (b["body_id"], b["halo_id"], b["shine_id"]):
+                if oid is not None:
+                    canvas.move(oid, ddx, 0.0)
+
+        if tick > 0 and (tick % 3) != 0 and b["last_state"] != 99:
+            continue
+
+        if g_mode == "rainbow" and pal:
+            ci = (b["idx"] + (tick // 5)) % len(pal)
+            mc, dc, cc = pal[ci]
+            canvas.itemconfigure(b["body_id"], fill=mc, outline=cc)
+            if b.get("halo_id") is not None:
+                canvas.itemconfigure(b["halo_id"], outline=mc)
+            b["last_state"] = 10 + ci
+        elif g_mode == "calm":
+            if b["last_state"] != 50:
+                canvas.itemconfigure(b["body_id"], fill=b["main"], outline=b["core"])
+                if b.get("halo_id") is not None:
+                    canvas.itemconfigure(b["halo_id"], outline=b["dim"])
+                b["last_state"] = 50
+        elif g_mode == "twinkle":
+            pulse = 0.5 + 0.5 * math.sin(tick * 0.24 + b["idx"] * 2.35)
+            st = 2 if pulse > 0.58 else (1 if pulse > 0.25 else 0)
+            if st != b["last_state"]:
+                b["last_state"] = st
+                if st == 2:
+                    canvas.itemconfigure(b["body_id"], fill=b["main"], outline="#ffffff")
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline=b["main"])
+                elif st == 1:
+                    canvas.itemconfigure(b["body_id"], fill=b["main"], outline=b["core"])
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline=b["dim"])
+                else:
+                    canvas.itemconfigure(b["body_id"], fill=b["dim"], outline="")
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline="")
+        else:
+            wave_val = 0.5 + 0.5 * math.sin(tick * 0.19 - b["idx"] * 0.55)
+            st = 2 if wave_val > 0.68 else (1 if wave_val > 0.30 else 0)
+            if st != b["last_state"]:
+                b["last_state"] = st
+                if st == 2:
+                    canvas.itemconfigure(b["body_id"], fill=b["main"], outline="#ffffff")
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline=b["main"])
+                elif st == 1:
+                    canvas.itemconfigure(b["body_id"], fill=b["main"], outline=b["core"])
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline=b["dim"])
+                else:
+                    canvas.itemconfigure(b["body_id"], fill=b["dim"], outline="")
+                    if b.get("halo_id") is not None:
+                        canvas.itemconfigure(b["halo_id"], outline="")
+
+    if (tick % 8) == 0:
+        for ti, tl in enumerate(state.get("tree_lights") or ()):
+            cols = tl["cols"]
+            canvas.itemconfigure(tl["id"], fill=cols[(tick // 8 + ti) % len(cols)])
+        aurora_ids = state.get("aurora_ids") or ()
+        if aurora_ids:
+            a_pals = (("#0d9488", "#10b981", "#06b6d4"), ("#3b82f6", "#38bdf8", "#6366f1"), ("#7c3aed", "#a855f7", "#ec4899"))
+            for ai, aid in enumerate(aurora_ids):
+                ap = a_pals[ai % len(a_pals)]
+                canvas.itemconfigure(aid, fill=ap[(tick // 8 + ai) % len(ap)])
+
+    # 2. Метель при нажатии «Смести снег»
+    bins = state.get("snow_bins") or []
+    base_b = state.get("snow_base") or []
+    max_b = state.get("snow_max") or []
+    n_bins = len(bins)
+    drift_changed = bool(state.get("drift_dirty"))
+    state["drift_dirty"] = False
+
+    sweep = int(state.get("sweep_ticks") or 0)
+    if sweep > 0 and is_full and n_bins >= 8:
+        state["sweep_ticks"] = sweep - 1
+        for i in range(n_bins):
+            if bins[i] > base_b[i]:
+                bins[i] = max(base_b[i], bins[i] - (bins[i] - base_b[i]) * 0.24 - 0.6)
+        drift_changed = True
+        if (sweep % 2) == 0:
+            _ny_emit_splash(canvas, state, (w * (22 - sweep)) / 22.0, hf - 14.0, vx_bias=8.0, count=2)
+
+    # 3. Разгребание сугроба курсором мыши в нижней зоне окна
+    if is_full and n_bins >= 8 and has_ptr and (hf - 56.0) <= my <= (hf + 6.0) and ptr_speed >= 2.5 and sweep == 0:
+        center_bi = int(max(0, min(n_bins - 1, round((mx / wf) * (n_bins - 1)))))
+        dug = False
+        for di in range(-3, 4):
+            bi = center_bi + di
+            if 0 <= bi < n_bins:
+                falloff = max(0.25, 1.0 - abs(di) * 0.24)
+                drop = min(4.2, ptr_speed * 0.22) * falloff
+                if bins[bi] > base_b[bi] + 0.4:
+                    bins[bi] = max(base_b[bi], bins[bi] - drop)
+                    dug = True
+        if dug:
+            drift_changed = True
+            _ny_emit_splash(canvas, state, mx, hf - bins[center_bi], vx_bias=mvx, count=3)
+
+    # 4. Движение снежинок + вихрь от быстрого движения курсора + реальное накопление сугроба
+    phase_t = tick * 0.045
+    for fl in state.get("particles") or ():
+        old_x, old_y = fl["x"], fl["y"]
+        if has_ptr and ptr_speed >= 6.0:
+            dx_p = old_x - mx
+            dy_p = old_y - my
+            dist2 = dx_p * dx_p + dy_p * dy_p
+            if dist2 < 9025.0:
+                infl = (1.0 - math.sqrt(dist2) / 95.0) * 0.34
+                fl["vx_boost"] = max(-6.0, min(6.0, fl["vx_boost"] + mvx * infl))
+                fl["vy_boost"] = max(-3.5, min(3.5, fl["vy_boost"] + mvy * infl * 0.5))
+
+        vxb = float(fl.get("vx_boost") or 0.0)
+        vyb = float(fl.get("vy_boost") or 0.0)
+        wind_extra = 4.2 if sweep > 0 else 0.0
+        new_x = old_x + (math.sin(phase_t + fl["phase"]) * fl["sway"] + vxb + wind_extra) * dts
+        new_y = old_y + (fl["vy"] + vyb) * dts
+        fl["vx_boost"] = vxb * 0.88
+        fl["vy_boost"] = vyb * 0.88
+
+        if new_x < -9.0:
+            new_x = wf + 6.0
+        elif new_x > wf + 9.0:
+            new_x = -6.0
+
+        ground_y = hf + 7.0
+        bi_hit = -1
+        if is_full and n_bins >= 8:
+            bi_hit = int(max(0, min(n_bins - 1, round((new_x / wf) * (n_bins - 1)))))
+            ground_y = hf - bins[bi_hit] + 2.0
+
+        if new_y >= ground_y:
+            if is_full and bi_hit >= 0 and sweep == 0:
+                add_s = 0.75 if fl["layer"] == 0 else (1.15 if fl["layer"] == 1 else 1.55)
+                if bins[bi_hit] < max_b[bi_hit]:
+                    bins[bi_hit] = min(max_b[bi_hit], bins[bi_hit] + add_s)
+                    for nb in (bi_hit - 1, bi_hit + 1):
+                        if 0 <= nb < n_bins and bins[nb] < max_b[nb]:
+                            bins[nb] = min(max_b[nb], bins[nb] + add_s * 0.45)
+                    drift_changed = True
+            new_y = -7.0
+            new_x = (new_x + 73.0) % max(12.0, wf)
+            fl["vx_boost"] = 0.0
+            fl["vy_boost"] = 0.0
+
+        dx = new_x - old_x
+        dy = new_y - old_y
+        fl["x"], fl["y"] = new_x, new_y
+        for cid in fl["ids"]:
+            canvas.move(cid, dx, dy)
+
+    # 5. Обновление полигонов сугроба + постепенная лепка снеговика в правом углу
+    if is_full and drift_changed and n_bins >= 8 and state.get("drift_front_id") is not None:
+        if (tick % 3) == 0 or sweep > 0:
+            for i in range(1, n_bins - 1):
+                avg = (bins[i - 1] + bins[i] * 2.0 + bins[i + 1]) * 0.25
+                bins[i] = min(max_b[i], max(base_b[i], avg))
+        back_pts, front_pts = _ny_drift_polygons(w, h, bins)
+        canvas.coords(state["drift_back_id"], *back_pts)
+        canvas.coords(state["drift_front_id"], *front_pts)
+
+        right_slice = max(3, n_bins // 12)
+        cur_sum = sum(bins[-right_slice:]) - sum(base_b[-right_slice:])
+        cap_sum = max(1.0, sum(max_b[-right_slice:]) - sum(base_b[-right_slice:]))
+        fill_ratio = max(0.0, min(1.0, cur_sum / cap_sum))
+        target_stage = 3 if fill_ratio >= 0.58 else (2 if fill_ratio >= 0.36 else (1 if fill_ratio >= 0.15 else 0))
+        if target_stage != state.get("snowman_stage"):
+            state["snowman_stage"] = target_stage
+            sparts = state.get("snowman_parts") or {}
+            for st_num, key in ((1, "s1"), (2, "s2"), (3, "s3")):
+                vis = "normal" if target_stage >= st_num else "hidden"
+                for sid in sparts.get(key, ()):
+                    canvas.itemconfigure(sid, state=vis)
+
+    # 6. Анимация брызг снега от курсора/метели
+    for sp in state.get("splash_pool") or ():
+        if not sp["active"]:
+            continue
+        sp["life"] -= 1
+        if sp["life"] <= 0:
+            sp["active"] = False
+            canvas.itemconfigure(sp["id"], state="hidden")
+            continue
+        sp["vy"] += 0.35 * dts
+        dx = sp["vx"] * dts
+        dy = sp["vy"] * dts
+        sp["x"] += dx
+        sp["y"] += dy
+        canvas.move(sp["id"], dx, dy)
+
+    # 7. Запуск и анимация праздничного салюта (фейерверка)
+    pend = int(state.get("pending_fireworks") or 0)
+    if pend > 0 and (tick % 4) == 0:
+        _ny_spawn_firework_burst(canvas, w, h, state)
+        state["pending_fireworks"] = pend - 1
+
+    for fw in state.get("fw_pool") or ():
+        if not fw["active"]:
+            continue
+        fw["life"] -= 1
+        if fw["life"] <= 0:
+            fw["active"] = False
+            canvas.itemconfigure(fw["id"], state="hidden")
+            continue
+        fw["vx"] *= 0.96
+        fw["vy"] = fw["vy"] * 0.96 + 0.16 * dts
+        dx = fw["vx"] * dts
+        dy = fw["vy"] * dts
+        fw["x"] += dx
+        fw["y"] += dy
+        canvas.move(fw["id"], dx, dy)
+        if fw["life"] == 6:
+            canvas.itemconfigure(fw["id"], fill="#fef08a" if not lm else "#f59e0b")
 
 
 # --- 2. 23 Февраля — День защитника Отечества (лаврово-золотая звёздная гирлянда + звёзды и щитки) ---
@@ -2375,24 +2930,24 @@ register_theme(
     },
 )
 
-# 1. Новый год (Тёмная + Светлая)
+# 1. Новый год (Тёмная + Светлая — «Максимальный праздник» v6.1)
 register_theme(
     "new_year_dark",
     {
         "name": "Новогодняя (тёмная)", "short_label": "Новый год",
         "holiday_group": "new_year", "holiday_title": "Новый год",
         "category": "festive", "base_mode": "Dark", "season_label": "Декабрь — Январь",
-        "description": "Снегопад по всему интерфейсу, мерцающие хвойные гирлянды по границам и зимняя сапфировая палитра",
-        "icon_kind": "snowflake", "icon_tone": "teal", "festive_effect": "new_year",
-        "version_suffix": " ❄", "header_accent": "#38bdf8",
-        "swatches": ("#061426", "#0d223d", "#38bdf8", "#fbbf24"),
-        "pill_colors": ("#12345c", "#38bdf8", "#fde68a"),
-        "btn_theme_colors": ("#103054", "#184678", "#38bdf8", "#e0f2fe"),
+        "description": "Рождественская ночь с северным сиянием, золотыми и рубиновыми акцентами, живым сугробом, снеговиком и салютом",
+        "icon_kind": "snowflake", "icon_tone": "amber", "festive_effect": "new_year",
+        "version_suffix": " ❄", "header_accent": "#f59e0b",
+        "swatches": ("#071326", "#0f2140", "#dc2626", "#fbbf24"),
+        "pill_colors": ("#3b1824", "#fbbf24", "#fef3c7"),
+        "btn_theme_colors": ("#3b1824", "#542233", "#fbbf24", "#fef3c7"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["new_year_dark"],
         "palette_overrides": _make_dark_palette(
-            "#061426", "#0d213b", "#2d5788", "#1f4068", "#08192e", "#0a1c33", "#38689e",
-            "#0d2038", "#143054", "#1d4270", "#1c4e80", "#112845", "#122742", "#193559",
-            "#163b66", "#38bdf8", "#08182d", "#132a47", "#1d3f69", "#28558c",
+            "#071326", "#0f2140", "#38649c", "#214270", "#091830", "#0b1d38", "#4a78b5",
+            "#0e203d", "#163159", "#20457a", "#5c1f30", "#12294a", "#142a4c", "#1c3863",
+            "#421c2c", "#fbbf24", "#091933", "#142c4f", "#1f4273", "#2b5996",
         ),
     },
 )
@@ -2402,17 +2957,17 @@ register_theme(
         "name": "Новогодняя (светлая)", "short_label": "Новый год",
         "holiday_group": "new_year", "holiday_title": "Новый год",
         "category": "festive", "base_mode": "Light", "season_label": "Декабрь — Январь",
-        "description": "Снегопад по всему интерфейсу, мерцающие хвойные гирлянды по границам и морозно-голубая палитра",
-        "icon_kind": "snowflake", "icon_tone": "blue", "festive_effect": "new_year",
-        "version_suffix": " ❄", "header_accent": "#0284c7",
-        "swatches": ("#cfe8fc", "#eff8ff", "#0284c7", "#d97706"),
-        "pill_colors": ("#cce8fc", "#0284c7", "#0369a1"),
-        "btn_theme_colors": ("#d4ecfd", "#b8dffb", "#0284c7", "#0c4a6e"),
+        "description": "Зимняя сказка: рубиновые, хвойные и золотые акценты, живой сугроб, снеговик, «живая» гирлянда и салют",
+        "icon_kind": "snowflake", "icon_tone": "red", "festive_effect": "new_year",
+        "version_suffix": " ❄", "header_accent": "#be123c",
+        "swatches": ("#e2eefb", "#fffdfa", "#be123c", "#d97706"),
+        "pill_colors": ("#ffe4e8", "#be123c", "#9f1239"),
+        "btn_theme_colors": ("#ffe4e8", "#fecdd6", "#be123c", "#881337"),
         "card_pastel_palette": FESTIVE_CARD_PASTEL_PALETTES["new_year_light"],
         "palette_overrides": _make_light_palette(
-            "#cfe7fc", "#f0f8ff", "#8cc0ea", "#a6cef0", "#c2dff9", "#7ab3e3",
-            "#d9ecfc", "#c2e0fa", "#bddffc", "#0c4a6e", "#e7f3fe", "#dceefc",
-            "#cae5fb", "#0284c7", "#dfeffd", "#cde5fa", "#b4d8f7",
+            "#e2eefb", "#fffdfa", "#d8b48e", "#e5c8a8", "#dceaf8", "#c89f78",
+            "#f5efe6", "#ecdcc8", "#ffe0e6", "#881337", "#faf6f0", "#f7ece4",
+            "#ffe7ec", "#be123c", "#eef5fc", "#f5e8d8", "#ebd5bc",
         ),
     },
 )
@@ -2907,31 +3462,49 @@ THEME_SKIN_PROFILES: dict[str, dict[str, Any]] = {
     },
     "new_year_dark": {
         "corner_radius": 15,
-        "header_subtitle": "Новогоднее оформление • Пусть все сроки и дела будут в идеальном порядке!",
-        "accent_primary": "#0284c7",
-        "accent_hover": "#0369a1",
-        "accent_border": "#38bdf8",
+        "header_subtitle": "Новогоднее оформление • Рождественская ночь и северное сияние",
+        "subtitle_color": "#fde68a",
+        "header_badge": {
+            "text": "Новогоднее оформление",
+            "icon": "snowflake",
+            "icon_tone": "amber",
+            "bg": "#361826",
+            "border": "#fbbf24",
+            "fg": "#fef3c7",
+        },
+        "accent_primary": "#b91c1c",
+        "accent_hover": "#991b1b",
+        "accent_border": "#fbbf24",
         "accent_text": "#ffffff",
-        "cta_new": ("#0f6b56", "#148269", "#34d399", "#ecfdf5"),
+        "cta_new": ("#15803d", "#166534", "#fbbf24", "#ecfdf5"),
         "stripe_pattern": "frost_garland",
-        "stripe_colors": ("#0ea5e9", "#38bdf8", "#fbbf24", "#34d399", "#fb7185"),
+        "stripe_colors": ("#15803d", "#ef4444", "#fbbf24", "#38bdf8", "#fbbf24"),
         "emblem_style": "new_year",
-        "kpi_tint": {"bg": "#10243e", "hover": "#173254", "active": "#183d66", "border": "#2d5d91", "title": "#9cc3e8"},
-        "status_pill": ("#103054", "#38bdf8", "#e0f2fe"),
+        "kpi_tint": {"bg": "#122647", "hover": "#1a3561", "active": "#243d6e", "border": "#4a6fa8", "title": "#fde68a"},
+        "status_pill": ("#361826", "#fbbf24", "#fef3c7"),
     },
     "new_year_light": {
         "corner_radius": 15,
-        "header_subtitle": "Новогоднее оформление • Пусть все сроки и дела будут в идеальном порядке!",
-        "accent_primary": "#0284c7",
-        "accent_hover": "#0369a1",
-        "accent_border": "#0369a1",
+        "header_subtitle": "Новогоднее оформление • Зимняя сказка и пряничное золото",
+        "subtitle_color": "#9f1239",
+        "header_badge": {
+            "text": "Новогоднее оформление",
+            "icon": "snowflake",
+            "icon_tone": "red",
+            "bg": "#fff3d6",
+            "border": "#d97706",
+            "fg": "#9f1239",
+        },
+        "accent_primary": "#be123c",
+        "accent_hover": "#9f1239",
+        "accent_border": "#d97706",
         "accent_text": "#ffffff",
-        "cta_new": ("#0d7a5f", "#09634d", "#059669", "#ffffff"),
+        "cta_new": ("#15803d", "#166534", "#d97706", "#ffffff"),
         "stripe_pattern": "frost_garland",
-        "stripe_colors": ("#0284c7", "#38bdf8", "#f59e0b", "#10b981", "#e11d48"),
+        "stripe_colors": ("#15803d", "#dc2626", "#f59e0b", "#0284c7", "#d97706"),
         "emblem_style": "new_year",
-        "kpi_tint": {"bg": "#e4f2fe", "hover": "#d4eafa", "active": "#c2e2fb", "border": "#7fb8e6", "title": "#1e4b73"},
-        "status_pill": ("#d4ecfd", "#0284c7", "#0c4a6e"),
+        "kpi_tint": {"bg": "#fff9ef", "hover": "#fdf0db", "active": "#ffe6ea", "border": "#dfb98a", "title": "#881337"},
+        "status_pill": ("#ffe4e8", "#be123c", "#881337"),
     },
     "feb23_dark": {
         "corner_radius": 6,
@@ -3287,6 +3860,14 @@ def get_theme_skin(theme_key: str, today: Optional[date] = None) -> dict[str, An
         skin_copy["header_subtitle"] = b_info["subtitle_text"]
         hb = dict(skin.get("header_badge") or {})
         hb["text"] = b_info["badge_text"]
+        skin_copy["header_badge"] = hb
+        return skin_copy
+    if rk in ("new_year_dark", "new_year_light"):
+        ny_info = get_new_year_info(today)
+        skin_copy = dict(skin)
+        skin_copy["header_subtitle"] = ny_info["subtitle_text"]
+        hb = dict(skin.get("header_badge") or {})
+        hb["text"] = ny_info["badge_text"]
         skin_copy["header_badge"] = hb
         return skin_copy
     return skin
@@ -21988,15 +22569,17 @@ class ThemedHeaderStripeCanvas(ctk.CTkFrame):
             for idx in range(3):
                 self.canvas.create_rectangle(0, idx * band_h, w, (idx + 1) * band_h + 0.5, fill=cols[idx], outline="")
             self.canvas.create_rectangle(0, h - 1.5, w, h, fill=cols[3], outline="")
-        elif self._pattern in ("halloween", "birthday") and len(cols) >= 4:
-            seg_w = max(24.0, w / 12.0)
+        elif self._pattern in ("halloween", "birthday", "frost_garland") and len(cols) >= 4:
+            seg_w = max(22.0, w / (16.0 if self._pattern == "frost_garland" else 12.0))
+            top_cols = cols[:4]
             x_cur = 0.0
             ci = 0
             while x_cur < w:
-                self.canvas.create_rectangle(x_cur, 0, x_cur + seg_w + 1.0, h * 0.68, fill=cols[ci % len(cols)], outline="")
+                self.canvas.create_rectangle(x_cur, 0, x_cur + seg_w + 1.0, h * 0.68, fill=top_cols[ci % len(top_cols)], outline="")
                 x_cur += seg_w
                 ci += 1
-            self.canvas.create_rectangle(0, h * 0.68, w, h, fill=cols[1 if self._pattern == "halloween" else 0], outline="")
+            trim_c = cols[4] if (self._pattern == "frost_garland" and len(cols) >= 5) else cols[1 if self._pattern == "halloween" else 0]
+            self.canvas.create_rectangle(0, h * 0.68, w, h, fill=trim_c, outline="")
         else:
             # Благородный двухслойный горизонтальный кант: основная акцентная полоса + тонкая золотая/светлая нить
             top_h = max(2.0, h * 0.62)
@@ -22049,6 +22632,8 @@ class FestiveOverlayController:
         self._sync_after_id: Optional[str] = None
         self._zorder_after_id: Optional[str] = None
         self._retry_count: int = 0
+        self._last_ptr: Optional[tuple[float, float]] = None
+        self._garland_mode: str = "wave"
         self._state: dict[str, Any] = {}
         self._last_geom: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._supported: bool = sys.platform == "win32"
@@ -22502,6 +23087,8 @@ class FestiveOverlayController:
         if (size_changed or not self._state) and self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
             init_fn, build_fn, _step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
             self._state = init_fn(rw, rh, is_light=self._is_light, density=self._density)
+            if self._effect_key == "new_year":
+                self._state["garland_mode"] = self._garland_mode
             try:
                 build_fn(self._canvas, rw, rh, self._state, is_light=self._is_light)
             except tk.TclError:
@@ -22557,6 +23144,25 @@ class FestiveOverlayController:
         if (self._tick_num % 45) == 1:
             self.ensure_zorder()
         if self._effect_key in FESTIVE_EFFECT_RENDERERS and self._canvas is not None:
+            if self._effect_key == "new_year":
+                self._state["garland_mode"] = self._garland_mode
+                try:
+                    px_abs, py_abs = self._root.winfo_pointerxy()
+                    mx = float(px_abs - self._last_geom[0])
+                    my = float(py_abs - self._last_geom[1])
+                    if 0.0 <= mx <= rw and 0.0 <= my <= rh:
+                        if self._last_ptr is not None:
+                            mvx = max(-24.0, min(24.0, mx - self._last_ptr[0]))
+                            mvy = max(-24.0, min(24.0, my - self._last_ptr[1]))
+                        else:
+                            mvx, mvy = 0.0, 0.0
+                        self._last_ptr = (mx, my)
+                        self._state["_pointer"] = (mx, my, mvx, mvy)
+                    else:
+                        self._last_ptr = None
+                        self._state["_pointer"] = None
+                except tk.TclError:
+                    self._state["_pointer"] = None
             _init_fn, _build_fn, step_fn = FESTIVE_EFFECT_RENDERERS[self._effect_key]
             try:
                 step_fn(self._canvas, rw, rh, self._state, self._tick_num, is_light=self._is_light, dt_scale=dt_scale)
@@ -22584,6 +23190,28 @@ class FestiveOverlayController:
             except tk.TclError:
                 pass
             self._zorder_after_id = None
+
+    def set_garland_mode(self, mode: str) -> None:
+        """Переключает режим свечения новогодней гирлянды (wave / twinkle / rainbow / calm)."""
+        clean = normalize_new_year_garland_mode(mode)
+        self._garland_mode = clean
+        if isinstance(self._state, dict):
+            self._state["garland_mode"] = clean
+
+    def trigger_firework(self, bursts: int = 3) -> bool:
+        """Запускает залпы праздничного салюта в новогоднем оверлее (v6.1)."""
+        if not self.is_active or self._effect_key != "new_year" or not isinstance(self._state, dict):
+            return False
+        cur = int(self._state.get("pending_fireworks") or 0)
+        self._state["pending_fireworks"] = min(8, cur + max(1, int(bursts)))
+        return True
+
+    def clear_snowdrift(self) -> bool:
+        """Запускает короткую метель и очищает накопившийся сугроб (снеговик начнёт лепиться заново)."""
+        if not self.is_active or self._effect_key != "new_year" or not isinstance(self._state, dict):
+            return False
+        self._state["sweep_ticks"] = 22
+        return True
 
     def destroy_overlay(self) -> None:
         self.stop()
@@ -25034,6 +25662,7 @@ class LegalPlannerApp(ctk.CTk):
         self.festive_auto_suggest_enabled: bool = saved_auto_sug not in ("0", "false", "no", "off")
         raw_scope = self.db.get_setting("festive_effect_scope", "overlay").strip().lower()
         self.festive_effect_scope: str = raw_scope if raw_scope in ("overlay", "banner", "none") else "overlay"
+        self.new_year_garland_mode: str = normalize_new_year_garland_mode(self.db.get_setting("new_year_garland_mode", "wave"))
         self._active_holiday_suggestion: Optional[dict[str, str]] = None
         self._theme_selector_dialog: Optional[ThemeSelectorDialog] = None
         self._overlay_finalize_after_id: Optional[str] = None
@@ -28321,9 +28950,10 @@ class LegalPlannerApp(ctk.CTk):
         self.status_bar_frame.grid_columnconfigure(0, weight=1)
         self.status_bar_frame.grid_columnconfigure(1, weight=0)
         self.status_bar_frame.grid_columnconfigure(2, weight=0)
+        self.status_bar_frame.grid_columnconfigure(3, weight=0)
 
         top_line = ctk.CTkFrame(self.status_bar_frame, height=1, fg_color=DIVIDER_BG)
-        top_line.grid(row=0, column=0, columnspan=3, sticky="ew")
+        top_line.grid(row=0, column=0, columnspan=4, sticky="ew")
         self._divider_frames.append(top_line)
 
         self.lbl_status_bar = ctk.CTkLabel(
@@ -28333,7 +28963,78 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#475569", "#8b98ae"),
             anchor="w",
         )
-        self.lbl_status_bar.grid(row=1, column=0, sticky="ew", padx=(14, 8), pady=4)
+        self.lbl_status_bar.grid(row=1, column=0, sticky="ew", padx=(14, 6), pady=4)
+
+        # Компактные интерактивные новогодние кнопки в статус-баре (видны только в Новогодней теме v6.1)
+        self._ny_controls_frame = ctk.CTkFrame(self.status_bar_frame, fg_color="transparent")
+        self._ny_controls_frame.grid(row=1, column=1, sticky="e", padx=(4, 4), pady=3)
+
+        self._btn_ny_firework = ctk.CTkButton(
+            self._ny_controls_frame,
+            text="Салют",
+            image=get_ui_icon("sparkles", "amber", 12),
+            compound="left",
+            height=21,
+            width=74,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#fff3d6", "#361826"),
+            hover_color=("#fde68a", "#4d2236"),
+            border_color=("#d97706", "#fbbf24"),
+            text_color=("#9f1239", "#fef3c7"),
+            command=lambda: self._trigger_new_year_firework(bursts=4, announce=True),
+        )
+        self._btn_ny_firework.pack(side="left", padx=(0, 4))
+        attach_tooltip(
+            self._btn_ny_firework,
+            "Запустить праздничный салют!\nФейерверк также запускается автоматически при выполнении задач и этапов",
+        )
+
+        self._btn_ny_garland = ctk.CTkButton(
+            self._ny_controls_frame,
+            text=f"Гирлянда: {NEW_YEAR_GARLAND_MODE_LABELS.get(self.new_year_garland_mode, 'Волна')}",
+            image=get_ui_icon("snowflake", "teal", 12),
+            compound="left",
+            height=21,
+            width=126,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e5f4f6", "#132b4d"),
+            hover_color=("#cee9ed", "#1d3f6e"),
+            border_color=("#68a5d8", "#38bdf8"),
+            text_color=("#0e5c70", "#e0f2fe"),
+            command=self._cycle_new_year_garland_mode,
+        )
+        self._btn_ny_garland.pack(side="left", padx=(0, 4))
+        attach_tooltip(
+            self._btn_ny_garland,
+            "Переключить режим свечения гирлянды (Волна → Мерцание → Перелив → Спокойный)\nПроведите мышью по гирлянде — огоньки вспыхнут!",
+        )
+
+        self._btn_ny_sweep = ctk.CTkButton(
+            self._ny_controls_frame,
+            text="Смести снег",
+            image=get_ui_icon("broom", "blue", 12),
+            compound="left",
+            height=21,
+            width=96,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e8f1fc", "#17253a"),
+            hover_color=("#d3e5fa", "#223654"),
+            border_color=("#88acda", "#60a5fa"),
+            text_color=("#1e40af", "#bfdbfe"),
+            command=self._clear_new_year_snowdrift,
+        )
+        self._btn_ny_sweep.pack(side="left")
+        attach_tooltip(
+            self._btn_ny_sweep,
+            "Смести накопившийся сугроб метелью\nСугроб и снеговик в правом углу начнут расти заново (сугроб также можно разгребать курсором!)",
+        )
+        self._ny_controls_frame.grid_remove()
 
         self._status_theme_pill = ctk.CTkButton(
             self.status_bar_frame,
@@ -28351,7 +29052,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#1d4ed8", "#bfdbfe"),
             command=self._open_theme_selector,
         )
-        self._status_theme_pill.grid(row=1, column=1, sticky="e", padx=(6, 10), pady=4)
+        self._status_theme_pill.grid(row=1, column=2, sticky="e", padx=(4, 8), pady=4)
         attach_tooltip(
             self._status_theme_pill,
             "Активная тема оформления LegalPlanner\nНажмите, чтобы сменить тему, плотность частиц или область эффектов",
@@ -28365,7 +29066,7 @@ class LegalPlannerApp(ctk.CTk):
             anchor="e",
             cursor="hand2",
         )
-        self.lbl_copyright.grid(row=1, column=2, sticky="e", padx=(4, 14), pady=4)
+        self.lbl_copyright.grid(row=1, column=3, sticky="e", padx=(4, 14), pady=4)
         self.lbl_copyright.bind("<Button-1>", lambda _e: self._open_user_guide())
 
     # -------------------------------------------------------------------------
@@ -28545,6 +29246,7 @@ class LegalPlannerApp(ctk.CTk):
         overlay_ok = False
         ov = getattr(self, "festive_overlay", None)
         if ov is not None:
+            ov.set_garland_mode(getattr(self, "new_year_garland_mode", "wave"))
             overlay_ok = ov.configure_effect(
                 effect_key=eff_key if want_overlay else None,
                 animated=self.festive_animations_enabled,
@@ -28563,6 +29265,39 @@ class LegalPlannerApp(ctk.CTk):
                 is_light=is_light_theme,
                 density=self.festive_particle_density,
             )
+
+    def _is_new_year_theme_active(self) -> bool:
+        return self.active_theme_key in ("new_year_dark", "new_year_light")
+
+    def _trigger_new_year_firework(self, bursts: int = 3, announce: bool = False) -> None:
+        if not self._is_new_year_theme_active() or not self.festive_animations_enabled:
+            return
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None and ov.trigger_firework(bursts=bursts):
+            if announce:
+                self._set_status("Праздничный новогодний салют запущен!")
+
+    def _cycle_new_year_garland_mode(self) -> None:
+        keys = [k for k, _lbl in NEW_YEAR_GARLAND_MODES]
+        cur = normalize_new_year_garland_mode(getattr(self, "new_year_garland_mode", "wave"))
+        next_mode = keys[(keys.index(cur) + 1) % len(keys)]
+        self.new_year_garland_mode = next_mode
+        try:
+            self.db.set_setting("new_year_garland_mode", next_mode)
+        except Exception:
+            pass
+        lbl = NEW_YEAR_GARLAND_MODE_LABELS.get(next_mode, "Волна")
+        if hasattr(self, "_btn_ny_garland") and self._btn_ny_garland.winfo_exists():
+            self._btn_ny_garland.configure(text=f"Гирлянда: {lbl}")
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None:
+            ov.set_garland_mode(next_mode)
+        self._set_status(f"Режим новогодней гирлянды: «{lbl}».")
+
+    def _clear_new_year_snowdrift(self) -> None:
+        ov = getattr(self, "festive_overlay", None)
+        if ov is not None and ov.clear_snowdrift():
+            self._set_status("Новогодняя метель смела сугроб — снег и снеговик начнут накапливаться заново!")
 
     def _set_festive_effect_scope(self, scope: str) -> None:
         clean = scope if scope in ("overlay", "banner", "none") else "overlay"
@@ -29034,6 +29769,11 @@ class LegalPlannerApp(ctk.CTk):
                 border_color=sp_bd,
                 text_color=sp_fg,
             )
+        if hasattr(self, "_ny_controls_frame") and self._ny_controls_frame.winfo_exists():
+            if self.active_theme_key in ("new_year_dark", "new_year_light"):
+                self._ny_controls_frame.grid(row=1, column=1, sticky="e", padx=(4, 4), pady=3)
+            else:
+                self._ny_controls_frame.grid_remove()
 
         if not defer_overlay:
             self._apply_festive_visuals()
@@ -31264,6 +32004,7 @@ class LegalPlannerApp(ctk.CTk):
                 self._refresh_all(keep_selection_id=target_id, keep_scroll=not scroll_top)
                 self._load_task_into_detail(target_id)
                 if status == STATUS_COMPLETED and old_status != STATUS_COMPLETED:
+                    self._trigger_new_year_firework(bursts=4)
                     if id_changed:
                         self._set_status(
                             f"Сохранено (#{old_id} -> #{target_id}). Задача #{target_id} выполнена и перемещена в раздел «Выполненные»."
@@ -32243,6 +32984,8 @@ class LegalPlannerApp(ctk.CTk):
         task_id = self.db.toggle_subtask(subtask_id, is_done)
         if task_id is None:
             return
+        if is_done:
+            self._trigger_new_year_firework(bursts=2)
         self._render_subtasks(task_id, keep_scroll=True)
         self._refresh_all(keep_selection_id=task_id, keep_scroll=True)
 
