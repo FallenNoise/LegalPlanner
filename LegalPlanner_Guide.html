@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v6.2 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v6.3 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
             --bg: #eef5fc;
@@ -508,9 +508,9 @@
                     <h1>🎄 Юридический планер — Задачник юрисконсульта</h1>
                     <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов, электронной почты и журнала работы</p>
                 </div>
-                <div class="version-badge jubilee">❄ Версия 6.2 • Новогоднее издание &nbsp;|&nbsp; 21.12.2026</div>
+                <div class="version-badge jubilee">❄ Версия 6.3 • Новогоднее издание &nbsp;|&nbsp; 22.12.2026</div>
             </div>
-            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.2 • Пусть все сроки и дела будут в идеальном порядке!</div>
+            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.3 • Пусть все сроки и дела будут в идеальном порядке!</div>
             <div class="hero-copyright">
                 <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
                 <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
@@ -532,10 +532,10 @@
     <div class="jubilee-banner">
         <div class="jubilee-head">
             <div class="jubilee-title-wrap">
-                <span class="jubilee-pill">★ Линейка 6.x • Релиз v6.2</span>
-                <h2>Юридический планер v6.2 — Все 24 интерактивные темы с вечным календарём и Комбо-модуль «Почта»</h2>
+                <span class="jubilee-pill">★ Линейка 6.x • Релиз v6.3</span>
+                <h2>Юридический планер v6.3 — Новогоднее издание: авторасширение заголовка, нативный буфер обмена, 24 темы и «Почта»</h2>
             </div>
-            <span class="jubilee-date">21.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.1</span>
+            <span class="jubilee-date">22.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.2</span>
         </div>
         <p class="jubilee-lead">
             <strong>Комбо-модуль «Почта»</strong> — ключевое нововведение линейки 6.x: отправляйте письма и пакеты документов напрямую из <strong>Карточки задачи</strong>, вкладки <strong>«Документы»</strong> и <strong>«Библиотеки документов»</strong> без сторонних библиотек — через <strong>SMTP</strong> (Mail.ru / Яндекс Почта / Gmail / корпоративный сервер), редактируемый черновик <strong>Microsoft Outlook / .eml</strong> или <strong>Веб-почту</strong> в браузере, с автоподстановкой E-mail из справочника <strong>«Контрагенты / Объекты»</strong> и автоматической фиксацией в <strong>«Ходе работы»</strong>.
@@ -790,7 +790,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v6.2.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v6.3.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code>, <code>pypdf</code>, <code>pypdfium2</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -849,14 +849,14 @@
     <section id="hotkeys">
         <h2>4. Горячие клавиши и практические советы</h2>
         <ul>
-            <li><code>Ctrl+C</code>, <code>Ctrl+V</code>, <code>Ctrl+X</code>, <code>Ctrl+A</code> — копирование, вставка, вырезание и выделение всего текста в любых полях программы работают <strong>на обеих раскладках (RU и EN)</strong>; также везде доступно контекстное меню по правой кнопке мыши.</li>
+            <li><code>Ctrl+C</code>, <code>Ctrl+V</code>, <code>Ctrl+X</code>, <code>Ctrl+A</code> — копирование, вставка, вырезание и выделение всего текста в любых полях программы работают <strong>на обеих раскладках (RU и EN)</strong> напрямую через нативный Win32-буфер обмена Windows (без залипания предыдущего значения); также везде доступно контекстное меню по правой кнопке мыши.</li>
             <li><code>Ctrl+K</code> — мгновенный глобальный поиск по карточкам, этапам, журналу хода работы и именам вложений (на раскладках RU и EN).</li>
             <li><code>Ctrl+B</code>, <code>Ctrl+I</code>, <code>Ctrl+U</code> — выделение выбранного фрагмента <strong>жирным</strong>, <em>курсивом</em> или <u>подчёркиванием</u> в модальных окнах, описании задачи и журнале (работают на обеих раскладках RU и EN).</li>
             <li><code>Enter</code> в строке ввода нового этапа — мгновенное добавление этапа в список.</li>
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 6.2 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 6.3 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -868,6 +868,18 @@
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
         <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v6.3</span>
+                <span class="ver-title">Авторасширение поля «Наименование задачи» и нативный системный буфер обмена Windows (CF_UNICODETEXT)</span>
+                <span class="ver-date">22.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>Авторасширяемое поле «Наименование задачи» (<code>46–168 px</code>, до ~7 строк):</strong> поле <code>txt_title</code> в карточке задачи автоматически подстраивает высоту под фактическое число перенесённых строк (<code>displaylines</code> + <code>ypixels</code> с учётом DPI Windows) при вводе, вставке, вырезании, загрузке задачи, разворачивании реквизитов и изменении ширины окна/разделителя — полоса прокрутки больше не перекрывает 3-ю строку.</li>
+                <li><strong>Нативный Win32-буфер обмена Windows (<code>get_system_clipboard_text</code>, <code>set_system_clipboard_text</code>, <code>install_win32_native_clipboard_bindings</code>):</strong> все операции копирования, вставки и вырезания (<code>Ctrl+C/V/X</code> на RU/EN раскладках, меню ПКМ и кнопки копирования в диалогах) переведены на прямой обмен с <code>Win32 API CF_UNICODETEXT</code> (с повторами <code>OpenClipboard</code> при временной блокировке другими программами / <code>Win+V</code>), что полностью устраняет баг <code>Tcl/Tk</code> со вставкой устаревшего предыдущего содержимого буфера.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v6.2</span>
                 <span class="ver-title">Полный интерактивный апгрейд всех 10 остальных тематических групп (все 24 темы), вечные даты/годовщины и контекстная панель статус-бара</span>
@@ -1593,7 +1605,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 6.2</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 6.3</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>
@@ -1621,7 +1633,7 @@
             var target = new Date(y + 1, 0, 1);
             var todayStart = new Date(y, now.getMonth(), day);
             var days = Math.max(1, Math.round((target - todayStart) / 86400000));
-            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.2";
+            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.3";
         }
     }
     var btn = document.getElementById("btnToggleSnow");

@@ -5929,6 +5929,8 @@ class RichTextToolbar(ctk.CTkFrame):
 
 SUBTASK_INPUT_MIN_HEIGHT: int = 56   # комфортная стартовая высота поля нового этапа (~2 строки)
 SUBTASK_INPUT_MAX_HEIGHT: int = 210  # максимальная высота авторасширения (~8 строк)
+TITLE_INPUT_MIN_HEIGHT: int = 46     # стартовая высота поля «Наименование задачи» (~2 строки)
+TITLE_INPUT_MAX_HEIGHT: int = 168    # максимальная высота авторасширения поля «Наименование задачи» (~7 строк)
 WHEEL_STEP_PX: int = 96       # пикселей на один щелчок колеса (delta = 120)
 WHEEL_COALESCE_MS: int = 14   # окно склейки быстрых событий колеса (~60 Гц, без лишних перерисовок)
 DRAG_AUTOSCROLL_MS: int = 20  # период автопрокрутки при перетаскивании этапа
@@ -7541,6 +7543,251 @@ def _safe_focus_dialog(dialog: tk.Misc, focus_widget: Optional[tk.Misc] = None) 
         pass
 
 
+# =============================================================================
+# Надёжный нативный буфер обмена Windows (Win32 API CF_UNICODETEXT — v6.3)
+# Обходит баг Tcl/Tk (tkWinClipboard.c) с залипанием устаревшего внутреннего кеша
+# буфера и потерей владельца при закрытии модальных окон или копировании из других программ.
+# =============================================================================
+
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+_GMEM_ZEROINIT = 0x0040
+_WIN32_CLIP_API_CACHE: Optional[tuple[Any, Any]] = None
+
+
+def _get_win32_clipboard_apis() -> tuple[Any, Any]:
+    """Возвращает изолированные экземпляры user32/kernel32 с корректными 64-битными argtypes/restype."""
+    global _WIN32_CLIP_API_CACHE
+    if _WIN32_CLIP_API_CACHE is not None:
+        return _WIN32_CLIP_API_CACHE
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    _WIN32_CLIP_API_CACHE = (user32, kernel32)
+    return user32, kernel32
+
+
+def _open_win32_clipboard_retry(user32: Any, retries: int = 10, delay_s: float = 0.012) -> bool:
+    """Открывает системный буфер обмена Windows с повторами (если его на мгновение держит Win+V / Word / браузер)."""
+    for attempt in range(max(1, int(retries))):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < retries:
+            time.sleep(delay_s)
+    return False
+
+
+def get_system_clipboard_text(tk_fallback: Optional[tk.Misc] = None) -> Optional[str]:
+    """
+    Читает актуальный текст напрямую из системного буфера обмена Windows (CF_UNICODETEXT),
+    полностью обходя устаревший внутренний кеш Tcl/Tk.
+    Возвращает строку или None, если в буфере сейчас нет текста (например, там скриншот или файлы).
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            user32, kernel32 = _get_win32_clipboard_apis()
+            if not _open_win32_clipboard_retry(user32):
+                return None
+            try:
+                if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                    return None
+                handle = user32.GetClipboardData(_CF_UNICODETEXT)
+                if not handle:
+                    return None
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+            finally:
+                user32.CloseClipboard()
+        except Exception:
+            pass
+
+    if tk_fallback is not None:
+        try:
+            return str(tk_fallback.clipboard_get())
+        except tk.TclError:
+            return None
+    return None
+
+
+def set_system_clipboard_text(text: str, tk_fallback: Optional[tk.Misc] = None) -> bool:
+    """
+    Записывает текст напрямую в системный буфер обмена Windows (CF_UNICODETEXT) без отложенного
+    рендеринга Tk — текст сохраняется даже после закрытия модального окна и не приводит к залипанию кеша.
+    """
+    payload = str(text if text is not None else "")
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            # Для совместимости с Блокнотом / Word / браузерами Windows нормализуем переносы в CRLF
+            win_text = payload.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+            raw_bytes = (win_text + "\x00").encode("utf-16-le")
+            user32, kernel32 = _get_win32_clipboard_apis()
+            if _open_win32_clipboard_retry(user32):
+                try:
+                    user32.EmptyClipboard()
+                    hmem = kernel32.GlobalAlloc(_GMEM_MOVEABLE | _GMEM_ZEROINIT, len(raw_bytes))
+                    if not hmem:
+                        return False
+                    ptr = kernel32.GlobalLock(hmem)
+                    if not ptr:
+                        kernel32.GlobalFree(hmem)
+                        return False
+                    try:
+                        ctypes.memmove(ptr, raw_bytes, len(raw_bytes))
+                    finally:
+                        kernel32.GlobalUnlock(hmem)
+                    if not user32.SetClipboardData(_CF_UNICODETEXT, hmem):
+                        kernel32.GlobalFree(hmem)
+                        return False
+                    return True
+                finally:
+                    user32.CloseClipboard()
+        except Exception:
+            pass
+
+    if tk_fallback is not None:
+        try:
+            tk_fallback.clipboard_clear()
+            tk_fallback.clipboard_append(payload)
+            return True
+        except tk.TclError:
+            return False
+    return False
+
+
+def _widget_clipboard_copy(widget: tk.Widget) -> str:
+    """Надёжное копирование выделенного текста из tk.Entry / tk.Text напрямую в системный буфер Windows."""
+    try:
+        if isinstance(widget, tk.Entry):
+            if str(widget.cget("show") or ""):
+                return "break"
+            if widget.selection_present():
+                s = int(widget.index("sel.first"))
+                e = int(widget.index("sel.last"))
+                sel_txt = widget.get()[s:e]
+                if sel_txt:
+                    set_system_clipboard_text(sel_txt, tk_fallback=widget)
+        elif isinstance(widget, tk.Text):
+            if widget.tag_ranges("sel"):
+                sel_txt = widget.get("sel.first", "sel.last")
+                if sel_txt:
+                    set_system_clipboard_text(sel_txt, tk_fallback=widget)
+    except tk.TclError:
+        pass
+    return "break"
+
+
+def _widget_clipboard_paste(widget: tk.Widget) -> str:
+    """Надёжная вставка актуального текста из системного буфера Windows в tk.Entry / tk.Text."""
+    try:
+        st = str(widget.cget("state") or "normal")
+        if st in ("disabled", "readonly"):
+            return "break"
+        clip_txt = get_system_clipboard_text(tk_fallback=widget)
+        if not clip_txt:
+            return "break"
+        norm_txt = clip_txt.replace("\r\n", "\n").replace("\r", "\n")
+        if isinstance(widget, tk.Entry):
+            one_line = norm_txt.replace("\n", " ")
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
+            widget.insert("insert", one_line)
+        elif isinstance(widget, tk.Text):
+            try:
+                if widget.cget("undo"):
+                    widget.edit_separator()
+            except tk.TclError:
+                pass
+            if widget.tag_ranges("sel"):
+                widget.delete("sel.first", "sel.last")
+            widget.insert("insert", norm_txt)
+            widget.see("insert")
+            try:
+                if widget.cget("undo"):
+                    widget.edit_separator()
+            except tk.TclError:
+                pass
+    except tk.TclError:
+        pass
+    return "break"
+
+
+def _widget_clipboard_cut(widget: tk.Widget) -> str:
+    """Надёжное вырезание выделенного текста из tk.Entry / tk.Text напрямую в системный буфер Windows."""
+    try:
+        st = str(widget.cget("state") or "normal")
+        if st in ("disabled", "readonly"):
+            return "break"
+        if isinstance(widget, tk.Entry):
+            if str(widget.cget("show") or ""):
+                return "break"
+            if widget.selection_present():
+                s = int(widget.index("sel.first"))
+                e = int(widget.index("sel.last"))
+                sel_txt = widget.get()[s:e]
+                if sel_txt:
+                    set_system_clipboard_text(sel_txt, tk_fallback=widget)
+                widget.delete("sel.first", "sel.last")
+        elif isinstance(widget, tk.Text):
+            if widget.tag_ranges("sel"):
+                sel_txt = widget.get("sel.first", "sel.last")
+                if sel_txt:
+                    set_system_clipboard_text(sel_txt, tk_fallback=widget)
+                try:
+                    if widget.cget("undo"):
+                        widget.edit_separator()
+                except tk.TclError:
+                    pass
+                widget.delete("sel.first", "sel.last")
+    except tk.TclError:
+        pass
+    return "break"
+
+
+def install_win32_native_clipboard_bindings(root: tk.Misc) -> None:
+    """
+    Переводит стандартные события <<Copy>>, <<Paste>> и <<Cut>> всех полей tk.Entry и tk.Text
+    (главное окно и все модальные диалоги, RU и EN раскладки, клавиатура и ПКМ)
+    на прямой обмен с Win32-буфером Windows (CF_UNICODETEXT).
+    """
+    for cls_name in ("Entry", "Text"):
+        root.bind_class(cls_name, "<<Copy>>", lambda e: _widget_clipboard_copy(e.widget))
+        root.bind_class(cls_name, "<<Paste>>", lambda e: _widget_clipboard_paste(e.widget))
+        root.bind_class(cls_name, "<<Cut>>", lambda e: _widget_clipboard_cut(e.widget))
+
+
+
 def _bind_dialog_ru_hotkeys(dialog: tk.Misc) -> None:
     """Включает Ctrl+C/V/X/A в русской и английской раскладках для полей ввода модального окна."""
     def _on_ctrl(event: tk.Event) -> Optional[str]:
@@ -8535,8 +8782,7 @@ class RichTextModalDialog(ctk.CTkToplevel):
         text = self.txt_body.get("1.0", "end-1c").strip()
         if not text:
             return
-        self.clipboard_clear()
-        self.clipboard_append(text)
+        set_system_clipboard_text(text, tk_fallback=self.parent_app)
         self.parent_app._set_status("Текст скопирован в буфер обмена.")
 
     def _save_and_close(self) -> str:
@@ -21152,8 +21398,7 @@ class LibraryDialog(ctk.CTkToplevel):
         txt = self.preview_text_box.get("1.0", "end-1c").strip()
         if not txt:
             return
-        self.clipboard_clear()
-        self.clipboard_append(txt)
+        set_system_clipboard_text(txt, tk_fallback=self.parent_app)
         self.parent_app._set_status("Текст предпросмотра скопирован в буфер обмена.")
 
     def _reindex_selected(self) -> None:
@@ -21645,12 +21890,8 @@ class LibraryDialog(ctk.CTkToplevel):
         if not target:
             return
         citation = format_library_doc_citation(target)
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(citation)
+        if set_system_clipboard_text(citation, tk_fallback=self.parent_app):
             self.parent_app._set_status(f"Скопирована ссылка: {citation}")
-        except tk.TclError:
-            pass
 
     def _compare_selected_with_previous(self, doc: Optional[dict[str, Any]] = None) -> None:
         target = doc if doc is not None else self._selected_doc
@@ -25713,11 +25954,7 @@ class EmailComposeDialog(ctk.CTkToplevel):
             prov_name = self.var_web_prov.get()
             url = build_webmail_compose_url(prov, to_list, subj, body, cc_addrs=cc_list)
             out_dir, copied_names = prepare_webmail_attachments_folder(paths, pack_as_zip=pack_zip, zip_filename=zip_name)
-            try:
-                self.clipboard_clear()
-                self.clipboard_append(body)
-            except tk.TclError:
-                pass
+            set_system_clipboard_text(body, tk_fallback=self.parent_app)
             webbrowser.open(url)
             if out_dir:
                 open_path_in_os(out_dir)
@@ -26920,11 +27157,15 @@ class LegalPlannerApp(ctk.CTk):
         self._subtask_input_enabled: bool = True
         self._last_subtask_input_height: int = SUBTASK_INPUT_MIN_HEIGHT
         self._last_subtask_input_width: int = -1
+        self._title_input_resize_after_id: Optional[str] = None
+        self._last_title_input_height: int = TITLE_INPUT_MIN_HEIGHT
+        self._last_title_input_width: int = -1
 
         self.title(f"Юридический планер v{APP_VERSION} — Задачник юрисконсульта")
         self.geometry("1360x820")
         self.minsize(1100, 680)
 
+        install_win32_native_clipboard_bindings(self)
         self.bind("<Control-KeyPress>", self._on_global_ctrl_keypress)
 
         self._context_target: Optional[tk.Widget] = None
@@ -27093,8 +27334,11 @@ class LegalPlannerApp(ctk.CTk):
         if keycode == 88:  # X -> Cut
             widget.event_generate("<<Cut>>")
             sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            title_inner = getattr(getattr(self, "txt_title", None), "_textbox", None)
             if sub_inner is not None and widget is sub_inner:
                 self.after(15, self._update_subtask_input_height)
+            elif title_inner is not None and widget is title_inner:
+                self.after(15, self._update_title_input_height)
             return "break"
 
         return None
@@ -27130,8 +27374,11 @@ class LegalPlannerApp(ctk.CTk):
         if action == "cut":
             widget.event_generate("<<Cut>>")
             sub_inner = getattr(getattr(self, "txt_new_subtask", None), "_textbox", None)
+            title_inner = getattr(getattr(self, "txt_title", None), "_textbox", None)
             if sub_inner is not None and widget is sub_inner:
                 self.after(15, self._update_subtask_input_height)
+            elif title_inner is not None and widget is title_inner:
+                self.after(15, self._update_title_input_height)
         elif action == "copy":
             widget.event_generate("<<Copy>>")
         elif action == "paste":
@@ -28553,6 +28800,8 @@ class LegalPlannerApp(ctk.CTk):
         if active_tab == self.TAB_CARD:
             if self.card_meta_collapsed:
                 self._schedule_collapsed_bar_wrap()
+            else:
+                self._schedule_title_input_resize()
             return
 
         if self.current_task_id is None:
@@ -28725,7 +28974,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self.txt_title = ctk.CTkTextbox(
             id_title_row,
-            height=46,
+            height=TITLE_INPUT_MIN_HEIGHT,
             wrap="word",
             corner_radius=8,
             border_width=1,
@@ -29450,7 +29699,7 @@ class LegalPlannerApp(ctk.CTk):
 
         def _on_paste(_e: tk.Event) -> None:
             self._hide_card_field_placeholder(field_key)
-            self.after(10, lambda: self._sanitize_single_paragraph_textbox(field_key))
+            self.after(12, lambda: self._sanitize_single_paragraph_textbox(field_key))
 
         inner.bind("<FocusIn>", _on_focus_in, add="+")
         inner.bind("<FocusOut>", _on_focus_out, add="+")
@@ -29459,6 +29708,10 @@ class LegalPlannerApp(ctk.CTk):
         inner.bind("<Tab>", _on_tab)
         inner.bind("<ISO_Left_Tab>", _on_tab)
         inner.bind("<<Paste>>", _on_paste, add="+")
+        if field_key == "title":
+            inner.bind("<KeyRelease>", self._schedule_title_input_resize, add="+")
+            inner.bind("<Configure>", self._on_title_input_configure, add="+")
+            inner.bind("<<Cut>>", self._schedule_title_input_resize, add="+")
 
     def _refresh_card_textbox_placeholders(self) -> None:
         palette = self._get_palette()
@@ -29484,6 +29737,8 @@ class LegalPlannerApp(ctk.CTk):
         self._refresh_card_textbox_placeholders()
         if field_key == "entity":
             self._render_entity_chips()
+        elif field_key == "title":
+            self._schedule_title_input_resize()
         try:
             w._textbox.yview_moveto(0.0)
         except tk.TclError:
@@ -29502,6 +29757,8 @@ class LegalPlannerApp(ctk.CTk):
             w = self.txt_entity
         w.delete("1.0", "end")
         self._refresh_card_textbox_placeholders()
+        if field_key == "title":
+            self._schedule_title_input_resize()
 
     def _sanitize_single_paragraph_textbox(self, field_key: str) -> None:
         is_ph = self._title_placeholder_active if field_key == "title" else self._entity_placeholder_active
@@ -29514,6 +29771,8 @@ class LegalPlannerApp(ctk.CTk):
             w.delete("1.0", "end")
             if cleaned:
                 w.insert("1.0", cleaned)
+        if field_key == "title":
+            self._schedule_title_input_resize()
 
     def _get_card_field_text(self, field_key: str) -> str:
         is_ph = self._title_placeholder_active if field_key == "title" else self._entity_placeholder_active
@@ -29538,10 +29797,110 @@ class LegalPlannerApp(ctk.CTk):
         self._refresh_card_textbox_placeholders()
         if field_key == "entity":
             self._render_entity_chips()
+        elif field_key == "title":
+            self._schedule_title_input_resize()
         try:
             w._textbox.yview_moveto(0.0)
         except tk.TclError:
             pass
+
+    def _on_title_input_configure(self, event: tk.Event) -> None:
+        w = int(getattr(event, "width", 0) or 0)
+        if w > 30 and abs(w - self._last_title_input_width) >= 6:
+            self._last_title_input_width = w
+            self._schedule_title_input_resize()
+
+    def _schedule_title_input_resize(self, _event: Optional[tk.Event] = None) -> None:
+        if self._title_input_resize_after_id is not None:
+            try:
+                self.after_cancel(self._title_input_resize_after_id)
+            except tk.TclError:
+                pass
+        self._title_input_resize_after_id = self.after(12, self._update_title_input_height)
+
+    def _compute_title_input_height(self) -> int:
+        """Вычисляет точную логическую высоту поля «Наименование задачи» (46..168 px) без лишней полосы прокрутки (v6.3)."""
+        if not hasattr(self, "txt_title") or not self.txt_title.winfo_exists():
+            return TITLE_INPUT_MIN_HEIGHT
+        if self._title_placeholder_active:
+            return TITLE_INPUT_MIN_HEIGHT
+        inner = self.txt_title._textbox
+        raw_text = inner.get("1.0", "end-1c")
+        if not raw_text.strip():
+            return TITLE_INPUT_MIN_HEIGHT
+
+        display_lines = 0
+        ypix_logical = 0.0
+        scaling = 1.0
+        try:
+            get_sc = getattr(self.txt_title, "_get_widget_scaling", None)
+            if callable(get_sc):
+                sc_val = float(get_sc())
+                if sc_val > 0:
+                    scaling = sc_val
+        except Exception:
+            scaling = 1.0
+
+        try:
+            cnt = inner.count("1.0", "end", "displaylines")
+            if isinstance(cnt, tuple) and cnt and cnt[0]:
+                display_lines = int(cnt[0])
+            elif isinstance(cnt, int) and cnt > 0:
+                display_lines = cnt
+        except Exception:
+            display_lines = 0
+
+        try:
+            yp = inner.count("1.0", "end", "ypixels")
+            yp_val = int(yp[0]) if (isinstance(yp, tuple) and yp and yp[0]) else (
+                int(yp) if isinstance(yp, int) else 0
+            )
+            if yp_val > 0:
+                ypix_logical = yp_val / scaling
+        except Exception:
+            ypix_logical = 0.0
+
+        if display_lines <= 0:
+            width_px = max(200, inner.winfo_width())
+            try:
+                fnt = tkfont.Font(font=inner.cget("font"))
+                avg_char_px = max(6.0, fnt.measure("абвгдежзий") / 10.0)
+            except Exception:
+                avg_char_px = 7.6
+            cpl = max(20, int((width_px - 14) / avg_char_px))
+            display_lines = sum(
+                max(1, (len(line) + cpl - 1) // cpl) for line in raw_text.split("\n")
+            )
+
+        display_lines = max(1, display_lines)
+        height_by_lines = 16 + display_lines * 20
+        height_by_px = int(round(ypix_logical)) + 22 if ypix_logical > 0 else 0
+        return min(
+            TITLE_INPUT_MAX_HEIGHT,
+            max(TITLE_INPUT_MIN_HEIGHT, height_by_lines, height_by_px),
+        )
+
+    def _update_title_input_height(self) -> None:
+        self._title_input_resize_after_id = None
+        if not hasattr(self, "txt_title") or not self.txt_title.winfo_exists():
+            return
+        target_height = self._compute_title_input_height()
+        if target_height != self._last_title_input_height:
+            self._last_title_input_height = target_height
+            self.txt_title.configure(height=target_height)
+
+        def _sync_title_view(th: int = target_height) -> None:
+            if not hasattr(self, "txt_title") or not self.txt_title.winfo_exists():
+                return
+            try:
+                if th < TITLE_INPUT_MAX_HEIGHT:
+                    self.txt_title._textbox.yview_moveto(0.0)
+                else:
+                    self.txt_title._textbox.see("insert")
+            except tk.TclError:
+                pass
+
+        self.after_idle(_sync_title_view)
 
     def _apply_card_meta_visibility(self) -> None:
         """Переключает видимость между развернутым блоком реквизитов и компактной полосой-резюме."""
@@ -29553,6 +29912,7 @@ class LegalPlannerApp(ctk.CTk):
         else:
             self.card_collapsed_bar.grid_remove()
             self.card_meta_frame.grid()
+            self._schedule_title_input_resize()
 
     def _toggle_card_meta_collapsed(self) -> None:
         self.card_meta_collapsed = not self.card_meta_collapsed
