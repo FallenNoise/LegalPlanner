@@ -55,7 +55,10 @@ from database import (
     PRIORITY_WEIGHTS,
     STATUS_APPROVAL,
     STATUS_COMPLETED,
+    STATUS_FROZEN,
     STATUS_IN_PROGRESS,
+    STATUS_POSTPONED,
+    STATUS_WAITING,
     STATUSES,
     YANDEX_DISK_DEFAULT_FOLDER,
     DatabaseManager,
@@ -27375,24 +27378,24 @@ class DashboardCard(ctk.CTkFrame):
             corner_radius=2,
             fg_color=accent_color,
         )
-        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 4))
+        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(7, 4))
 
         self.lbl_title = ctk.CTkLabel(
             self,
             text=title.upper(),
-            font=ctk.CTkFont(size=10, weight="bold"),
+            font=ctk.CTkFont(size=9, weight="bold"),
             anchor="w",
         )
-        self.lbl_title.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 0))
+        self.lbl_title.grid(row=1, column=0, sticky="ew", padx=9, pady=(0, 0))
 
         self.lbl_count = ctk.CTkLabel(
             self,
             text="0",
-            font=ctk.CTkFont(size=25, weight="bold"),
+            font=ctk.CTkFont(size=24, weight="bold"),
             text_color=accent_color,
             anchor="w",
         )
-        self.lbl_count.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self.lbl_count.grid(row=2, column=0, sticky="ew", padx=9, pady=(0, 7))
 
         for widget in (self, self.accent_bar, self.lbl_title, self.lbl_count):
             widget.bind("<Button-1>", self._handle_click)
@@ -28508,12 +28511,30 @@ class LegalPlannerApp(ctk.CTk):
                 },
             ),
             (
-                "approval",
-                "На согласовании",
-                ("#0e7490", "#67e8f9"),
+                "waiting",
+                "Ожидание ответа",
+                ("#c2410c", "#fdba74"),
                 {
-                    "Light": {"bg": "#eaf5f7", "hover_bg": "#dceef1", "active_bg": "#d1e9ee", "border": "#a6cfd6", "title_fg": "#395860"},
-                    "Dark":  {"bg": "#14262d", "hover_bg": "#1b343d", "active_bg": "#1d3944", "border": "#2a4d59", "title_fg": "#8db4be"},
+                    "Light": {"bg": "#fdf1e6", "hover_bg": "#fae3cf", "active_bg": "#f7d7ba", "border": "#e5b892", "title_fg": "#6e3b18"},
+                    "Dark":  {"bg": "#2e1e15", "hover_bg": "#3c271b", "active_bg": "#452c1c", "border": "#5e3d28", "title_fg": "#d6b092"},
+                },
+            ),
+            (
+                "frozen",
+                "Заморожена",
+                ("#0284c7", "#38bdf8"),
+                {
+                    "Light": {"bg": "#e7f4fc", "hover_bg": "#d6ecfa", "active_bg": "#c5e4f8", "border": "#96c7e8", "title_fg": "#214e6e"},
+                    "Dark":  {"bg": "#112638", "hover_bg": "#17344c", "active_bg": "#1a3c57", "border": "#2a5678", "title_fg": "#8ec2e6"},
+                },
+            ),
+            (
+                "postponed",
+                "Отложена",
+                ("#475569", "#cbd5e1"),
+                {
+                    "Light": {"bg": "#f1f5f9", "hover_bg": "#e2e8f0", "active_bg": "#d5dde8", "border": "#b8c4d4", "title_fg": "#475569"},
+                    "Dark":  {"bg": "#1d2432", "hover_bg": "#263042", "active_bg": "#2d394f", "border": "#414e66", "title_fg": "#9fb0c9"},
                 },
             ),
             (
@@ -28531,7 +28552,9 @@ class LegalPlannerApp(ctk.CTk):
             "burning": "Фильтр: Горит (≤ 3 дн.)\nПоказать задачи, срок исполнения которых наступает сегодня или в ближайшие 3 дня",
             "overdue": "Фильтр: Просрочено\nПоказать активные задачи с истёкшим сроком исполнения",
             "procedural": "Фильтр: Процессуальный срок\nПоказать задачи с критическим процессуальным приоритетом",
-            "approval": "Фильтр: На согласовании\nПоказать дела, находящиеся на согласовании",
+            "waiting": "Фильтр: Ожидание ответа\nПоказать дела, по которым ожидается ответ ведомства или контрагента",
+            "frozen": "Фильтр: Заморожена\nПоказать временно приостановленные (замороженные) дела",
+            "postponed": "Фильтр: Отложена\nПоказать отложенные задачи",
             "completed": "Раздел: Выполненные\nОткрыть список завершённых задач (повторный клик возвращает в «Активные»)",
         }
         for idx, (key, title, accent, p_style) in enumerate(card_specs):
@@ -28544,7 +28567,7 @@ class LegalPlannerApp(ctk.CTk):
                 on_click=self._on_dashboard_card_click,
                 pastel_style=p_style,
             )
-            pad_right = 0 if idx == len(card_specs) - 1 else 8
+            pad_right = 0 if idx == len(card_specs) - 1 else 6
             card.grid(row=0, column=idx, sticky="ew", padx=(0, pad_right))
             self.dashboard_cards[key] = card
             if key in kpi_tooltips:
@@ -32126,9 +32149,8 @@ class LegalPlannerApp(ctk.CTk):
 
     def _refresh_dashboard_stats(self) -> None:
         stats = self.db.get_dashboard_stats()
-        for key in ("active", "burning", "overdue", "procedural", "approval", "completed"):
-            if key in self.dashboard_cards:
-                self.dashboard_cards[key].set_count(stats.get(key, 0))
+        for key, card in self.dashboard_cards.items():
+            card.set_count(stats.get(key, 0))
         self._refresh_briefing_badge()
         self._refresh_trash_badge()
 
@@ -32165,7 +32187,7 @@ class LegalPlannerApp(ctk.CTk):
             self.task_view_mode = "Активные"
             self.seg_view_mode.set("Активные")
             self.var_filter_status.set(STATUS_IN_PROGRESS)
-            if self.active_dashboard_filter in ("completed", "approval"):
+            if self.active_dashboard_filter in ("completed", "approval", "waiting", "frozen", "postponed"):
                 self.active_dashboard_filter = "all"
             self._set_status("Режим концентрации включён: показаны только задачи со статусом «В работе».")
         else:
@@ -32247,12 +32269,13 @@ class LegalPlannerApp(ctk.CTk):
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
 
-            if self.focus_mode and filter_key in ("completed", "approval"):
-                self.focus_mode = False
-                self._pre_focus_state = None
-                if self.var_filter_status.get() == STATUS_IN_PROGRESS:
+            if filter_key in ("completed", "approval", "waiting", "frozen", "postponed"):
+                if self.focus_mode:
+                    self.focus_mode = False
+                    self._pre_focus_state = None
+                    self._apply_focus_button_style()
+                if self.var_filter_status.get() != "Все":
                     self.var_filter_status.set("Все")
-                self._apply_focus_button_style()
 
         palette = self._get_palette()
         for key, card in self.dashboard_cards.items():
@@ -32655,6 +32678,9 @@ class LegalPlannerApp(ctk.CTk):
             "overdue": "Срез: Просрочено",
             "procedural": "Срез: Процессуальный срок",
             "approval": "Срез: На согласовании",
+            "waiting": "Срез: Ожидание ответа",
+            "frozen": "Срез: Заморожена",
+            "postponed": "Срез: Отложена",
             "completed": "Срез: Выполнено",
         }
         if self.focus_mode:
@@ -32776,6 +32802,10 @@ class LegalPlannerApp(ctk.CTk):
             strip = "#2563eb"
         elif task["status"] == STATUS_APPROVAL:
             strip = "#0891b2"
+        elif task["status"] == STATUS_WAITING:
+            strip = "#ea580c"
+        elif task["status"] == STATUS_FROZEN:
+            strip = "#0284c7"
         else:
             strip = "#64748b"
 
@@ -32838,8 +32868,12 @@ class LegalPlannerApp(ctk.CTk):
                 return ("#155730", "#bbf7d0") if is_dark else ("#ccf4da", "#166534")
             if value == STATUS_APPROVAL:
                 return ("#165166", "#a5f3fc") if is_dark else ("#c5f2f8", "#0e7490")
-            if value == "Ожидание ответа":
-                return ("#4f2607", "#fde68a") if is_dark else ("#fde9a8", "#92400e")
+            if value == STATUS_WAITING:
+                return ("#4f200e", "#fed7aa") if is_dark else ("#ffe5c4", "#9a3412")
+            if value == STATUS_FROZEN:
+                return ("#11344d", "#7dd3fc") if is_dark else ("#e0f2fe", "#0369a1")
+            if value == STATUS_POSTPONED:
+                return ("#2d3748", "#cbd5e1") if is_dark else ("#e2e8f0", "#475569")
             if value == "Новая":
                 return ("#34308a", "#c7d2fe") if is_dark else ("#d8e0ff", "#3730a3")
             return ("#2d3748", "#e2e8f0") if is_dark else ("#ffffff", "#334155")
@@ -35660,6 +35694,9 @@ class LegalPlannerApp(ctk.CTk):
             "overdue": "Просрочено",
             "procedural": "Процессуальный срок",
             "approval": "На согласовании",
+            "waiting": "Ожидание ответа",
+            "frozen": "Заморожена",
+            "postponed": "Отложена",
             "completed": "Выполнено",
         }
         if self.focus_mode:

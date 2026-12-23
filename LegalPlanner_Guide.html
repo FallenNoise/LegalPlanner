@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v6.4 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v6.5 — Руководство пользователя, развертывание и история версий</title>
     <style>
         :root {
             --bg: #eef5fc;
@@ -508,9 +508,9 @@
                     <h1>🎄 Юридический планер — Задачник юрисконсульта</h1>
                     <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов, электронной почты и журнала работы</p>
                 </div>
-                <div class="version-badge jubilee">❄ Версия 6.4 • Новогоднее издание &nbsp;|&nbsp; 23.12.2026</div>
+                <div class="version-badge jubilee">❄ Версия 6.5 • Новогоднее издание &nbsp;|&nbsp; 23.12.2026</div>
             </div>
-            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.4 • Пусть все сроки и дела будут в идеальном порядке!</div>
+            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.5 • Пусть все сроки и дела будут в идеальном порядке!</div>
             <div class="hero-copyright">
                 <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
                 <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
@@ -532,10 +532,10 @@
     <div class="jubilee-banner">
         <div class="jubilee-head">
             <div class="jubilee-title-wrap">
-                <span class="jubilee-pill">★ Линейка 6.x • Релиз v6.4</span>
-                <h2>Юридический планер v6.4 — Новогоднее издание: Библиотека на весь экран, Калькулятор сроков РФ, «Почта» и 24 темы</h2>
+                <span class="jubilee-pill">★ Линейка 6.x • Релиз v6.5</span>
+                <h2>Юридический планер v6.5 — Новогоднее издание: расширенный дашборд (8 KPI), Библиотека, Калькулятор сроков РФ и «Почта»</h2>
             </div>
-            <span class="jubilee-date">23.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.3</span>
+            <span class="jubilee-date">23.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.4</span>
         </div>
         <p class="jubilee-lead">
             <strong>Комбо-модуль «Почта»</strong> — ключевое нововведение линейки 6.x: отправляйте письма и пакеты документов напрямую из <strong>Карточки задачи</strong>, вкладки <strong>«Документы»</strong> и <strong>«Библиотеки документов»</strong> без сторонних библиотек — через <strong>SMTP</strong> (Mail.ru / Яндекс Почта / Gmail / корпоративный сервер), редактируемый черновик <strong>Microsoft Outlook / .eml</strong> или <strong>Веб-почту</strong> в браузере, с автоподстановкой E-mail из справочника <strong>«Контрагенты / Объекты»</strong> и автоматической фиксацией в <strong>«Ходе работы»</strong>.
@@ -581,7 +581,9 @@
                     <li><strong>Горит (&le; 3 дн.)</strong> — дедлайн наступает сегодня или в ближайшие 3 дня;</li>
                     <li><strong>Просрочено</strong> — срок исполнения уже истёк;</li>
                     <li><strong>Процессуальный срок</strong> — задачи с критическим приоритетом;</li>
-                    <li><strong>На согласовании</strong> — документы и проекты в статусе согласования;</li>
+                    <li><strong>Ожидание ответа</strong> — дела, по которым ожидается ответ ведомства или контрагента;</li>
+                    <li><strong>Заморожена</strong> — временно приостановленные (замороженные) задачи;</li>
+                    <li><strong>Отложена</strong> — отложенные задачи;</li>
                     <li><strong>Выполнено</strong> — все завершённые задачи (при клике открывает отдельный раздел «Выполненные», повторный клик возвращает в «Активные»).</li>
                 </ul>
             </div>
@@ -729,6 +731,7 @@
                         • В работе<br>
                         • На согласовании<br>
                         • Ожидание ответа<br>
+                    • Заморожена<br>
                         • Выполнена<br>
                         • Отложена
                     </td>
@@ -792,7 +795,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v6.4.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v6.5.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code>, <code>pypdf</code>, <code>pypdfium2</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -858,7 +861,7 @@
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 6.4 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 6.5 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -870,6 +873,19 @@
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
         <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v6.5</span>
+                <span class="ver-title">Расширенный дашборд из 8 KPI-карточек («Ожидание ответа», «Заморожена», «Отложена») и встроенный статус «Заморожена»</span>
+                <span class="ver-date">23.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>8 сбалансированных KPI-карточек в одну строку (<code>DashboardCard</code>):</strong> добавлены кликабельные карточки статусов <strong>«Ожидание ответа»</strong>, <strong>«Заморожена»</strong> и <strong>«Отложена»</strong> (вместо «На согласовании» на дашборде для экономии места и чёткой читаемости на всех экранах; сам статус «На согласовании» полностью сохранён в справочнике и фильтре).</li>
+                <li><strong>Автомиграция статуса «Заморожена» и фильтрация (<code>database.py</code>):</strong> статус <code>STATUS_FROZEN = "Заморожена"</code> добавлен в базовый справочник (без дублирования при наличии пользовательского), расширены <code>get_dashboard_stats()</code> и регистронезависимая фильтрация <code>get_tasks()</code> (<code>PY_LOWER</code>); клик по статусной KPI-карточке автоматически сбрасывает конфликтующий фильтр статуса и режим «Концентрация».</li>
+                <li><strong>Синхронизация отчётов:</strong> обновлены цветовые акценты карточек реестра, бейджи статусов в <strong>Excel (<code>.xlsx</code>)</strong> и 8-карточная полоса KPI в <strong>печатном HTML-отчёте</strong>.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v6.4</span>
                 <span class="ver-title">Восстановление полей «Приоритет» и «Дедлайн» в Карточке, Библиотека на весь экран с автошириной колонок, Калькулятор сроков РФ и новый README</span>
@@ -1621,7 +1637,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 6.4</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Версия 6.5</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>
@@ -1649,7 +1665,7 @@
             var target = new Date(y + 1, 0, 1);
             var todayStart = new Date(y, now.getMonth(), day);
             var days = Math.max(1, Math.round((target - todayStart) / 86400000));
-            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.4";
+            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.5";
         }
     }
     var btn = document.getElementById("btnToggleSnow");

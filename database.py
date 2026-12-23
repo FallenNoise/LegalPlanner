@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.4"
+APP_VERSION: str = "6.5"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -82,13 +82,17 @@ STATUSES: tuple[str, ...] = (
     "В работе",
     "На согласовании",
     "Ожидание ответа",
-    "Выполнена",
+    "Заморожена",
     "Отложена",
+    "Выполнена",
 )
 
 STATUS_IN_PROGRESS = "В работе"
 STATUS_COMPLETED = "Выполнена"
 STATUS_APPROVAL = "На согласовании"
+STATUS_WAITING = "Ожидание ответа"
+STATUS_FROZEN = "Заморожена"
+STATUS_POSTPONED = "Отложена"
 PRIORITY_PROCEDURAL = "Критический (Процессуальный срок)"
 
 # Палитра пастельных бейджей для записей пользовательских и системных справочников (v4.3)
@@ -145,7 +149,7 @@ DIRECTORY_TYPES: tuple[str, ...] = ("category", "status", "priority", "counterpa
 # Системные значения, к которым привязаны счётчики дашборда, «Выполненные», «Брифинг» и «Концентрация»
 SYSTEM_PROTECTED_DIRECTORIES: dict[str, frozenset[str]] = {
     "category": frozenset(),
-    "status": frozenset({STATUS_IN_PROGRESS, STATUS_COMPLETED, STATUS_APPROVAL, "Ожидание ответа"}),
+    "status": frozenset({STATUS_IN_PROGRESS, STATUS_COMPLETED, STATUS_APPROVAL, STATUS_WAITING, STATUS_FROZEN, STATUS_POSTPONED}),
     "priority": frozenset({PRIORITY_PROCEDURAL}),
     "counterparty": frozenset(),
     "doc_type": frozenset(),
@@ -164,9 +168,10 @@ DEFAULT_DIRECTORY_COLORS: dict[str, dict[str, str]] = {
         "Новая": "indigo",
         "В работе": "blue",
         "На согласовании": "teal",
-        "Ожидание ответа": "amber",
-        "Выполнена": "green",
+        "Ожидание ответа": "peach",
+        "Заморожена": "teal",
         "Отложена": "slate",
+        "Выполнена": "green",
     },
     "priority": {
         "Низкий": "slate",
@@ -6910,6 +6915,9 @@ class DatabaseManager:
             - "overdue"    : «Просрочено» (не выполнена, дедлайн < сегодня)
             - "procedural" : «Процессуальный срок» (не выполнена, критический приоритет)
             - "approval"   : «На согласовании» (status == 'На согласовании')
+            - "waiting"    : «Ожидание ответа» (status == 'Ожидание ответа')
+            - "frozen"     : «Заморожена» (status == 'Заморожена')
+            - "postponed"  : «Отложена» (status == 'Отложена')
             - "completed"  : «Выполнено» (status == 'Выполнена')
         """
         where_clauses: list[str] = ["COALESCE(t.deleted_at, '') = ''"]
@@ -6966,8 +6974,17 @@ class DatabaseManager:
             where_clauses.append("t.status != ? AND t.priority = ?")
             params.extend([STATUS_COMPLETED, PRIORITY_PROCEDURAL])
         elif dashboard_filter == "approval":
-            where_clauses.append("t.status = ?")
-            params.append(STATUS_APPROVAL)
+            where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
+            params.append(STATUS_APPROVAL.casefold())
+        elif dashboard_filter == "waiting":
+            where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
+            params.append(STATUS_WAITING.casefold())
+        elif dashboard_filter == "frozen":
+            where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
+            params.append(STATUS_FROZEN.casefold())
+        elif dashboard_filter == "postponed":
+            where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
+            params.append(STATUS_POSTPONED.casefold())
         elif dashboard_filter == "completed":
             where_clauses.append("t.status = ?")
             params.append(STATUS_COMPLETED)
@@ -7047,9 +7064,21 @@ class DatabaseManager:
                          THEN 1 ELSE 0 END
                 ) AS procedural,
                 SUM(
-                    CASE WHEN status = ?
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) = ?
                          THEN 1 ELSE 0 END
-                ) AS approval
+                ) AS approval,
+                SUM(
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) = ?
+                         THEN 1 ELSE 0 END
+                ) AS waiting,
+                SUM(
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) = ?
+                         THEN 1 ELSE 0 END
+                ) AS frozen,
+                SUM(
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) = ?
+                         THEN 1 ELSE 0 END
+                ) AS postponed
             FROM tasks
             WHERE COALESCE(deleted_at, '') = ''
         """
@@ -7063,7 +7092,10 @@ class DatabaseManager:
             today_iso,
             STATUS_COMPLETED,
             PRIORITY_PROCEDURAL,
-            STATUS_APPROVAL,
+            STATUS_APPROVAL.casefold(),
+            STATUS_WAITING.casefold(),
+            STATUS_FROZEN.casefold(),
+            STATUS_POSTPONED.casefold(),
         )
 
         with self._connect() as conn:
@@ -7076,6 +7108,9 @@ class DatabaseManager:
                 "overdue": int(row["overdue"] or 0),
                 "procedural": int(row["procedural"] or 0),
                 "approval": int(row["approval"] or 0),
+                "waiting": int(row["waiting"] or 0),
+                "frozen": int(row["frozen"] or 0),
+                "postponed": int(row["postponed"] or 0),
             }
 
     def get_calendar_events(
@@ -12152,8 +12187,9 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             STATUS_COMPLETED: ("DCFCE7", "15803D"),
             STATUS_IN_PROGRESS: ("DBEAFE", "1D4ED8"),
             STATUS_APPROVAL: ("CFFAFE", "0E7490"),
-            "Ожидание ответа": ("FEF3C7", "92400E"),
-            "Отложена": ("E2E8F0", "475569"),
+            STATUS_WAITING: ("FFE5C4", "9A3412"),
+            STATUS_FROZEN: ("E0F2FE", "0369A1"),
+            STATUS_POSTPONED: ("E2E8F0", "475569"),
             "Новая": ("E0E7FF", "3730A3"),
         }
         for _nm, _ck in self.get_directory_color_map("priority").items():
@@ -13264,7 +13300,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         }}
         .kpi-grid {{
             display: grid;
-            grid-template-columns: repeat(6, minmax(120px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
             gap: 10px;
             margin-bottom: 16px;
         }}
@@ -13296,6 +13332,12 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         .kpi-crit .kpi-val {{ color: #6d28d9; }}
         .kpi-info {{ border-top-color: #0891b2; }}
         .kpi-info .kpi-val {{ color: #0e7490; }}
+        .kpi-wait {{ border-top-color: #ea580c; }}
+        .kpi-wait .kpi-val {{ color: #c2410c; }}
+        .kpi-frozen {{ border-top-color: #0284c7; }}
+        .kpi-frozen .kpi-val {{ color: #0369a1; }}
+        .kpi-postponed {{ border-top-color: #64748b; }}
+        .kpi-postponed .kpi-val {{ color: #475569; }}
         .kpi-done {{ border-top-color: #16a34a; }}
         .kpi-done .kpi-val {{ color: #15803d; }}
         table {{
@@ -13457,9 +13499,17 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 <div class="kpi-label">Процессуальный срок</div>
                 <div class="kpi-val">{stats['procedural']}</div>
             </div>
-            <div class="kpi-card kpi-info">
-                <div class="kpi-label">На согласовании</div>
-                <div class="kpi-val">{stats['approval']}</div>
+            <div class="kpi-card kpi-wait">
+                <div class="kpi-label">Ожидание ответа</div>
+                <div class="kpi-val">{stats['waiting']}</div>
+            </div>
+            <div class="kpi-card kpi-frozen">
+                <div class="kpi-label">Заморожена</div>
+                <div class="kpi-val">{stats['frozen']}</div>
+            </div>
+            <div class="kpi-card kpi-postponed">
+                <div class="kpi-label">Отложена</div>
+                <div class="kpi-val">{stats['postponed']}</div>
             </div>
             <div class="kpi-card kpi-done">
                 <div class="kpi-label">Выполнено</div>
