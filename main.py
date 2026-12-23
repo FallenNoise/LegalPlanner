@@ -7957,9 +7957,9 @@ class ButtonTooltipManager:
         root_app.bind_all("<Enter>", self._on_global_enter, add="+")
         root_app.bind_all("<Motion>", self._on_global_motion, add="+")
         root_app.bind_all("<Leave>", self._on_global_leave, add="+")
-        root_app.bind_all("<ButtonPress>", lambda _e: self.hide(), add="+")
-        root_app.bind_all("<KeyPress>", lambda _e: self.hide(), add="+")
-        root_app.bind_all("<MouseWheel>", lambda _e: self.hide(), add="+")
+        root_app.bind_all("<ButtonPress>", lambda _e=None: self.hide(), add="+")
+        root_app.bind_all("<KeyPress>", lambda _e=None: self.hide(), add="+")
+        root_app.bind_all("<MouseWheel>", lambda _e=None: self.hide(), add="+")
         root_app.bind_all("<Destroy>", self._on_global_destroy, add="+")
         root_app.bind_all("<Unmap>", self._on_global_unmap, add="+")
         root_app.bind_all("<FocusOut>", self._on_global_focus_out, add="+")
@@ -7990,7 +7990,7 @@ class ButtonTooltipManager:
             widget.bind("<Enter>", lambda e, p=owner_path: self._on_owner_enter(e, p), add="+")
             widget.bind("<Motion>", lambda e: self._on_owner_motion(e), add="+")
             widget.bind("<Leave>", lambda e, p=owner_path: self._on_owner_leave(e, p), add="+")
-            widget.bind("<ButtonPress>", lambda _e: self.hide(), add="+")
+            widget.bind("<ButtonPress>", lambda _e=None: self.hide(), add="+")
         try:
             for child in widget.winfo_children():
                 self._bind_subtree(child, owner_path)

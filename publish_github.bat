@@ -232,7 +232,7 @@ echo - feat(library,pdf): add visual PDF scan page preview via pypdfium2 (render
 echo - feat(library,dossier): add merge_documents_to_pdf() using pypdf + Pillow to combine PDFs and image scans (PNG/JPG/TIFF/WEBP) into a single "Досье_объединённое.pdf" inside ZIP/folder Dossiers or standalone PDF export>> "%COMMIT_MSG_FILE%"
 echo - feat(library,perf): add 50-card paginated batch loading ("Показать ещё" / "Все") and persistent PanedWindow column ratios saved in SQLite settings (library_sash_ratios)>> "%COMMIT_MSG_FILE%"
 echo - feat(library,quality): add quick catalog quality filter chips ("Без реквизитов", "Сканы без текста"), in-place file relinking (relink_library_document) preserving tags/summary/requisites, and _LibraryDuplicatesWizardDialog (SHA-256 grouped cleanup wizard)>> "%COMMIT_MSG_FILE%"
-echo - chore(build,release): add pypdfium2>=4.0.0 to requirements.txt and build_exe.bat (--collect-all pypdfium2), bump APP_VERSION to 5.4, update publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+echo - chore(build,release): add pypdfium2^>=4.0.0 to requirements.txt and build_exe.bat (--collect-all pypdfium2), bump APP_VERSION to 5.4, update publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v53_msg
