@@ -39,6 +39,7 @@ from database import (
     APP_ICON_FILENAME,
     APP_VERSION,
     CATEGORIES,
+    DATE_FORMAT_ISO,
     DATE_FORMAT_RU,
     DEVELOPER_COPYRIGHT,
     DIRECTORY_BADGE_COLOR_MAP,
@@ -77,6 +78,8 @@ from database import (
     EMAIL_TEMPLATE_PLACEHOLDERS,
     render_email_template_text,
     ENTITY_REF_SEPARATOR,
+    LEGAL_DEADLINE_PRESETS,
+    calculate_legal_deadline_ru,
     build_webmail_compose_url,
     create_eml_draft,
     format_email_addresses,
@@ -18500,6 +18503,9 @@ class LibraryDialog(ctk.CTkToplevel):
         self._checked_uids: set[str] = set()
         self._check_vars: dict[str, tk.BooleanVar] = {}
         self._card_widgets: dict[str, ctk.CTkFrame] = {}
+        self._card_wrap_labels: list[tuple[Any, int]] = []
+        self._rendered_shelf_labels: list[str] = []
+        self._last_autofit_w: int = -1
         self._preview_photo_ref: Any = None
         self._search_after_id: Optional[str] = None
 
@@ -18571,9 +18577,11 @@ class LibraryDialog(ctk.CTkToplevel):
         self._win32_drop_cb: Optional[Any] = None
         self._build_ui()
         self._reload_all(preserve_selection=False)
-        self.after(30, lambda: _safe_focus_dialog(self, self.entry_search))
-        self.after(95, self._restore_paned_layout)
-        self.after(180, self._init_win32_drag_drop)
+        self.after(20, self._maximize_library_window)
+        self.after(55, lambda: _safe_focus_dialog(self, self.entry_search))
+        self.after(115, lambda: self._autofit_columns(force=True))
+        self.after(270, lambda: self._autofit_columns(force=False))
+        self.after(190, self._init_win32_drag_drop)
 
     def _on_escape(self, _event: Optional[tk.Event] = None) -> None:
         if self._drag_active:
@@ -18601,24 +18609,46 @@ class LibraryDialog(ctk.CTkToplevel):
         if self.winfo_exists():
             self.destroy()
 
+    def _maximize_library_window(self) -> None:
+        """Разворачивает окно «Библиотеки документов» на весь экран при открытии (v6.4)."""
+        if not self.winfo_exists():
+            return
+        try:
+            if not self._is_maximized:
+                cur_g = self.geometry()
+                if cur_g and not cur_g.startswith("1x1"):
+                    self._normal_geom = cur_g
+            if sys.platform == "win32":
+                self.state("zoomed")
+            else:
+                try:
+                    self.attributes("-zoomed", True)
+                except tk.TclError:
+                    sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+                    self.geometry(f"{sw}x{sh}+0+0")
+            self._is_maximized = True
+            if hasattr(self, "btn_maximize") and self.btn_maximize.winfo_exists():
+                self.btn_maximize.configure(text="Обычный вид")
+        except tk.TclError:
+            pass
+
     def _toggle_maximize(self) -> None:
         try:
             if not self._is_maximized:
-                self._normal_geom = self.geometry()
-                if sys.platform == "win32":
-                    self.state("zoomed")
-                else:
-                    sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-                    self.geometry(f"{sw}x{sh}+0+0")
-                self._is_maximized = True
-                self.btn_maximize.configure(text="Обычный вид")
+                self._maximize_library_window()
             else:
                 if sys.platform == "win32":
                     self.state("normal")
+                else:
+                    try:
+                        self.attributes("-zoomed", False)
+                    except tk.TclError:
+                        pass
                 if self._normal_geom:
                     self.geometry(self._normal_geom)
                 self._is_maximized = False
                 self.btn_maximize.configure(text="Весь экран")
+            self.after(90, lambda: self._autofit_columns(force=True))
         except tk.TclError:
             pass
 
@@ -18795,9 +18825,28 @@ class LibraryDialog(ctk.CTkToplevel):
         self.btn_email_docs.pack(side="left", padx=(0, 4))
         attach_tooltip(self.btn_email_docs, "Отправить документы по электронной почте (Почта v6.0)\nОтправляет отмеченные галочками документы или текущий выбранный файл через SMTP, .eml/Outlook или Веб-почту")
 
+        self.btn_autofit_cols = ctk.CTkButton(
+            h_btns,
+            text="Автоширина",
+            image=get_ui_icon("table", "slate", 14),
+            compound="left",
+            width=112,
+            height=34,
+            corner_radius=max(6, rad - 3),
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1f5f9", "#1e293b"),
+            hover_color=("#e2e8f0", "#334155"),
+            border_color=("#cbd5e1", "#475569"),
+            text_color=("#334155", "#e2e8f0"),
+            command=lambda: self._autofit_columns(force=True),
+        )
+        self.btn_autofit_cols.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.btn_autofit_cols, "Автоматически выровнять ширину всех 3 столбцов Библиотеки по содержимому\nПолностью показывает названия полок, панель поиска и область предпросмотра")
+
         self.btn_maximize = ctk.CTkButton(
             h_btns,
-            text="Весь экран",
+            text="Обычный вид",
             image=get_ui_icon("expand", "slate", 14),
             compound="left",
             width=108,
@@ -18925,7 +18974,9 @@ class LibraryDialog(ctk.CTkToplevel):
         mid_wrap.grid_rowconfigure(6, weight=1)
 
         # Строка поиска + область поиска
+        self._lib_mid_wrap = mid_wrap
         search_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        self._lib_search_bar = search_bar
         search_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
         search_bar.grid_columnconfigure(0, weight=1)
 
@@ -18970,6 +19021,7 @@ class LibraryDialog(ctk.CTkToplevel):
 
         # Панель сортировки, массового выделения и активного фильтра
         ctrl_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        self._lib_ctrl_bar = ctrl_bar
         ctrl_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
         ctrl_bar.grid_columnconfigure(2, weight=1)
 
@@ -19012,6 +19064,7 @@ class LibraryDialog(ctk.CTkToplevel):
 
         # Быстрые чипы качества каталога + Мастер очистки дубликатов (v5.4)
         qual_bar = ctk.CTkFrame(mid_wrap, fg_color="transparent")
+        self._lib_qual_bar = qual_bar
         qual_bar.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
 
         self.btn_chip_no_req = ctk.CTkButton(
@@ -19368,10 +19421,10 @@ class LibraryDialog(ctk.CTkToplevel):
         self._build_preview_tab(tab_prev, palette)
         self._build_meta_tab(tab_meta, palette)
 
-        self.paned.add(left_wrap, minsize=210, width=245)
-        self.paned.add(mid_wrap, minsize=380, width=520)
-        self.paned.add(right_wrap, minsize=360, width=460)
-        self.paned.bind("<ButtonRelease-1>", lambda _e: self.after(40, self._save_paned_layout))
+        self.paned.add(left_wrap, minsize=240, width=330)
+        self.paned.add(mid_wrap, minsize=440, width=540)
+        self.paned.add(right_wrap, minsize=380, width=580)
+        self.paned.bind("<ButtonRelease-1>", lambda _e: self.after(40, self._on_paned_user_resize))
 
     def _build_preview_tab(self, tab: ctk.CTkFrame, palette: dict[str, str]) -> None:
         tab.grid_columnconfigure(0, weight=1)
@@ -19681,6 +19734,7 @@ class LibraryDialog(ctk.CTkToplevel):
         for ch in self.scroll_catalog.winfo_children():
             ch.destroy()
         self._shelf_drop_targets = []
+        self._rendered_shelf_labels = []
         self._highlighted_drop_btn = None
         self._highlighted_drop_orig = None
 
@@ -19742,10 +19796,12 @@ class LibraryDialog(ctk.CTkToplevel):
                 hov = palette["card_hover_bg"]
                 tc = palette["label_fg"]
 
-            disp = label if len(label) <= 24 else (label[:22] + "...")
+            disp = label if len(label) <= 46 else (label[:44] + "...")
+            full_btn_txt = f" {disp}  ({count})"
+            self._rendered_shelf_labels.append(full_btn_txt)
             btn = ctk.CTkButton(
                 self.scroll_catalog,
-                text=f" {disp}  ({count})",
+                text=full_btn_txt,
                 height=26,
                 corner_radius=6,
                 anchor="w",
@@ -20176,23 +20232,101 @@ class LibraryDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
-    def _restore_paned_layout(self) -> None:
+    def _on_paned_user_resize(self) -> None:
+        self._save_paned_layout()
+        self._update_card_wraplengths()
+
+    def _compute_autofit_sash_positions(self, w_tot: int) -> tuple[int, int]:
+        """
+        Вычисляет оптимальные позиции разделителей (x0, x1) для всех 3 колонок Библиотеки
+        по фактическому содержимому полок и панели инструментов, гарантируя комфортный предпросмотр (v6.4).
+        """
+        total = max(920, int(w_tot))
+        labels = list(getattr(self, "_rendered_shelf_labels", ()) or ())
+        max_px = 0
+        if labels:
+            try:
+                f_meas = tkfont.Font(family="Segoe UI", size=11, weight="bold")
+                max_px = max(int(f_meas.measure(s)) for s in labels)
+            except Exception:
+                max_px = max(int(len(s) * 7.4) for s in labels)
+        left_need = max(265, max_px + 72)
+        left_max = max(275, min(430, int(total * 0.27)))
+        x0 = max(245, min(left_max, left_need))
+
+        mid_req = 490
+        for bar_attr in ("_lib_search_bar", "_lib_ctrl_bar", "_lib_qual_bar"):
+            bar = getattr(self, bar_attr, None)
+            if bar is not None:
+                try:
+                    if bar.winfo_exists():
+                        rw_b = int(bar.winfo_reqwidth()) + 28
+                        if rw_b > mid_req:
+                            mid_req = rw_b
+                except Exception:
+                    pass
+        min_right = max(420, int(total * 0.41))
+        avail_mid = max(420, total - x0 - min_right)
+        mid_target = max(480, min(660, max(mid_req, int(total * 0.32))))
+        mid_w = min(avail_mid, mid_target)
+        if x0 + mid_w > total - 380:
+            mid_w = max(410, total - x0 - 380)
+        x1 = max(x0 + 410, min(total - 360, x0 + mid_w))
+        return int(x0), int(x1)
+
+    def _autofit_columns(self, force: bool = False) -> None:
+        """Автоматически выравнивает все 3 столбца Библиотеки по содержимому (v6.4)."""
         try:
             if not self.winfo_exists() or not hasattr(self, "paned") or not self.paned.winfo_exists():
                 return
-            raw = self.parent_app.db.get_setting("library_sash_ratios", "").strip()
-            if not raw or "," not in raw:
-                return
-            parts = raw.split(",")
-            r0, r1 = float(parts[0]), float(parts[1])
             self.update_idletasks()
             w_tot = int(self.paned.winfo_width())
             if w_tot < 600:
                 return
-            x0 = max(210, min(int(w_tot * 0.40), int(round(w_tot * r0))))
-            x1 = max(x0 + 340, min(w_tot - 320, int(round(w_tot * r1))))
+            if not force and abs(w_tot - self._last_autofit_w) < 12:
+                return
+            self._last_autofit_w = w_tot
+            x0, x1 = self._compute_autofit_sash_positions(w_tot)
             self.paned.sash_place(0, x0, 1)
             self.paned.sash_place(1, x1, 1)
+            self.scroll_catalog.sync_layout(reset_scroll=False)
+            self.after(20, self._update_card_wraplengths)
+        except Exception:
+            pass
+
+    def _restore_paned_layout(self) -> None:
+        self._autofit_columns(force=True)
+
+    def _current_mid_wrap_widths(self) -> tuple[int, int]:
+        """Возвращает адаптивные (wrap_fname, wrap_meta) под текущую ширину центральной колонки."""
+        mid_w = 500
+        mw = getattr(self, "_lib_mid_wrap", None)
+        if mw is not None:
+            try:
+                if mw.winfo_exists():
+                    actual = int(mw.winfo_width())
+                    if actual >= 320:
+                        mid_w = actual
+            except Exception:
+                pass
+        wrap_meta = max(310, mid_w - 108)
+        wrap_fn = max(240, mid_w - 175)
+        return wrap_fn, wrap_meta
+
+    def _update_card_wraplengths(self) -> None:
+        """Пересчитывает переносы строк на карточках документов под актуальную ширину средней колонки."""
+        wrap_fn, wrap_meta = self._current_mid_wrap_widths()
+        alive: list[tuple[Any, int]] = []
+        for lbl, kind_flag in getattr(self, "_card_wrap_labels", ()):
+            try:
+                if lbl.winfo_exists():
+                    lbl.configure(wraplength=wrap_fn if kind_flag == 0 else wrap_meta)
+                    alive.append((lbl, kind_flag))
+            except Exception:
+                continue
+        self._card_wrap_labels = alive
+        try:
+            self.scroll_docs.sync_layout(reset_scroll=False)
         except Exception:
             pass
 
@@ -20271,6 +20405,7 @@ class LibraryDialog(ctk.CTkToplevel):
                 ch.destroy()
             self._check_vars.clear()
             self._card_widgets.clear()
+            self._card_wrap_labels.clear()
             self._rendered_count = 0
             self._load_more_frame = None
         elif self._load_more_frame is not None and self._load_more_frame.winfo_exists():
@@ -20333,6 +20468,7 @@ class LibraryDialog(ctk.CTkToplevel):
         ic_star_on = get_ui_icon("star", "amber", 15)
         ic_star_off = get_ui_icon("star", "muted", 15)
 
+        wrap_fn_cur, wrap_meta_cur = self._current_mid_wrap_widths()
         end_idx = min(len(self._docs), self._visible_limit)
         for idx in range(append_from, end_idx):
             doc = self._docs[idx]
@@ -20378,9 +20514,10 @@ class LibraryDialog(ctk.CTkToplevel):
 
             lbl_fn = ctk.CTkLabel(
                 top_r, text=doc["filename"], font=f_fname,
-                text_color=palette["label_fg"], anchor="w", justify="left", wraplength=300,
+                text_color=palette["label_fg"], anchor="w", justify="left", wraplength=wrap_fn_cur,
             )
             lbl_fn.grid(row=0, column=1, sticky="ew")
+            self._card_wrap_labels.append((lbl_fn, 0))
 
             extra_badges: list[Any] = []
             d_status = doc.get("doc_status") or ""
@@ -20424,9 +20561,10 @@ class LibraryDialog(ctk.CTkToplevel):
                 text_color=("#b91c1c" if not doc["exists"] else ("#b45309" if doc["is_duplicate"] else palette["muted_text"])),
                 anchor="w",
                 justify="left",
-                wraplength=390,
+                wraplength=wrap_meta_cur,
             )
             lbl_m.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+            self._card_wrap_labels.append((lbl_m, 1))
 
             click_targets: list[Any] = [card, body, top_r, lbl_ext, lbl_fn, lbl_m, *extra_badges]
             if doc["snippet"]:
@@ -20445,9 +20583,10 @@ class LibraryDialog(ctk.CTkToplevel):
                     text_color=("#713f12", "#fde68a"),
                     anchor="w",
                     justify="left",
-                    wraplength=380,
+                    wraplength=max(280, wrap_meta_cur - 12),
                 )
                 snip_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
+                self._card_wrap_labels.append((snip_lbl, 1))
                 click_targets.extend([snip_box, snip_lbl])
 
             fav_btn = ctk.CTkButton(
@@ -22476,6 +22615,389 @@ class LibraryDialog(ctk.CTkToplevel):
             )
 
 
+class DeadlineCalculatorDialog(ctk.CTkToplevel):
+    """
+    Калькулятор юридических и процессуальных сроков РФ (v6.4):
+      - 12 готовых пресетов (АПК, ГПК, КАС, ГК РФ, 59-ФЗ, обратный отсчёт до заседания);
+      - Расчёт вперёд (+) или назад (−) в рабочих днях РФ, календарных днях, месяцах и годах;
+      - Автоматический перенос выходного и праздничного дня РФ (ст. 112 ТК РФ) по ст. 193 ГК РФ;
+      - Подстановка рассчитанной даты в 1 клик в «Дедлайн» карточки задачи или срок нового этапа,
+        плюс копирование готового правового обоснования расчёта в системный буфер Windows.
+    """
+
+    UNIT_MAP: tuple[tuple[str, str], ...] = (
+        ("Рабочие дни РФ", "business_days"),
+        ("Календарные дни", "calendar_days"),
+        ("Месяцы", "months"),
+        ("Годы", "years"),
+    )
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        owner: Optional[tk.Misc] = None,
+        initial_date_str: str = "",
+        on_apply_task_deadline: Optional[Callable[[str], None]] = None,
+        on_apply_subtask_deadline: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
+        self.parent_app = parent
+        self.on_apply_task_deadline = on_apply_task_deadline
+        self.on_apply_subtask_deadline = on_apply_subtask_deadline
+        self._active_basis: str = ""
+        self._last_result: Optional[dict[str, Any]] = None
+
+        self.title(f"Калькулятор юридических и процессуальных сроков РФ — v{APP_VERSION}")
+        self.geometry("780x650")
+        self.minsize(720, 600)
+        self.resizable(False, False)
+        self.transient(_own)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._initial_date_str = (initial_date_str or "").strip() or date.today().strftime(DATE_FORMAT_RU)
+        self._build_ui()
+        self._recalculate()
+        self._center_near_parent(_own)
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_amount))
+
+    def _center_near_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        sh = max(620, int(self.winfo_screenheight() or 768))
+        w, h = 780, min(650, sh - 56)
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"{w}x{h}+{max(16, px + (pw - w) // 2)}+{max(12, py + (ph - h) // 2)}")
+
+    def _close(self) -> None:
+        owner = self._owner
+        self.destroy()
+        if owner is not None and owner is not self.parent_app and owner.winfo_exists():
+            try:
+                owner.grab_set()
+                owner.focus_force()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        box = ctk.CTkFrame(
+            self, corner_radius=12, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        box.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        box.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            box,
+            text="  Калькулятор юридических и процессуальных сроков РФ",
+            image=get_ui_icon("scales", "blue", 18),
+            compound="left",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=palette["label_fg"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 2))
+
+        ctk.CTkLabel(
+            box,
+            text="Учитывает выходные и федеральные праздники РФ (ст. 112 ТК РФ) и автоматический перенос по ст. 193 ГК РФ.",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        presets_box = ctk.CTkFrame(
+            box, corner_radius=9, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
+        )
+        presets_box.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 8))
+        for ci in range(3):
+            presets_box.grid_columnconfigure(ci, weight=1)
+
+        ctk.CTkLabel(
+            presets_box,
+            text="БЫСТРЫЕ ЮРИДИЧЕСКИЕ ПРЕСЕТЫ (АПК / ГПК / ГК РФ / 59-ФЗ):",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=palette["muted_text"],
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(6, 4))
+
+        for idx, pspec in enumerate(LEGAL_DEADLINE_PRESETS):
+            r_i = 1 + (idx // 3)
+            c_i = idx % 3
+            btn_p = ctk.CTkButton(
+                presets_box,
+                text=pspec["label"],
+                height=26,
+                corner_radius=7,
+                border_width=1,
+                border_color=("#cbd5e1", "#334155"),
+                fg_color=("#ffffff", "#192436"),
+                hover_color=("#dbeafe", "#22344f"),
+                text_color=("#1e293b", "#e2e8f0"),
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda ps=pspec: self._apply_preset(ps),
+            )
+            btn_p.grid(row=r_i, column=c_i, sticky="ew", padx=(8 if c_i == 0 else 3, 8 if c_i == 2 else 3), pady=(0, 5))
+            attach_tooltip(btn_p, pspec["basis"])
+
+        form = ctk.CTkFrame(box, fg_color="transparent")
+        form.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 6))
+        form.grid_columnconfigure(0, weight=4)
+        form.grid_columnconfigure(1, weight=2)
+        form.grid_columnconfigure(2, weight=2)
+        form.grid_columnconfigure(3, weight=3)
+
+        ctk.CTkLabel(form, text="Исходная дата (ДД.ММ.ГГГГ):", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(form, text="Направление:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ctk.CTkLabel(form, text="Срок (число):", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=2, sticky="w", padx=(8, 0))
+        ctk.CTkLabel(form, text="Единица измерения:", font=ctk.CTkFont(size=11, weight="bold"), text_color=palette["label_fg"]).grid(row=0, column=3, sticky="w", padx=(8, 0))
+
+        dt_in_box = ctk.CTkFrame(form, fg_color="transparent")
+        dt_in_box.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        dt_in_box.grid_columnconfigure(0, weight=1)
+        self.var_start = tk.StringVar(value=self._initial_date_str)
+        self.entry_start = ctk.CTkEntry(dt_in_box, textvariable=self.var_start, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_start.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_start)
+        self.var_start.trace_add("write", lambda *_a: self._recalculate())
+
+        ctk.CTkButton(
+            dt_in_box, text="", image=get_ui_icon("calendar", "blue", 14), width=32, height=32,
+            corner_radius=7, border_width=1, border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            command=self._pick_start_date,
+        ).grid(row=0, column=1, padx=(0, 3))
+
+        ctk.CTkButton(
+            dt_in_box, text="Сег.", width=48, height=32, corner_radius=7, border_width=1,
+            border_color=("#9ecfb6", "#2d5246"), fg_color=("#e7f5ed", "#162923"),
+            hover_color=("#d2edde", "#1e3a30"), text_color=("#166534", "#86efac"),
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=lambda: self.var_start.set(date.today().strftime(DATE_FORMAT_RU)),
+        ).grid(row=0, column=2)
+
+        self.var_dir = tk.StringVar(value="Вперёд (+)")
+        w_dir, _o_dir = create_bordered_option_menu(
+            form, values=["Вперёд (+)", "Назад (− до события)"], variable=self.var_dir,
+            theme_mode=self.parent_app.appearance_mode, height=32,
+            command=lambda _v: self._recalculate(),
+        )
+        w_dir.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(3, 0))
+
+        self.var_amount = tk.StringVar(value="10")
+        self.entry_amount = ctk.CTkEntry(form, textvariable=self.var_amount, height=32, justify="center", fg_color=INPUT_BG, border_color=INPUT_BORDER)
+        self.entry_amount.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(3, 0))
+        self.parent_app._bind_context_menu(self.entry_amount)
+        self.var_amount.trace_add("write", lambda *_a: self._recalculate())
+
+        self._unit_lbl_to_key = dict(self.UNIT_MAP)
+        self._unit_key_to_lbl = {k: lbl for lbl, k in self.UNIT_MAP}
+        self.var_unit = tk.StringVar(value=self.UNIT_MAP[0][0])
+        w_unit, _o_unit = create_bordered_option_menu(
+            form, values=[lbl for lbl, _k in self.UNIT_MAP], variable=self.var_unit,
+            theme_mode=self.parent_app.appearance_mode, height=32,
+            command=lambda _v: self._recalculate(),
+        )
+        w_unit.grid(row=1, column=3, sticky="ew", padx=(8, 0), pady=(3, 0))
+
+        self.var_art193 = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            box,
+            text="Переносить нерабочий / праздничный день РФ на ближайший рабочий день (ст. 193 ГК РФ)",
+            variable=self.var_art193,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["label_fg"],
+            border_width=2,
+            border_color=("#64748b", "#64748b"),
+            command=self._recalculate,
+        ).grid(row=4, column=0, sticky="w", padx=14, pady=(4, 8))
+
+        res_card = ctk.CTkFrame(
+            box, corner_radius=10, border_width=2,
+            fg_color=("#eff6ff", "#13233b"), border_color=("#60a5fa", "#3b82f6"),
+        )
+        res_card.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
+        res_card.grid_columnconfigure(0, weight=1)
+
+        res_top = ctk.CTkFrame(res_card, fg_color="transparent")
+        res_top.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        res_top.grid_columnconfigure(0, weight=1)
+
+        self.lbl_res_date = ctk.CTkLabel(
+            res_top, text="—", font=ctk.CTkFont(size=22, weight="bold"),
+            text_color=("#1e40af", "#93c5fd"), anchor="w",
+        )
+        self.lbl_res_date.grid(row=0, column=0, sticky="w")
+
+        self.lbl_res_badge = ctk.CTkLabel(
+            res_top, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            corner_radius=7, height=24, padx=10,
+            fg_color=("#dbeafe", "#1e3a63"), text_color=("#1e40af", "#bfdbfe"),
+        )
+        self.lbl_res_badge.grid(row=0, column=1, sticky="e")
+
+        self.lbl_res_details = ctk.CTkLabel(
+            res_card, text="", font=ctk.CTkFont(size=12),
+            text_color=palette["label_fg"], anchor="w", justify="left", wraplength=690,
+        )
+        self.lbl_res_details.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.grid(row=6, column=0, sticky="ew", padx=14, pady=(4, 12))
+        btns.grid_columnconfigure(0, weight=1)
+        btns.grid_columnconfigure(1, weight=1)
+
+        self.btn_apply_task = ctk.CTkButton(
+            btns,
+            text="В дедлайн карточки",
+            image=get_ui_icon("check_circle", "white", 15),
+            compound="left",
+            height=36,
+            corner_radius=9,
+            fg_color=("#1e824c", "#1b5e3c"),
+            hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            state="normal" if self.on_apply_task_deadline is not None else "disabled",
+            command=self._apply_to_task,
+        )
+        self.btn_apply_task.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_apply_sub = ctk.CTkButton(
+            btns,
+            text="В срок нового этапа",
+            image=get_ui_icon("subtasks", "blue", 15),
+            compound="left",
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"),
+            hover_color=("#d5e6fa", "#1e314d"),
+            text_color=("#1e40af", "#93c5fd"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            state="normal" if self.on_apply_subtask_deadline is not None else "disabled",
+            command=self._apply_to_subtask,
+        )
+        self.btn_apply_sub.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Копировать расчёт",
+            image=get_ui_icon("copy", "violet", 14),
+            compound="left",
+            width=156,
+            height=36,
+            corner_radius=9,
+            border_width=1,
+            border_color=("#c3afe2", "#473a66"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._copy_summary,
+        ).grid(row=0, column=2, padx=(0, 6))
+
+        ctk.CTkButton(
+            btns, text="Закрыть", width=86, height=36, corner_radius=9,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._close,
+        ).grid(row=0, column=3)
+
+    def _pick_start_date(self) -> None:
+        DatePickerDialog(
+            parent=self.parent_app,
+            initial_date_str=self.var_start.get().strip(),
+            on_select=lambda val: self.var_start.set(val),
+        )
+
+    def _apply_preset(self, pspec: dict[str, Any]) -> None:
+        self._active_basis = str(pspec.get("basis") or "")
+        self.var_amount.set(str(pspec["amount"]))
+        self.var_unit.set(self._unit_key_to_lbl.get(pspec["unit"], self.UNIT_MAP[0][0]))
+        self.var_dir.set("Назад (− до события)" if int(pspec.get("direction", 1)) < 0 else "Вперёд (+)")
+        self._recalculate()
+
+    def _recalculate(self) -> None:
+        raw_start = self.var_start.get().strip()
+        iso_start = parse_date_to_iso(raw_start)
+        if not iso_start:
+            self._last_result = None
+            self.lbl_res_date.configure(text="Проверьте исходную дату")
+            self.lbl_res_badge.configure(text="Формат ДД.ММ.ГГГГ", fg_color=("#fee2e2", "#3b1720"), text_color=("#991b1b", "#fda4af"))
+            self.lbl_res_details.configure(text="Введите корректную дату в формате ДД.ММ.ГГГГ (например, 23.12.2026).")
+            return
+        try:
+            amount_i = int(self.var_amount.get().strip() or "0")
+            if amount_i < 0 or amount_i > 36500:
+                raise ValueError
+        except ValueError:
+            self._last_result = None
+            self.lbl_res_date.configure(text="Проверьте величину срока")
+            self.lbl_res_badge.configure(text="Целое число ≥ 0", fg_color=("#fee2e2", "#3b1720"), text_color=("#991b1b", "#fda4af"))
+            self.lbl_res_details.configure(text="Укажите неотрицательное целое число дней, месяцев или лет.")
+            return
+
+        start_d = datetime.strptime(iso_start, DATE_FORMAT_ISO).date()
+        unit_key = self._unit_lbl_to_key.get(self.var_unit.get(), "business_days")
+        direction = -1 if "Назад" in self.var_dir.get() else 1
+        res = calculate_legal_deadline_ru(
+            start_date=start_d,
+            amount=amount_i,
+            unit=unit_key,
+            direction=direction,
+            rollover_art193=bool(self.var_art193.get()),
+            basis_note=self._active_basis,
+        )
+        self._last_result = res
+        self.lbl_res_date.configure(text=f"{res['final_ru']}  ({res['final_weekday']})")
+
+        c_left = int(res["calendar_days_from_today"])
+        b_left = int(res["business_days_from_today"])
+        if c_left == 0:
+            badge_txt = "Сегодня"
+            b_bg, b_fg = ("#fef3c7", "#3b2c12"), ("#92400e", "#fde68a")
+        elif c_left > 0:
+            badge_txt = f"Через {c_left} кал. дн. ({b_left} раб. дн.)"
+            b_bg, b_fg = ("#dcfce7", "#143326"), ("#166534", "#86efac")
+        else:
+            badge_txt = f"Прошло {abs(c_left)} кал. дн. назад"
+            b_bg, b_fg = ("#fee2e2", "#3b1720"), ("#991b1b", "#fda4af")
+        self.lbl_res_badge.configure(text=badge_txt, fg_color=b_bg, text_color=b_fg)
+        self.lbl_res_details.configure(text=res["summary_text"])
+
+    def _apply_to_task(self) -> None:
+        if self._last_result is None or self.on_apply_task_deadline is None:
+            return
+        self.on_apply_task_deadline(self._last_result["final_ru"])
+        self.parent_app._set_status(f"Дедлайн карточки установлен: {self._last_result['final_ru']} (по калькулятору сроков РФ).")
+        self._close()
+
+    def _apply_to_subtask(self) -> None:
+        if self._last_result is None or self.on_apply_subtask_deadline is None:
+            return
+        self.on_apply_subtask_deadline(self._last_result["final_ru"])
+        self.parent_app._set_status(f"Срок нового этапа установлен: {self._last_result['final_ru']}.")
+        self._close()
+
+    def _copy_summary(self) -> None:
+        if self._last_result is None:
+            return
+        if set_system_clipboard_text(self._last_result["summary_text"], tk_fallback=self.parent_app):
+            self.parent_app._set_status(f"Расчёт срока ({self._last_result['final_ru']}) скопирован в буфер обмена.")
+
+
+
 class CalendarOverviewDialog(ctk.CTkToplevel):
     """
     Интерактивный месячный календарь сроков задач и промежуточных этапов
@@ -22605,7 +23127,26 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
             border_color=("#9ecfb6", "#2d5246"),
             text_color=("#166534", "#86efac"),
             command=self._go_today,
-        ).pack(side="left")
+        ).pack(side="left", padx=(0, 6))
+
+        btn_calc_cal = ctk.CTkButton(
+            nav_group,
+            text="Калькулятор сроков",
+            image=get_ui_icon("scales", "violet", 14),
+            compound="left",
+            width=158,
+            height=32,
+            corner_radius=8,
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            command=lambda: self.parent_app._open_deadline_calculator(owner=self),
+        )
+        btn_calc_cal.pack(side="left")
+        attach_tooltip(btn_calc_cal, "Калькулятор юридических и процессуальных сроков РФ (ст. 191–193 ГК РФ, АПК/ГПК/59-ФЗ)")
 
         # Центральная группа: живые пастельные счётчики событий за открытый месяц
         self.month_kpi_box = ctk.CTkFrame(top_bar, fg_color="transparent")
@@ -27678,10 +28219,34 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#0e7490", "#67e8f9"),
             command=self._open_library_dialog,
         )
-        btn_library.pack(side="left", padx=(0, 4))
+        btn_library.pack(side="left", padx=(0, 3))
         attach_tooltip(
             btn_library,
             "Библиотека документов (единый архив)\nВсе вложения задач + общие документы, полнотекстовый поиск (DOCX/PDF/XLSX), предпросмотр, каталоги и сборка Досье",
+        )
+
+        # 1а-3. Калькулятор юридических и процессуальных сроков РФ (v6.4) — фиолетовая пастель
+        self.btn_deadline_calc = ctk.CTkButton(
+            buttons_box,
+            text="Сроки",
+            image=get_ui_icon("scales", "violet", 15),
+            compound="left",
+            width=80,
+            height=35,
+            corner_radius=9,
+            border_width=1,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#f1ebfa", "#241d36"),
+            hover_color=("#e4d8f7", "#31274a"),
+            border_color=("#c3afe2", "#473a66"),
+            text_color=("#5b21b6", "#d8b4fe"),
+            command=self._open_deadline_calculator,
+        )
+        self.btn_deadline_calc.pack(side="left", padx=(0, 3))
+        attach_tooltip(
+            self.btn_deadline_calc,
+            "Калькулятор юридических и процессуальных сроков РФ\n"
+            "12 пресетов (АПК / ГПК / ГК РФ / 59-ФЗ), перенос праздников РФ по ст. 193 ГК РФ и подстановка срока в карточку или этап",
         )
 
         # 1б. Справочники планера — индиго-пастель (v4.3)
@@ -27701,7 +28266,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#3730a3", "#a5b4fc"),
             command=self._open_directories_dialog,
         )
-        btn_directories.pack(side="left", padx=(0, 4))
+        btn_directories.pack(side="left", padx=(0, 3))
         attach_tooltip(
             btn_directories,
             "Редактор справочников планера\nУправление категориями, статусами, приоритетами, контрагентами/объектами и цветами бейджей",
@@ -27724,7 +28289,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#166534", "#86efac"),
             command=self._open_calendar_dialog,
         )
-        btn_calendar.pack(side="left", padx=(0, 4))
+        btn_calendar.pack(side="left", padx=(0, 3))
         attach_tooltip(
             btn_calendar,
             "Календарь дел и промежуточных сроков\nОбзор дедлайнов задач и этапов по месяцам с учётом выходных и праздников РФ",
@@ -29253,9 +29818,9 @@ class LegalPlannerApp(ctk.CTk):
         attach_tooltip(btn_clear_dl, "Очистить дедлайн задачи")
         self._card_bg_widgets.append(btn_clear_dl)
 
-        # Строка 8: Быстрый срок (компактная полоса на всю ширину)
+        # Строка 8: Быстрый срок (компактная полоса на всю ширину — row=8, ниже Приоритета и Дедлайна в row=7!)
         quick_dates = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
-        quick_dates.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        quick_dates.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self._card_row_frames.append(quick_dates)
 
         lbl_qd = ctk.CTkLabel(
@@ -29875,8 +30440,16 @@ class LegalPlannerApp(ctk.CTk):
         display_lines = max(1, display_lines)
         height_by_lines = 16 + display_lines * 20
         height_by_px = int(round(ypix_logical)) + 22 if ypix_logical > 0 else 0
+        # На компактных экранах ноутбуков (высота окна <= 780 px) мягко ограничиваем потолок,
+        # чтобы при длинном заголовке нижние кнопки карточки оставались полностью видимыми
+        win_h = 0
+        try:
+            win_h = int(self.winfo_height() or 0)
+        except tk.TclError:
+            win_h = 0
+        eff_max = 104 if (0 < win_h <= 780) else TITLE_INPUT_MAX_HEIGHT
         return min(
-            TITLE_INPUT_MAX_HEIGHT,
+            eff_max,
             max(TITLE_INPUT_MIN_HEIGHT, height_by_lines, height_by_px),
         )
 
@@ -35521,6 +36094,18 @@ class LegalPlannerApp(ctk.CTk):
     def _open_calendar_dialog(self) -> None:
         CalendarOverviewDialog(self)
 
+    def _open_deadline_calculator(self, owner: Optional[tk.Misc] = None) -> None:
+        cur_dl = self.entry_deadline.get().strip() if hasattr(self, "entry_deadline") else ""
+        DeadlineCalculatorDialog(
+            parent=self,
+            owner=owner,
+            initial_date_str=cur_dl,
+            on_apply_task_deadline=self._set_deadline_text,
+            on_apply_subtask_deadline=(
+                self._set_new_subtask_deadline if self.current_task_id is not None else None
+            ),
+        )
+
     def _open_morning_briefing(self) -> None:
         MorningBriefingDialog(self)
 
@@ -35605,9 +36190,11 @@ class LegalPlannerApp(ctk.CTk):
         if existing is not None and existing.winfo_exists():
             try:
                 existing.deiconify()
+                existing._maximize_library_window()
                 existing.lift()
                 existing.focus_force()
                 existing._reload_all(preserve_selection=True)
+                existing.after(90, lambda: existing._autofit_columns(force=True))
                 return
             except tk.TclError:
                 pass

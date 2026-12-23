@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import calendar
 import concurrent.futures
 import csv
 import difflib
@@ -48,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.3"
+APP_VERSION: str = "6.4"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -3301,6 +3302,139 @@ def count_business_days_ru(start_date: date, end_date: date) -> int:
         if not is_ru_non_working_day(cur):
             count += step
     return count
+
+RU_WEEKDAY_NAMES_FULL: tuple[str, ...] = (
+    "понедельник",
+    "вторник",
+    "среда",
+    "четверг",
+    "пятница",
+    "суббота",
+    "воскресенье",
+)
+
+# Популярные процессуальные и договорные сроки РФ (v6.4)
+LEGAL_DEADLINE_PRESETS: tuple[dict[str, Any], ...] = (
+    {"label": "Претензия АПК (30 к.д.)", "amount": 30, "unit": "calendar_days", "direction": 1, "basis": "ч. 5 ст. 4 АПК РФ — досудебный претензионный порядок (30 календарных дней)"},
+    {"label": "Ответ 59-ФЗ (30 к.д.)", "amount": 30, "unit": "calendar_days", "direction": 1, "basis": "ч. 1 ст. 12 ФЗ № 59-ФЗ — рассмотрение обращения (30 календарных дней)"},
+    {"label": "Апелляция АПК/ГПК (1 мес.)", "amount": 1, "unit": "months", "direction": 1, "basis": "ч. 1 ст. 259 АПК РФ / ч. 2 ст. 321 ГПК РФ — апелляционное обжалование (1 месяц)"},
+    {"label": "Кассация АПК (2 мес.)", "amount": 2, "unit": "months", "direction": 1, "basis": "ч. 1 ст. 276 АПК РФ — кассационная жалоба в арбитражный суд округа (2 месяца)"},
+    {"label": "Кассация ГПК (3 мес.)", "amount": 3, "unit": "months", "direction": 1, "basis": "ч. 1 ст. 376.1 ГПК РФ — кассационная жалоба в СОЮ (3 месяца)"},
+    {"label": "Частная жалоба (15 р.д.)", "amount": 15, "unit": "business_days", "direction": 1, "basis": "ст. 332 ГПК РФ — частная жалоба на определение суда (15 рабочих дней)"},
+    {"label": "Замечания на протокол (5 р.д.)", "amount": 5, "unit": "business_days", "direction": 1, "basis": "ст. 155 АПК РФ / ст. 231 ГПК РФ — замечания на протокол (5 рабочих дней)"},
+    {"label": "Отзыв / ходатайство (5 р.д.)", "amount": 5, "unit": "business_days", "direction": 1, "basis": "ст. 131 АПК РФ — подготовка и направление отзыва / документов (5 рабочих дней)"},
+    {"label": "Ответ на требование (10 р.д.)", "amount": 10, "unit": "business_days", "direction": 1, "basis": "10 рабочих дней по календарю РФ (ответ на запрос / требование)"},
+    {"label": "Протокол разногласий (30 к.д.)", "amount": 30, "unit": "calendar_days", "direction": 1, "basis": "ст. 445 ГК РФ — рассмотрение оферты / протокола разногласий (30 календарных дней)"},
+    {"label": "За 5 р.д. до заседания", "amount": 5, "unit": "business_days", "direction": -1, "basis": "Обратный расчёт: за 5 рабочих дней до судебного заседания / события"},
+    {"label": "Исковая давность (3 года)", "amount": 3, "unit": "years", "direction": 1, "basis": "ч. 1 ст. 196 ГК РФ — общий срок исковой давности (3 года)"},
+)
+
+
+def _shift_months_clamped(base_day: date, delta_months: int) -> date:
+    """Смещает дату на delta_months месяцев с точным учётом конца месяца (ст. 192 ГК РФ)."""
+    total_m = (base_day.year * 12 + (base_day.month - 1)) + int(delta_months)
+    ny = total_m // 12
+    nm = (total_m % 12) + 1
+    last_dom = calendar.monthrange(ny, nm)[1]
+    nd = min(base_day.day, last_dom)
+    return date(ny, nm, nd)
+
+
+def calculate_legal_deadline_ru(
+    start_date: date,
+    amount: int,
+    unit: str = "business_days",
+    direction: int = 1,
+    rollover_art193: bool = True,
+    basis_note: str = "",
+    today: Optional[date] = None,
+) -> dict[str, Any]:
+    """
+    Вычисляет юридический / процессуальный срок по правилам ст. 191–193 ГК РФ, АПК/ГПК/КАС РФ
+    и производственного календаря праздников РФ (ст. 112 ТК РФ) (v6.4).
+    """
+    n = max(0, int(amount))
+    sgn = -1 if int(direction) < 0 else 1
+    u = str(unit or "business_days").strip().lower()
+    if u not in ("business_days", "calendar_days", "months", "years"):
+        u = "business_days"
+    ref_today = today if today is not None else date.today()
+
+    if n == 0:
+        raw_end = start_date
+    elif u == "business_days":
+        raw_end = add_business_days_ru(start_date, sgn * n)
+    elif u == "calendar_days":
+        raw_end = start_date + timedelta(days=sgn * n)
+    elif u == "months":
+        raw_end = _shift_months_clamped(start_date, sgn * n)
+    else:
+        raw_end = _shift_months_clamped(start_date, sgn * n * 12)
+
+    final_end = raw_end
+    rolled_over = False
+    if rollover_art193 and is_ru_non_working_day(final_end):
+        step = 1 if sgn > 0 else -1
+        while is_ru_non_working_day(final_end):
+            final_end = final_end + timedelta(days=step)
+        rolled_over = (final_end != raw_end)
+
+    cal_from_today = (final_end - ref_today).days
+    biz_from_today = count_business_days_ru(ref_today, final_end)
+    cal_span = abs((final_end - start_date).days)
+    biz_span = abs(count_business_days_ru(start_date, final_end))
+
+    unit_labels = {
+        "business_days": "раб. дн. РФ",
+        "calendar_days": "кал. дн.",
+        "months": "мес.",
+        "years": "г. / лет",
+    }
+    dir_txt = "+" if sgn > 0 else "−"
+    start_ru = start_date.strftime(DATE_FORMAT_RU)
+    raw_ru = raw_end.strftime(DATE_FORMAT_RU)
+    final_ru = final_end.strftime(DATE_FORMAT_RU)
+    weekday_final = RU_WEEKDAY_NAMES_FULL[final_end.weekday()]
+    weekday_raw = RU_WEEKDAY_NAMES_FULL[raw_end.weekday()]
+
+    lines: list[str] = [
+        f"Расчёт срока: {final_ru} ({weekday_final})",
+        f"Исходная дата: {start_ru} | Период: {dir_txt}{n} {unit_labels[u]}",
+    ]
+    if basis_note and basis_note.strip():
+        lines.append(f"Основание: {basis_note.strip()}")
+    if rolled_over:
+        if sgn > 0:
+            lines.append(
+                f"Перенос по ст. 193 ГК РФ: {raw_ru} ({weekday_raw} — нерабочий/праздничный день РФ) → {final_ru} ({weekday_final})."
+            )
+        else:
+            lines.append(
+                f"Корректировка на рабочий день: {raw_ru} ({weekday_raw} — нерабочий/праздничный день РФ) → {final_ru} ({weekday_final})."
+            )
+    else:
+        lines.append("Перенос не потребовался (итоговая дата — рабочий день по календарю РФ).")
+    lines.append(
+        f"Длительность интервала: {cal_span} кал. дн. / {biz_span} раб. дн. РФ."
+    )
+
+    return {
+        "start_date": start_date,
+        "start_ru": start_ru,
+        "raw_end_date": raw_end,
+        "raw_end_ru": raw_ru,
+        "raw_weekday": weekday_raw,
+        "final_date": final_end,
+        "final_ru": final_ru,
+        "final_iso": final_end.strftime(DATE_FORMAT_ISO),
+        "final_weekday": weekday_final,
+        "rolled_over": rolled_over,
+        "calendar_days_span": cal_span,
+        "business_days_span": biz_span,
+        "calendar_days_from_today": cal_from_today,
+        "business_days_from_today": biz_from_today,
+        "summary_text": "\n".join(lines),
+    }
 
 
 def extract_date_iso(value: Optional[str]) -> str:

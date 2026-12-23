@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=6.3"
+if not defined APP_VERSION set "APP_VERSION=6.4"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="6.4" goto :write_v64_msg
 if "%APP_VERSION%"=="6.3" goto :write_v63_msg
 if "%APP_VERSION%"=="6.2" goto :write_v62_msg
 if "%APP_VERSION%"=="6.1" goto :write_v61_msg
@@ -118,6 +119,16 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v64_msg
+echo Release v6.4: Fix hidden Priority/Deadline row in Task Card, Library fullscreen + auto-fit columns, Legal Deadline Calculator RF and clean showcase README> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v6.4:>> "%COMMIT_MSG_FILE%"
+echo - fix(card,layout): move quick_dates strip from row 7 to row 8 in card_meta_frame so Priority dropdown and Deadline input/calendar/clear controls in row 7 are never overlapped>> "%COMMIT_MSG_FILE%"
+echo - feat(library,ui): open LibraryDialog maximized by default, add content-based auto-fit for all 3 columns (_autofit_columns, _compute_autofit_sash_positions), toolbar "Автоширина" button, 46-char shelf labels and dynamic card wraplengths>> "%COMMIT_MSG_FILE%"
+echo - feat(deadlines,legal): add RF Legal/Procedural Deadline Calculator (calculate_legal_deadline_ru, 12 APK/GPK/GK/59-FZ presets, art. 193 GK RF holiday rollover, DeadlineCalculatorDialog accessible from top toolbar button and Calendar)>> "%COMMIT_MSG_FILE%"
+echo - docs(readme,release): rewrite README.md into clean structured project showcase (removing version changelog walls), bump APP_VERSION to 6.4, update build_exe.bat, publish_github.bat, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v63_msg
