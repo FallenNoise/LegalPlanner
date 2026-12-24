@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.5"
+APP_VERSION: str = "6.6"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -6910,7 +6910,8 @@ class DatabaseManager:
 
         Допустимые значения dashboard_filter:
             - "all"        : без дополнительного среза дашборда
-            - "active"     : «Все в работе» (status != 'Выполнена')
+            - "active"     : «Всего» — все незавершённые задачи (status != 'Выполнена')
+            - "in_progress": «В работе» (status == 'В работе')
             - "burning"    : «Горит (<= 3 дн.)» (не выполнена, дедлайн от 0 до 3 дней включительно)
             - "overdue"    : «Просрочено» (не выполнена, дедлайн < сегодня)
             - "procedural" : «Процессуальный срок» (не выполнена, критический приоритет)
@@ -6961,6 +6962,9 @@ class DatabaseManager:
         if dashboard_filter == "active":
             where_clauses.append("t.status != ?")
             params.append(STATUS_COMPLETED)
+        elif dashboard_filter == "in_progress":
+            where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
+            params.append(STATUS_IN_PROGRESS.casefold())
         elif dashboard_filter == "overdue":
             where_clauses.append("t.status != ? AND t.deadline != '' AND t.deadline < ?")
             params.extend([STATUS_COMPLETED, today_iso])
@@ -7050,6 +7054,7 @@ class DatabaseManager:
             SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status != ? THEN 1 ELSE 0 END) AS active,
+                SUM(CASE WHEN PY_LOWER(COALESCE(status, '')) = ? THEN 1 ELSE 0 END) AS in_progress,
                 SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed,
                 SUM(
                     CASE WHEN status != ? AND deadline != '' AND deadline >= ? AND deadline <= ?
@@ -7084,6 +7089,7 @@ class DatabaseManager:
         """
         params = (
             STATUS_COMPLETED,
+            STATUS_IN_PROGRESS.casefold(),
             STATUS_COMPLETED,
             STATUS_COMPLETED,
             today_iso,
@@ -7103,6 +7109,7 @@ class DatabaseManager:
             return {
                 "total": int(row["total"] or 0),
                 "active": int(row["active"] or 0),
+                "in_progress": int(row["in_progress"] or 0),
                 "completed": int(row["completed"] or 0),
                 "burning": int(row["burning"] or 0),
                 "overdue": int(row["overdue"] or 0),
@@ -13305,18 +13312,18 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             margin-bottom: 16px;
         }}
         .kpi-card {{
-            border: 1px solid #e2e8f0;
-            border-top: 3px solid #2563eb;
+            border: 1.5px solid #475569;
+            border-top: 5px solid #0f172a;
             border-radius: 8px;
-            padding: 9px 12px;
-            background: #f8fafc;
+            padding: 9px 11px;
+            background: #e4e9f0;
         }}
         .kpi-card .kpi-label {{
-            font-size: 10px;
+            font-size: 9.5px;
             font-weight: 700;
-            color: #64748b;
+            color: #1e293b;
             text-transform: uppercase;
-            letter-spacing: 0.45px;
+            letter-spacing: 0.4px;
         }}
         .kpi-card .kpi-val {{
             font-size: 20px;
@@ -13324,22 +13331,33 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             margin-top: 2px;
             color: #0f172a;
         }}
-        .kpi-warn {{ border-top-color: #d97706; }}
-        .kpi-warn .kpi-val {{ color: #b45309; }}
-        .kpi-danger {{ border-top-color: #dc2626; }}
+        .kpi-inprog {{ background: #cfe3ff; border-color: #2563eb; border-top-color: #1d4ed8; }}
+        .kpi-inprog .kpi-label {{ color: #1e3a8a; }}
+        .kpi-inprog .kpi-val {{ color: #1d4ed8; }}
+        .kpi-warn {{ background: #ffd6db; border-color: #dc2626; border-top-color: #b91c1c; }}
+        .kpi-warn .kpi-label {{ color: #881337; }}
+        .kpi-warn .kpi-val {{ color: #b91c1c; }}
+        .kpi-danger {{ background: #ffd6db; border-color: #dc2626; border-top-color: #b91c1c; }}
+        .kpi-danger .kpi-label {{ color: #881337; }}
         .kpi-danger .kpi-val {{ color: #b91c1c; }}
-        .kpi-crit {{ border-top-color: #7c3aed; }}
+        .kpi-crit {{ background: #ead8ff; border-color: #7c3aed; border-top-color: #6d28d9; }}
+        .kpi-crit .kpi-label {{ color: #4c1d95; }}
         .kpi-crit .kpi-val {{ color: #6d28d9; }}
-        .kpi-info {{ border-top-color: #0891b2; }}
-        .kpi-info .kpi-val {{ color: #0e7490; }}
-        .kpi-wait {{ border-top-color: #ea580c; }}
-        .kpi-wait .kpi-val {{ color: #c2410c; }}
-        .kpi-frozen {{ border-top-color: #0284c7; }}
-        .kpi-frozen .kpi-val {{ color: #0369a1; }}
-        .kpi-postponed {{ border-top-color: #64748b; }}
-        .kpi-postponed .kpi-val {{ color: #475569; }}
-        .kpi-done {{ border-top-color: #16a34a; }}
-        .kpi-done .kpi-val {{ color: #15803d; }}
+        .kpi-info {{ background: #c2f4f8; border-color: #0891b2; border-top-color: #0b647d; }}
+        .kpi-info .kpi-label {{ color: #164e63; }}
+        .kpi-info .kpi-val {{ color: #0b647d; }}
+        .kpi-wait {{ background: #ffefb0; border-color: #d97706; border-top-color: #92400e; }}
+        .kpi-wait .kpi-label {{ color: #78350f; }}
+        .kpi-wait .kpi-val {{ color: #92400e; }}
+        .kpi-frozen {{ background: #c2f4f8; border-color: #0891b2; border-top-color: #0b647d; }}
+        .kpi-frozen .kpi-label {{ color: #164e63; }}
+        .kpi-frozen .kpi-val {{ color: #0b647d; }}
+        .kpi-postponed {{ background: #efe3d5; border-color: #9a6f47; border-top-color: #6b4423; }}
+        .kpi-postponed .kpi-label {{ color: #4a2e16; }}
+        .kpi-postponed .kpi-val {{ color: #6b4423; }}
+        .kpi-done {{ background: #c6f6d5; border-color: #16a34a; border-top-color: #166534; }}
+        .kpi-done .kpi-label {{ color: #14532d; }}
+        .kpi-done .kpi-val {{ color: #166534; }}
         table {{
             width: 100%;
             border-collapse: collapse;
@@ -13484,16 +13502,16 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
 
         <div class="kpi-grid">
             <div class="kpi-card">
-                <div class="kpi-label">Всего в работе</div>
+                <div class="kpi-label">Всего</div>
                 <div class="kpi-val">{stats['active']}</div>
+            </div>
+            <div class="kpi-card kpi-inprog">
+                <div class="kpi-label">В работе</div>
+                <div class="kpi-val">{stats['in_progress']}</div>
             </div>
             <div class="kpi-card kpi-warn">
                 <div class="kpi-label">Горит (&le; 3 дн.)</div>
                 <div class="kpi-val">{stats['burning']}</div>
-            </div>
-            <div class="kpi-card kpi-danger">
-                <div class="kpi-label">Просрочено</div>
-                <div class="kpi-val">{stats['overdue']}</div>
             </div>
             <div class="kpi-card kpi-crit">
                 <div class="kpi-label">Процессуальный срок</div>

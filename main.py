@@ -27374,11 +27374,11 @@ class DashboardCard(ctk.CTkFrame):
         # Верхняя цветная акцентная полоска
         self.accent_bar = ctk.CTkFrame(
             self,
-            height=4,
-            corner_radius=2,
+            height=6,
+            corner_radius=3,
             fg_color=accent_color,
         )
-        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(7, 4))
+        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 4))
 
         self.lbl_title = ctk.CTkLabel(
             self,
@@ -27423,34 +27423,36 @@ class DashboardCard(ctk.CTkFrame):
         p_cfg = self.pastel_style.get(mode_key) if self.pastel_style else None
         t_cfg = self._theme_tint
 
-        if t_cfg:
-            if self.is_active:
-                bg = t_cfg["active"]
-                border = accent_hex
-                bw = 2
-            elif self._is_hovered:
-                bg = t_cfg["hover"]
-                border = accent_hex
-                bw = 1
-            else:
-                bg = t_cfg["bg"]
-                border = t_cfg["border"]
-                bw = 1
-            title_fg = t_cfg["title"]
-        elif p_cfg:
+        # Индивидуальный цвет каждой KPI-плитки всегда приоритетнее общего theme_tint,
+        # чтобы статусы оставались яркими и чётко различимыми во всех 24 темах (вкл. праздничные)
+        if p_cfg:
             if self.is_active:
                 bg = p_cfg["active_bg"]
                 border = accent_hex
-                bw = 2
+                bw = 3
             elif self._is_hovered:
                 bg = p_cfg["hover_bg"]
                 border = accent_hex
-                bw = 1
+                bw = 2
             else:
                 bg = p_cfg["bg"]
                 border = p_cfg["border"]
-                bw = 1
+                bw = 2
             title_fg = p_cfg["title_fg"]
+        elif t_cfg:
+            if self.is_active:
+                bg = t_cfg["active"]
+                border = accent_hex
+                bw = 3
+            elif self._is_hovered:
+                bg = t_cfg["hover"]
+                border = accent_hex
+                bw = 2
+            else:
+                bg = t_cfg["bg"]
+                border = t_cfg["border"]
+                bw = 2
+            title_fg = t_cfg["title"]
         else:
             if self.is_active:
                 bg = palette["card_active_bg"]
@@ -28476,81 +28478,81 @@ class LegalPlannerApp(ctk.CTk):
         card_specs = [
             (
                 "active",
-                "Все в работе",
+                "Всего",
+                ("#0f172a", "#f8fafc"),
+                {
+                    "Light": {"bg": "#e4e9f0", "hover_bg": "#d5dde8", "active_bg": "#c7d2e0", "border": "#475569", "title_fg": "#1e293b"},
+                    "Dark":  {"bg": "#232a36", "hover_bg": "#2e3746", "active_bg": "#394456", "border": "#94a3b8", "title_fg": "#e2e8f0"},
+                },
+            ),
+            (
+                "in_progress",
+                "В работе",
                 ("#1d4ed8", "#60a5fa"),
                 {
-                    "Light": {"bg": "#eef4fc", "hover_bg": "#e3eefb", "active_bg": "#dce9fa", "border": "#b4cbe8", "title_fg": "#3b5270"},
-                    "Dark":  {"bg": "#162234", "hover_bg": "#1d2d44", "active_bg": "#1d314d", "border": "#2c4466", "title_fg": "#94a9c7"},
+                    "Light": {"bg": "#cfe3ff", "hover_bg": "#b8d6ff", "active_bg": "#a1c8ff", "border": "#2563eb", "title_fg": "#1e3a8a"},
+                    "Dark":  {"bg": "#112b57", "hover_bg": "#173973", "active_bg": "#1e478c", "border": "#60a5fa", "title_fg": "#bfdbfe"},
                 },
             ),
             (
                 "burning",
                 "Горит (<= 3 дн.)",
-                ("#b45309", "#fbbf24"),
+                ("#b91c1c", "#fb7185"),
                 {
-                    "Light": {"bg": "#fbf3e4", "hover_bg": "#f7e9ce", "active_bg": "#f5e3be", "border": "#e2c89d", "title_fg": "#5c4728"},
-                    "Dark":  {"bg": "#2a2216", "hover_bg": "#372c1d", "active_bg": "#3d301c", "border": "#54422a", "title_fg": "#b8a88a"},
-                },
-            ),
-            (
-                "overdue",
-                "Просрочено",
-                ("#be123c", "#fda4af"),
-                {
-                    "Light": {"bg": "#fcecef", "hover_bg": "#f9dde2", "active_bg": "#f7d0d8", "border": "#e6b5be", "title_fg": "#6b3844"},
-                    "Dark":  {"bg": "#2e171f", "hover_bg": "#3c1e28", "active_bg": "#431e2b", "border": "#5e2d3e", "title_fg": "#c49ca7"},
+                    "Light": {"bg": "#ffd6db", "hover_bg": "#ffc2ca", "active_bg": "#ffadb8", "border": "#dc2626", "title_fg": "#881337"},
+                    "Dark":  {"bg": "#47141f", "hover_bg": "#5c1b29", "active_bg": "#702233", "border": "#f87171", "title_fg": "#fecdd3"},
                 },
             ),
             (
                 "procedural",
                 "Процессуальный срок",
-                ("#6d28d9", "#c4b5fd"),
+                ("#6d28d9", "#c084fc"),
                 {
-                    "Light": {"bg": "#f3eefb", "hover_bg": "#e9dff8", "active_bg": "#e2d4f6", "border": "#cab8e6", "title_fg": "#53416e"},
-                    "Dark":  {"bg": "#231c34", "hover_bg": "#2e2545", "active_bg": "#33274e", "border": "#463966", "title_fg": "#aba1c7"},
+                    "Light": {"bg": "#ead8ff", "hover_bg": "#dfc2ff", "active_bg": "#d3abff", "border": "#7c3aed", "title_fg": "#4c1d95"},
+                    "Dark":  {"bg": "#2e164f", "hover_bg": "#3c1d66", "active_bg": "#4a247d", "border": "#a78bfa", "title_fg": "#e9d5ff"},
                 },
             ),
             (
                 "waiting",
                 "Ожидание ответа",
-                ("#c2410c", "#fdba74"),
+                ("#92400e", "#fbbf24"),
                 {
-                    "Light": {"bg": "#fdf1e6", "hover_bg": "#fae3cf", "active_bg": "#f7d7ba", "border": "#e5b892", "title_fg": "#6e3b18"},
-                    "Dark":  {"bg": "#2e1e15", "hover_bg": "#3c271b", "active_bg": "#452c1c", "border": "#5e3d28", "title_fg": "#d6b092"},
+                    "Light": {"bg": "#ffefb0", "hover_bg": "#ffe587", "active_bg": "#ffdc5e", "border": "#d97706", "title_fg": "#78350f"},
+                    "Dark":  {"bg": "#423009", "hover_bg": "#573f0d", "active_bg": "#6b4d11", "border": "#fbbf24", "title_fg": "#fde68a"},
                 },
             ),
             (
                 "frozen",
                 "Заморожена",
-                ("#0284c7", "#38bdf8"),
+                ("#0b647d", "#22d3ee"),
                 {
-                    "Light": {"bg": "#e7f4fc", "hover_bg": "#d6ecfa", "active_bg": "#c5e4f8", "border": "#96c7e8", "title_fg": "#214e6e"},
-                    "Dark":  {"bg": "#112638", "hover_bg": "#17344c", "active_bg": "#1a3c57", "border": "#2a5678", "title_fg": "#8ec2e6"},
+                    "Light": {"bg": "#c2f4f8", "hover_bg": "#a6edf3", "active_bg": "#89e5ee", "border": "#0891b2", "title_fg": "#164e63"},
+                    "Dark":  {"bg": "#0b3542", "hover_bg": "#104657", "active_bg": "#15576b", "border": "#22d3ee", "title_fg": "#a5f3fc"},
                 },
             ),
             (
                 "postponed",
                 "Отложена",
-                ("#475569", "#cbd5e1"),
+                ("#6b4423", "#d6b08c"),
                 {
-                    "Light": {"bg": "#f1f5f9", "hover_bg": "#e2e8f0", "active_bg": "#d5dde8", "border": "#b8c4d4", "title_fg": "#475569"},
-                    "Dark":  {"bg": "#1d2432", "hover_bg": "#263042", "active_bg": "#2d394f", "border": "#414e66", "title_fg": "#9fb0c9"},
+                    "Light": {"bg": "#efe3d5", "hover_bg": "#e4d2bd", "active_bg": "#d8c1a6", "border": "#9a6f47", "title_fg": "#4a2e16"},
+                    "Dark":  {"bg": "#33251c", "hover_bg": "#423125", "active_bg": "#523d2e", "border": "#b58b63", "title_fg": "#e8d0b8"},
                 },
             ),
             (
                 "completed",
                 "Выполнено",
-                ("#15803d", "#86efac"),
+                ("#166534", "#4ade80"),
                 {
-                    "Light": {"bg": "#ebf6f0", "hover_bg": "#ddf0e6", "active_bg": "#d1ecdd", "border": "#a6d4bc", "title_fg": "#375946"},
-                    "Dark":  {"bg": "#152821", "hover_bg": "#1c362c", "active_bg": "#1d3b30", "border": "#2c5244", "title_fg": "#8fb8a3"},
+                    "Light": {"bg": "#c6f6d5", "hover_bg": "#abefc0", "active_bg": "#8fe8ab", "border": "#16a34a", "title_fg": "#14532d"},
+                    "Dark":  {"bg": "#0f3822", "hover_bg": "#144a2e", "active_bg": "#195c3a", "border": "#4ade80", "title_fg": "#bbf7d0"},
                 },
             ),
         ]
         kpi_tooltips = {
-            "active": "Фильтр: Все в работе\nПоказать все незавершённые задачи (повторный клик снимает фильтр)",
+            "active": "Фильтр: Всего\nПоказать все незавершённые задачи (повторный клик снимает фильтр)",
+            "in_progress": "Фильтр: В работе\nПоказать все задачи со статусом «В работе» (повторный клик снимает фильтр)",
             "burning": "Фильтр: Горит (≤ 3 дн.)\nПоказать задачи, срок исполнения которых наступает сегодня или в ближайшие 3 дня",
-            "overdue": "Фильтр: Просрочено\nПоказать активные задачи с истёкшим сроком исполнения",
             "procedural": "Фильтр: Процессуальный срок\nПоказать задачи с критическим процессуальным приоритетом",
             "waiting": "Фильтр: Ожидание ответа\nПоказать дела, по которым ожидается ответ ведомства или контрагента",
             "frozen": "Фильтр: Заморожена\nПоказать временно приостановленные (замороженные) дела",
@@ -32187,7 +32189,7 @@ class LegalPlannerApp(ctk.CTk):
             self.task_view_mode = "Активные"
             self.seg_view_mode.set("Активные")
             self.var_filter_status.set(STATUS_IN_PROGRESS)
-            if self.active_dashboard_filter in ("completed", "approval", "waiting", "frozen", "postponed"):
+            if self.active_dashboard_filter in ("completed", "in_progress", "approval", "waiting", "frozen", "postponed"):
                 self.active_dashboard_filter = "all"
             self._set_status("Режим концентрации включён: показаны только задачи со статусом «В работе».")
         else:
@@ -32269,7 +32271,7 @@ class LegalPlannerApp(ctk.CTk):
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
 
-            if filter_key in ("completed", "approval", "waiting", "frozen", "postponed"):
+            if filter_key in ("completed", "in_progress", "approval", "waiting", "frozen", "postponed"):
                 if self.focus_mode:
                     self.focus_mode = False
                     self._pre_focus_state = None
@@ -32673,7 +32675,8 @@ class LegalPlannerApp(ctk.CTk):
     def _update_registry_header_labels(self) -> None:
         slice_names = {
             "all": "",
-            "active": "Срез: Все в работе",
+            "active": "Срез: Всего",
+            "in_progress": "Срез: В работе",
             "burning": "Срез: Горит (<= 3 дн.)",
             "overdue": "Срез: Просрочено",
             "procedural": "Срез: Процессуальный срок",
@@ -35689,7 +35692,8 @@ class LegalPlannerApp(ctk.CTk):
     def _build_filter_summary(self) -> str:
         parts: list[str] = []
         slice_labels = {
-            "active": "Все в работе",
+            "active": "Всего",
+            "in_progress": "В работе",
             "burning": "Горит (<= 3 дн.)",
             "overdue": "Просрочено",
             "procedural": "Процессуальный срок",
