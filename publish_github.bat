@@ -124,12 +124,13 @@ echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v66_msg
-echo Release v6.6: Updated KPI Dashboard ("Всего" and "В работе" first) and high-contrast 8-tile palette across all 24 themes> "%COMMIT_MSG_FILE%"
+echo Release v6.6: Updated KPI Dashboard ("Всего" and "В работе" first), vivid 8-tile palette and high-contrast dropdown/context menu selection across all 24 themes> "%COMMIT_MSG_FILE%"
 echo.>> "%COMMIT_MSG_FILE%"
 echo Изменения релиза v6.6:>> "%COMMIT_MSG_FILE%"
 echo - feat(dashboard,db): add in_progress counter to get_dashboard_stats() and case-insensitive PY_LOWER dashboard_filter="in_progress" to get_tasks(), preserving overdue metric for Morning Briefing and Excel>> "%COMMIT_MSG_FILE%"
 echo - feat(ui,dashboard): rename first KPI card to "Всего" (all non-completed tasks), replace "Просрочено" card with "В работе" (tasks with status "В работе") placed directly after "Всего", and synchronize slice labels and HTML report KPI strip>> "%COMMIT_MSG_FILE%"
 echo - style(dashboard,themes): give all 8 KPI tiles distinct high-contrast hues (slate/blue/crimson/purple/gold/cyan/bronze/emerald) preserved across all 24 themes including festive ones, with 6px accent bar and 2px/3px borders>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,menus): enforce high-contrast hover/selection colors (#1d4ed8/#2563eb bg + #ffffff activeforeground) on all CTkOptionMenu dropdowns (apply_option_menu_dropdown_style + pre-open sync) and tk.Menu context menus across all 24 light and dark themes>> "%COMMIT_MSG_FILE%"
 echo - chore(release): bump APP_VERSION to 6.6, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 

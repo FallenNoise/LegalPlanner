@@ -220,12 +220,13 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "opt_btn_hover": "#2f4260",
         "opt_text": "#e6edf3",
         "opt_border": "#2f3f59",
-        "opt_dropdown_fg": "#182233",
-        "opt_dropdown_hover": "#23467a",
-        "opt_dropdown_text": "#f8fafc",
-        "menu_bg": "#182233",
-        "menu_fg": "#e6edf3",
-        "menu_active_bg": "#23467a",
+        "opt_dropdown_fg": "#162032",
+        "opt_dropdown_hover": "#2563eb",
+        "opt_dropdown_text": "#f1f5f9",
+        "opt_dropdown_active_fg": "#ffffff",
+        "menu_bg": "#162032",
+        "menu_fg": "#f1f5f9",
+        "menu_active_bg": "#2563eb",
         "menu_active_fg": "#ffffff",
     },
     "Light": {
@@ -279,12 +280,13 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
         "opt_text": "#0f172a",
         "opt_border": "#b2c3d9",
         "opt_dropdown_fg": "#ffffff",
-        "opt_dropdown_hover": "#e8f1fc",
+        "opt_dropdown_hover": "#1d4ed8",
         "opt_dropdown_text": "#0f172a",
+        "opt_dropdown_active_fg": "#ffffff",
         "menu_bg": "#ffffff",
         "menu_fg": "#0f172a",
-        "menu_active_bg": "#d5e6fc",
-        "menu_active_fg": "#0f295c",
+        "menu_active_bg": "#1d4ed8",
+        "menu_active_fg": "#ffffff",
     },
 }
 
@@ -3944,8 +3946,9 @@ def _make_dark_palette(
         "scroll_bg": scroll_bg, "log_bg": item_bg, "item_bg": item_bg,
         "item_border": surf_bd, "opt_fg": item_bg, "opt_btn": opt_btn,
         "opt_btn_hover": opt_hov, "opt_border": inp_bd,
-        "opt_dropdown_fg": card_bg, "opt_dropdown_hover": sel_bg,
-        "menu_bg": card_bg, "menu_active_bg": sel_bg,
+        "opt_dropdown_fg": card_bg, "opt_dropdown_hover": "#2563eb",
+        "opt_dropdown_text": "#f8fafc", "opt_dropdown_active_fg": "#ffffff",
+        "menu_bg": card_bg, "menu_active_bg": "#2563eb", "menu_active_fg": "#ffffff",
     }
 
 
@@ -3967,8 +3970,9 @@ def _make_light_palette(
         "log_bg": "#ffffff", "item_bg": "#ffffff", "item_border": surf_bd,
         "opt_fg": "#ffffff", "opt_btn": opt_btn, "opt_btn_hover": opt_hov,
         "opt_border": inp_bd, "opt_dropdown_fg": "#ffffff",
-        "opt_dropdown_hover": card_hov, "menu_bg": "#ffffff",
-        "menu_active_bg": sel_bg, "menu_active_fg": sel_fg,
+        "opt_dropdown_hover": "#1d4ed8", "opt_dropdown_text": "#0f172a",
+        "opt_dropdown_active_fg": "#ffffff", "menu_bg": "#ffffff",
+        "menu_active_bg": "#1d4ed8", "menu_active_fg": "#ffffff",
     }
 
 
@@ -5231,6 +5235,72 @@ def apply_rich_format_action(
     return True
 
 
+def apply_option_menu_dropdown_style(opt: Any, palette: dict[str, str]) -> None:
+    """
+    Принудительно задаёт контрастную палитру выпадающего меню CTkOptionMenu (вкл. activeforeground
+    на внутреннем tk.Menu _dropdown_menu), устраняя баг CustomTkinter/Windows с нечитаемым
+    белым текстом на светлом фоне выделенной строки во всех светлых и тёмных темах (v6.6).
+    """
+    dd_bg = str(palette.get("opt_dropdown_fg") or "#ffffff")
+    dd_fg = str(palette.get("opt_dropdown_text") or "#0f172a")
+    dd_hov = str(palette.get("opt_dropdown_hover") or "#1d4ed8")
+    dd_act_fg = str(palette.get("opt_dropdown_active_fg") or "#ffffff")
+
+    try:
+        opt.configure(
+            dropdown_fg_color=dd_bg,
+            dropdown_hover_color=dd_hov,
+            dropdown_text_color=dd_fg,
+        )
+    except Exception:
+        pass
+
+    dd = getattr(opt, "_dropdown_menu", None)
+    if dd is None:
+        return
+    setattr(dd, "_lp_dd_colors", (dd_bg, dd_fg, dd_hov, dd_act_fg))
+
+    def _apply_native_menu_colors(menu_obj: Any) -> None:
+        cols = getattr(menu_obj, "_lp_dd_colors", None)
+        if not cols:
+            return
+        m_bg, m_fg, m_hov, m_afg = cols
+        try:
+            if isinstance(menu_obj, tk.Menu):
+                tk.Menu.configure(
+                    menu_obj,
+                    bg=m_bg,
+                    fg=m_fg,
+                    activebackground=m_hov,
+                    activeforeground=m_afg,
+                    selectcolor=m_afg,
+                )
+            else:
+                menu_obj.configure(
+                    bg=m_bg,
+                    fg=m_fg,
+                    activebackground=m_hov,
+                    activeforeground=m_afg,
+                )
+        except Exception:
+            pass
+
+    _apply_native_menu_colors(dd)
+
+    if not getattr(dd, "_lp_open_wrapped", False):
+        orig_open = getattr(dd, "open", None)
+        if callable(orig_open):
+            def _wrapped_open(*args: Any, _orig=orig_open, _m=dd, **kwargs: Any) -> Any:
+                _apply_native_menu_colors(_m)
+                return _orig(*args, **kwargs)
+            try:
+                setattr(dd, "open", _wrapped_open)
+                setattr(dd, "_lp_open_wrapped", True)
+            except Exception:
+                pass
+
+
+
 def create_bordered_option_menu(
     parent: tk.Misc,
     values: list[str],
@@ -5282,6 +5352,7 @@ def create_bordered_option_menu(
         opt_kw["width"] = max(60, width - 2)
 
     opt = ctk.CTkOptionMenu(wrapper, **opt_kw)
+    apply_option_menu_dropdown_style(opt, palette)
     opt.grid(row=0, column=0, sticky="nsew", padx=1, pady=1)
     return wrapper, opt
 
@@ -8391,14 +8462,23 @@ class DatePickerDialog(ctk.CTkToplevel):
         self._entry_calc_days.insert(0, "5")
         self._entry_calc_days.pack(side="left", padx=(0, 4))
         self._var_calc_mode = tk.StringVar(value="раб. дн. РФ")
-        ctk.CTkOptionMenu(
+        _dp_pal = THEME_PALETTES.get(
+            getattr(getattr(self, "_owner_parent", None), "appearance_mode", None) or ctk.get_appearance_mode(),
+            THEME_PALETTES["Dark"],
+        )
+        _opt_calc_mode = ctk.CTkOptionMenu(
             calc_frame,
             values=["раб. дн. РФ", "календ. дн."],
             variable=self._var_calc_mode,
             width=102,
             height=25,
             font=ctk.CTkFont(size=11),
-        ).pack(side="left", padx=(0, 4))
+            dropdown_fg_color=_dp_pal["opt_dropdown_fg"],
+            dropdown_hover_color=_dp_pal["opt_dropdown_hover"],
+            dropdown_text_color=_dp_pal["opt_dropdown_text"],
+        )
+        apply_option_menu_dropdown_style(_opt_calc_mode, _dp_pal)
+        _opt_calc_mode.pack(side="left", padx=(0, 4))
         ctk.CTkButton(
             calc_frame,
             text="Рассчитать",
@@ -27908,6 +27988,17 @@ class LegalPlannerApp(ctk.CTk):
         self._context_target = target_widget
         target_widget.focus_set()
         try:
+            pal = self._get_palette()
+            self.context_menu.configure(
+                bg=pal["menu_bg"],
+                fg=pal["menu_fg"],
+                activebackground=pal["menu_active_bg"],
+                activeforeground=pal["menu_active_fg"],
+                selectcolor=pal["menu_active_fg"],
+            )
+        except Exception:
+            pass
+        try:
             self.context_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.context_menu.grab_release()
@@ -32027,10 +32118,8 @@ class LegalPlannerApp(ctk.CTk):
                     button_color=palette["opt_btn"],
                     button_hover_color=palette["opt_btn_hover"],
                     text_color=palette["opt_text"],
-                    dropdown_fg_color=palette["opt_dropdown_fg"],
-                    dropdown_hover_color=palette["opt_dropdown_hover"],
-                    dropdown_text_color=palette["opt_dropdown_text"],
                 )
+                apply_option_menu_dropdown_style(opt, palette)
 
         try:
             self.style.theme_use("clam")
