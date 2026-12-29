@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.7"
+APP_VERSION: str = "6.8"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"

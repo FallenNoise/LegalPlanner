@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=6.7"
+if not defined APP_VERSION set "APP_VERSION=6.8"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="6.8" goto :write_v68_msg
 if "%APP_VERSION%"=="6.7" goto :write_v67_msg
 if "%APP_VERSION%"=="6.6" goto :write_v66_msg
 if "%APP_VERSION%"=="6.5" goto :write_v65_msg
@@ -124,6 +125,18 @@ if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
+:write_v68_msg
+echo Release v6.8: Clean Zero-Scroll Card UX — flush right edge, inline compact formatting toolbar in Description header, 1-click and click-in-text expand, responsive compaction (1240-1920px) and S2 collapsed summary> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v6.8:>> "%COMMIT_MSG_FILE%"
+echo - refactor(ui,card): remove external scroll_card_body and duplicate "На всю панель" button to restore flush right-edge alignment and crisp closed border on txt_description>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,toolbar): add ultra_compact mode to RichTextToolbar and embed formatting controls directly into the Description header row alongside "Редактор">> "%COMMIT_MSG_FILE%"
+echo - feat(ui,card): add clean 1-click collapse/expand and temporary click-in-text auto-expand preserving cursor position without breaking mouse drag selection, with Esc/button/task-switch restore under Win32 WM_SETREDRAW>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,responsive): tighten top chrome and card metadata heights (25px inputs, 20px quick dates, 26px entity, 34px start title, adaptive title cap for 768p/860p/1080p, minsize 1240x720 and right pane minsize=520) so all header buttons, Description and action buttons remain fully visible>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,s2): make _refresh_card_collapsed_summary fully S2-aware for Frozen and Postponed deadline pills>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 6.8, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
 :write_v67_msg
 echo Release v6.7: Smart Hybrid UI, async Library preview, S2 Paused Deadlines (Заморожена / Отложена) and overhauled 8-KPI Excel report> "%COMMIT_MSG_FILE%"
 echo.>> "%COMMIT_MSG_FILE%"
@@ -134,6 +147,7 @@ echo - perf(library): convert shelf catalog to native buttons, cache 5 OptionMen
 echo - feat(statuses,s2): freeze deadlines and subtasks for "Заморожена" (exclude from Burning/Overdue/Briefing, icy badge) and defer "Отложена" until deadline date X with gentle "Пора вернуться" reminder in Morning Briefing, Calendar and HTML/Excel reports>> "%COMMIT_MSG_FILE%"
 echo - fix(excel,reports): overhaul Excel (.xlsx) management report — 8-KPI 2x4 vivid dashboard ("Всего" + "В работе" + S2 statuses), auto-include completed tasks in full exports, fix category "В работе" formula, add S2 row colors/statuses on Sheets 2-3, fix left-to-right BarChart axes, suppress overlapping/zero chart labels, size charts flush under tables (15.7cm) and move Doughnut legend to bottom>> "%COMMIT_MSG_FILE%"
 echo - fix(ui,kpi): default created-date period to "Все" on startup/DB reload and auto-clear date filter when clicking any KPI tile so task count always matches KPI counters 1:1>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,card): make Description field auto-expanding up to 1400px (~65 lines) inside scrollable card body (scroll_card_body) with sticky bottom links/actions bar, auto-hidden inner scrollbar, smooth wheel forwarding and quick "На всю панель" toggle>> "%COMMIT_MSG_FILE%"
 echo - chore(release): bump APP_VERSION to 6.7, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 

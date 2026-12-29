@@ -5660,9 +5660,9 @@ class DistinctTabView(ctk.CTkFrame):
 
         if not self._current:
             self._current = name
-            frame.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+            frame.grid(row=0, column=0, sticky="nsew", padx=5, pady=3)
         else:
-            frame.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+            frame.grid(row=0, column=0, sticky="nsew", padx=5, pady=3)
             frame.grid_remove()
 
         self._refresh_tab_buttons()
@@ -5692,7 +5692,7 @@ class DistinctTabView(ctk.CTkFrame):
                     if self._tab_frame_bg.get(name) != self._content_bg:
                         cur.configure(fg_color=self._content_bg, bg_color=self._content_bg)
                         self._tab_frame_bg[name] = self._content_bg
-                    cur.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+                    cur.grid(row=0, column=0, sticky="nsew", padx=5, pady=3)
                     cur.tkraise()
         self._refresh_tab_buttons()
 
@@ -5829,20 +5829,22 @@ class RichTextToolbar(ctk.CTkFrame):
         get_theme: Callable[[], str],
         on_hint: Optional[Callable[[str], None]] = None,
         compact: bool = False,
+        ultra_compact: bool = False,
         bg_color: Any = "transparent",
     ) -> None:
         super().__init__(parent, fg_color="transparent", bg_color=bg_color)
         self.target_textbox = target_textbox
         self.get_theme = get_theme
         self.on_hint = on_hint
-        self.compact = compact
+        self.compact = compact or ultra_compact
+        self.ultra_compact = ultra_compact
         self._controls: list[ctk.CTkButton] = []
         self._last_surface_bg: Optional[str] = None
 
-        btn_h = 24 if compact else 28
-        btn_w = 28 if compact else 32
-        swatch_w = 20 if compact else 24
-        font_sz = 11 if compact else 12
+        btn_h = 21 if ultra_compact else (24 if compact else 28)
+        btn_w = 24 if ultra_compact else (28 if compact else 32)
+        swatch_w = 17 if ultra_compact else (20 if compact else 24)
+        font_sz = 10 if ultra_compact else (11 if compact else 12)
 
         btn_b = ctk.CTkButton(
             self,
@@ -5857,7 +5859,8 @@ class RichTextToolbar(ctk.CTkFrame):
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("bold"),
         )
-        btn_b.pack(side="left", padx=(0, 3))
+        gap_sm = 2 if ultra_compact else 3
+        btn_b.pack(side="left", padx=(0, gap_sm))
         attach_tooltip(btn_b, "Полужирный шрифт (Ctrl+B)\nВыделить выбранный фрагмент жирным начертанием")
         self._controls.append(btn_b)
 
@@ -5874,7 +5877,7 @@ class RichTextToolbar(ctk.CTkFrame):
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("italic"),
         )
-        btn_i.pack(side="left", padx=(0, 3))
+        btn_i.pack(side="left", padx=(0, gap_sm))
         attach_tooltip(btn_i, "Курсив (Ctrl+I)\nВыделить выбранный фрагмент курсивным начертанием")
         self._controls.append(btn_i)
 
@@ -5891,19 +5894,20 @@ class RichTextToolbar(ctk.CTkFrame):
             text_color=("#0f172a", "#f8fafc"),
             command=lambda: self._apply("underline"),
         )
-        btn_u.pack(side="left", padx=(0, 7))
+        btn_u.pack(side="left", padx=(0, 5 if ultra_compact else 7))
         attach_tooltip(btn_u, "Подчёркивание (Ctrl+U)\nПодчеркнуть выделенный фрагмент текста")
         self._controls.append(btn_u)
 
         self._labels: list[ctk.CTkLabel] = []
-        lbl_mk = ctk.CTkLabel(
-            self,
-            text="Маркер:",
-            font=ctk.CTkFont(size=11),
-            text_color=("#475569", "#94a3b8"),
-        )
-        lbl_mk.pack(side="left", padx=(0, 4))
-        self._labels.append(lbl_mk)
+        if not ultra_compact:
+            lbl_mk = ctk.CTkLabel(
+                self,
+                text="Маркер:",
+                font=ctk.CTkFont(size=11),
+                text_color=("#475569", "#94a3b8"),
+            )
+            lbl_mk.pack(side="left", padx=(0, 4))
+            self._labels.append(lbl_mk)
 
         for color_key, _label, fg_hex, hover_hex in HIGHLIGHT_SWATCHES:
             sw = ctk.CTkButton(
@@ -5911,22 +5915,22 @@ class RichTextToolbar(ctk.CTkFrame):
                 text="",
                 width=swatch_w,
                 height=btn_h - 4,
-                corner_radius=5,
+                corner_radius=4 if ultra_compact else 5,
                 fg_color=fg_hex,
                 hover_color=hover_hex,
                 border_width=1,
                 border_color=("#64748b", "#1e293b"),
                 command=lambda ck=color_key: self._apply("highlight", ck),
             )
-            sw.pack(side="left", padx=(0, 3))
+            sw.pack(side="left", padx=(0, gap_sm))
             attach_tooltip(sw, f"{_label}\nПодсветить выделенный фрагмент цветом")
             self._controls.append(sw)
 
         btn_no_hl = ctk.CTkButton(
             self,
             text="",
-            image=get_ui_icon("no_highlight", "slate", 13 if compact else 14),
-            width=btn_w - 2,
+            image=get_ui_icon("no_highlight", "slate", 12 if ultra_compact else (13 if compact else 14)),
+            width=23 if ultra_compact else (btn_w - 2),
             height=btn_h,
             border_width=1,
             border_color=("#94a3b8", "#475569"),
@@ -5934,16 +5938,16 @@ class RichTextToolbar(ctk.CTkFrame):
             hover_color=("#dbeafe", "#334155"),
             command=lambda: self._apply("clear_highlight"),
         )
-        btn_no_hl.pack(side="left", padx=(2, 4))
+        btn_no_hl.pack(side="left", padx=(1 if ultra_compact else 2, 3 if ultra_compact else 4))
         attach_tooltip(btn_no_hl, "Снять цветной маркер\nУбрать цветовую заливку с выделенного фрагмента")
         self._controls.append(btn_no_hl)
 
         btn_clear = ctk.CTkButton(
             self,
             text="Сброс",
-            width=52 if compact else 60,
+            width=44 if ultra_compact else (52 if compact else 60),
             height=btn_h,
-            font=ctk.CTkFont(size=11),
+            font=ctk.CTkFont(size=10 if ultra_compact else 11),
             fg_color=("#ffffff", "#1c2432"),
             border_width=1,
             border_color=("#94a3b8", "#475569"),
@@ -6009,7 +6013,7 @@ class RichTextToolbar(ctk.CTkFrame):
 
 SUBTASK_INPUT_MIN_HEIGHT: int = 56   # комфортная стартовая высота поля нового этапа (~2 строки)
 SUBTASK_INPUT_MAX_HEIGHT: int = 210  # максимальная высота авторасширения (~8 строк)
-TITLE_INPUT_MIN_HEIGHT: int = 46     # стартовая высота поля «Наименование задачи» (~2 строки)
+TITLE_INPUT_MIN_HEIGHT: int = 34     # компактная стартовая высота поля «Наименование задачи» (~2 строки)
 TITLE_INPUT_MAX_HEIGHT: int = 168    # максимальная высота авторасширения поля «Наименование задачи» (~7 строк)
 WHEEL_STEP_PX: int = 96       # пикселей на один щелчок колеса (delta = 120)
 WHEEL_COALESCE_MS: int = 14   # окно склейки быстрых событий колеса (~60 Гц, без лишних перерисовок)
@@ -28223,7 +28227,7 @@ class DashboardCard(ctk.CTkFrame):
             corner_radius=3,
             fg_color=accent_color,
         )
-        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 4))
+        self.accent_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(4, 2))
 
         self.lbl_title = ctk.CTkLabel(
             self,
@@ -28236,11 +28240,11 @@ class DashboardCard(ctk.CTkFrame):
         self.lbl_count = ctk.CTkLabel(
             self,
             text="0",
-            font=ctk.CTkFont(size=24, weight="bold"),
+            font=ctk.CTkFont(size=21, weight="bold"),
             text_color=accent_color,
             anchor="w",
         )
-        self.lbl_count.grid(row=2, column=0, sticky="ew", padx=9, pady=(0, 7))
+        self.lbl_count.grid(row=2, column=0, sticky="ew", padx=9, pady=(0, 3))
 
         for widget in (self, self.accent_bar, self.lbl_title, self.lbl_count):
             widget.bind("<Button-1>", self._handle_click)
@@ -28554,10 +28558,12 @@ class LegalPlannerApp(ctk.CTk):
         self._title_input_resize_after_id: Optional[str] = None
         self._last_title_input_height: int = TITLE_INPUT_MIN_HEIGHT
         self._last_title_input_width: int = -1
+        self._desc_focus_expanded: bool = False
+        self._desc_press_xy: Optional[tuple[int, int]] = None
 
         self.title(f"Юридический планер v{APP_VERSION} — Задачник юрисконсульта")
         self.geometry("1360x820")
-        self.minsize(1100, 680)
+        self.minsize(1240, 720)
 
         install_win32_native_clipboard_bindings(self)
         self.bind("<Control-KeyPress>", self._on_global_ctrl_keypress)
@@ -28823,7 +28829,7 @@ class LegalPlannerApp(ctk.CTk):
 
     def _build_top_panel(self) -> None:
         top_container = ctk.CTkFrame(self, fg_color="transparent")
-        top_container.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 8))
+        top_container.grid(row=0, column=0, sticky="ew", padx=12, pady=(5, 4))
         self._top_container = top_container
 
         # 1. Верхняя бренд-панель и группа действий (всегда закреплена самой первой сверху через pack)
@@ -28834,12 +28840,12 @@ class LegalPlannerApp(ctk.CTk):
             fg_color=SURFACE_BG,
             border_color=SURFACE_BORDER,
         )
-        header_card.pack(side="top", fill="x", pady=(0, 8))
+        header_card.pack(side="top", fill="x", pady=(0, 4))
         self._surface_frames.append(header_card)
         self._header_card = header_card
 
         action_bar = ctk.CTkFrame(header_card, fg_color="transparent")
-        action_bar.pack(side="top", fill="x", padx=10, pady=7)
+        action_bar.pack(side="top", fill="x", padx=10, pady=4)
         action_bar.grid_columnconfigure(0, weight=1)
         self._action_bar = action_bar
 
@@ -28849,7 +28855,7 @@ class LegalPlannerApp(ctk.CTk):
         # Резервный праздничный баннер (подключается над header_card только если Win32-оверлей недоступен)
         self.festive_banner = FestiveBannerCanvas(
             top_container,
-            height=38,
+            height=24,
             on_double_click=self._open_theme_selector,
             before_widget=header_card,
         )
@@ -29333,7 +29339,7 @@ class LegalPlannerApp(ctk.CTk):
 
         # 2. Интерактивные KPI-карточки с мягкой пастельной заливкой в тон реестру
         cards_row = ctk.CTkFrame(top_container, fg_color="transparent")
-        cards_row.pack(side="top", fill="x", pady=(0, 8))
+        cards_row.pack(side="top", fill="x", pady=(0, 4))
 
         card_specs = [
             (
@@ -29448,7 +29454,7 @@ class LegalPlannerApp(ctk.CTk):
         self._surface_frames.append(filter_bar)
 
         search_box = ctk.CTkFrame(filter_bar, fg_color="transparent")
-        search_box.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=(9, 7))
+        search_box.grid(row=0, column=0, sticky="ew", padx=(10, 6), pady=(4, 4))
         search_box.grid_columnconfigure(0, weight=1)
 
         self.var_search = tk.StringVar()
@@ -29456,7 +29462,7 @@ class LegalPlannerApp(ctk.CTk):
             search_box,
             textvariable=self.var_search,
             placeholder_text="Поиск по задаче, контрагенту, № дела, договору, описанию или ID...",
-            height=34,
+            height=30,
             corner_radius=8,
             fg_color=INPUT_BG,
             border_color=INPUT_BORDER,
@@ -29469,8 +29475,8 @@ class LegalPlannerApp(ctk.CTk):
             search_box,
             text="",
             image=get_ui_icon("close", "muted", 14),
-            width=32,
-            height=34,
+            width=30,
+            height=30,
             corner_radius=8,
             border_width=1,
             fg_color=("#ffffff", "#172132"),
@@ -29496,7 +29502,7 @@ class LegalPlannerApp(ctk.CTk):
             height=34,
             command=lambda _v: self._refresh_task_list(),
         )
-        wrap_fcat.grid(row=0, column=1, padx=(0, 6), pady=(9, 7))
+        wrap_fcat.grid(row=0, column=1, padx=(0, 6), pady=(4, 4))
         self._option_menu_wrappers.append(wrap_fcat)
         self._tonal_option_menus.append(self.opt_filter_cat)
 
@@ -29510,7 +29516,7 @@ class LegalPlannerApp(ctk.CTk):
             height=34,
             command=self._on_status_filter_changed,
         )
-        wrap_fstat.grid(row=0, column=2, padx=(0, 6), pady=(9, 7))
+        wrap_fstat.grid(row=0, column=2, padx=(0, 6), pady=(4, 4))
         self._option_menu_wrappers.append(wrap_fstat)
         self._tonal_option_menus.append(self.opt_filter_status)
 
@@ -29524,7 +29530,7 @@ class LegalPlannerApp(ctk.CTk):
             height=34,
             command=lambda _v: self._refresh_task_list(),
         )
-        wrap_fprio.grid(row=0, column=3, padx=(0, 8), pady=(9, 7))
+        wrap_fprio.grid(row=0, column=3, padx=(0, 8), pady=(4, 4))
         self._option_menu_wrappers.append(wrap_fprio)
         self._tonal_option_menus.append(self.opt_filter_prio)
 
@@ -29553,7 +29559,7 @@ class LegalPlannerApp(ctk.CTk):
             "Выполненные",
             "Раздел «Выполненные дела»\nПоказать архив завершённых задач со статусом «Выполнена»",
         )
-        self.seg_view_mode.grid(row=0, column=4, padx=(0, 8), pady=(9, 7))
+        self.seg_view_mode.grid(row=0, column=4, padx=(0, 8), pady=(4, 4))
 
         # Кнопка «Режим концентрации» — оставляет только задачи со статусом «В работе»
         self._focus_icons = create_focus_icons()
@@ -29569,7 +29575,7 @@ class LegalPlannerApp(ctk.CTk):
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._toggle_focus_mode,
         )
-        self.btn_focus_mode.grid(row=0, column=5, padx=(0, 8), pady=(9, 7))
+        self.btn_focus_mode.grid(row=0, column=5, padx=(0, 8), pady=(4, 4))
         attach_tooltip(
             self.btn_focus_mode,
             lambda: (
@@ -29594,7 +29600,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#1e293b", "#cbd5e1"),
             command=self._reset_filters,
         )
-        btn_reset_filters.grid(row=0, column=6, padx=(0, 10), pady=(9, 7))
+        btn_reset_filters.grid(row=0, column=6, padx=(0, 10), pady=(4, 4))
         attach_tooltip(
             btn_reset_filters,
             "Сбросить все фильтры\nОчистить строку поиска, категорию, статус, приоритет и срез дашборда",
@@ -29602,12 +29608,12 @@ class LegalPlannerApp(ctk.CTk):
 
         # Тонкий разделитель между строками фильтров
         filter_div = ctk.CTkFrame(filter_bar, height=1, fg_color=DIVIDER_BG)
-        filter_div.grid(row=1, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 6))
+        filter_div.grid(row=1, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 3))
         self._divider_frames.append(filter_div)
 
         # Вторая строка панели фильтров: независимая выборка по дате создания (С / ПО / диапазон)
         date_filter_row = ctk.CTkFrame(filter_bar, fg_color="transparent")
-        date_filter_row.grid(row=2, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 8))
+        date_filter_row.grid(row=2, column=0, columnspan=7, sticky="ew", padx=10, pady=(0, 4))
         date_filter_row.grid_columnconfigure(10, weight=1)
 
         ctk.CTkLabel(
@@ -29808,7 +29814,7 @@ class LegalPlannerApp(ctk.CTk):
     def _build_main_workspace(self) -> None:
         palette = self._get_palette()
         workspace = ctk.CTkFrame(self, fg_color="transparent")
-        workspace.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 8))
+        workspace.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 3))
         workspace.grid_rowconfigure(0, weight=1)
         workspace.grid_columnconfigure(0, weight=1)
 
@@ -29844,7 +29850,7 @@ class LegalPlannerApp(ctk.CTk):
         self._build_right_detail_panel(self._right_pane_holder)
 
         self.workspace_paned.add(self._left_pane_holder, minsize=460, stretch="always")
-        self.workspace_paned.add(self._right_pane_holder, minsize=450, stretch="always")
+        self.workspace_paned.add(self._right_pane_holder, minsize=520, stretch="always")
 
     def _apply_saved_split_ratio(self) -> None:
         if not hasattr(self, "workspace_paned") or not self.workspace_paned.winfo_exists():
@@ -30121,7 +30127,7 @@ class LegalPlannerApp(ctk.CTk):
             corner_radius=2,
             fg_color="#2563eb",
         )
-        self.right_accent_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(7, 2))
+        self.right_accent_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(4, 1))
 
         detail_top = ctk.CTkFrame(self.right_frame, fg_color="transparent")
         detail_top.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 0))
@@ -30184,11 +30190,11 @@ class LegalPlannerApp(ctk.CTk):
             command=self._on_detail_tab_changed,
             theme_mode=self.appearance_mode,
             surface_bg=self._get_palette()["surface_bg"],
-            tab_height=36,
+            tab_height=31,
             tab_font=ctk.CTkFont(size=12, weight="bold"),
             gap=6,
         )
-        self.tabview.grid(row=2, column=0, sticky="nsew", padx=8, pady=(6, 8))
+        self.tabview.grid(row=2, column=0, sticky="nsew", padx=8, pady=(2, 3))
 
         self.tab_card = self.tabview.add(self.TAB_CARD, style_key="blue")
         self.tab_subtasks = self.tabview.add(self.TAB_SUBTASKS, style_key="green")
@@ -30248,7 +30254,7 @@ class LegalPlannerApp(ctk.CTk):
         active_tab = self.tabview.get()
         self._sync_active_detail_tab_palette(active_tab)
         if active_tab == self.TAB_CARD:
-            if self.card_meta_collapsed:
+            if self._is_card_meta_effectively_collapsed():
                 self._schedule_collapsed_bar_wrap()
             else:
                 self._schedule_title_input_resize()
@@ -30328,7 +30334,7 @@ class LegalPlannerApp(ctk.CTk):
         bg_c = self._active_detail_bg or palette["scroll_bg"]
         lbl = tk.Label(
             parent, text=text, anchor="w",
-            font=self._ui_fonts.get("f11b") or ("Segoe UI", 10, "bold"),
+            font=self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
             bg=bg_c, fg=palette["label_fg"], bd=0, highlightthickness=0,
         )
         self._card_labels.append(lbl)
@@ -30350,23 +30356,23 @@ class LegalPlannerApp(ctk.CTk):
         tab.grid_rowconfigure(3, weight=0)
 
         # -----------------------------------------------------------------
-        # ROW 0A: Развернутый блок реквизитов (Zero-Scroll)
+        # ROW 0A: Развернутый блок реквизитов (ровный край, Zero-Scroll — v6.8)
         # -----------------------------------------------------------------
         self.card_meta_frame = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        self.card_meta_frame.grid(row=0, column=0, sticky="ew", padx=4, pady=(2, 2))
+        self.card_meta_frame.grid(row=0, column=0, sticky="ew", padx=4, pady=(1, 1))
         self.card_meta_frame.grid_columnconfigure(0, weight=1, uniform="meta_cols")
         self.card_meta_frame.grid_columnconfigure(1, weight=1, uniform="meta_cols")
         self._card_row_frames.append(self.card_meta_frame)
 
         # Строка 0-1: № (ID) + Наименование (2 строки с переносом) + кнопка «▲ Свернуть»
         id_title_row = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        id_title_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        id_title_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         id_title_row.grid_columnconfigure(0, weight=0)
         id_title_row.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(id_title_row)
 
         id_title_head = tk.Frame(id_title_row, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        id_title_head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        id_title_head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 1))
         id_title_head.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(id_title_head)
 
@@ -30405,7 +30411,7 @@ class LegalPlannerApp(ctk.CTk):
         self.entry_task_id = ctk.CTkEntry(
             id_title_row,
             width=66,
-            height=46,
+            height=34,
             corner_radius=8,
             justify="center",
             font=ctk.CTkFont(size=13, weight="bold"),
@@ -30438,7 +30444,7 @@ class LegalPlannerApp(ctk.CTk):
 
         # Строка 2-3: Контрагенты / Объекты + кнопки справочника
         ent_head = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        ent_head.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        ent_head.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 1))
         ent_head.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(ent_head)
 
@@ -30487,7 +30493,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self.txt_entity = ctk.CTkTextbox(
             self.card_meta_frame,
-            height=42,
+            height=26,
             wrap="word",
             corner_radius=8,
             border_width=1,
@@ -30496,7 +30502,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             font=ctk.CTkFont(size=12),
         )
-        self.txt_entity.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        self.txt_entity.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 1))
         self._bind_context_menu(self.txt_entity)
         self._card_bg_widgets.append(self.txt_entity)
         self._detail_border_widgets.append(self.txt_entity)
@@ -30504,20 +30510,20 @@ class LegalPlannerApp(ctk.CTk):
 
         # Строка 3 (динамическая, v5.8): компактная лента тегов-чипов выбранных контрагентов/объектов с удалением по «×»
         self.entity_chips_frame = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        self.entity_chips_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.entity_chips_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 1))
         self.entity_chips_frame.grid_remove()
         self._card_row_frames.append(self.entity_chips_frame)
 
         # Строка 4-5: Категория (+ кнопка добавления) | Статус (+ кнопка добавления)
         self._make_card_label(self.card_meta_frame, "Категория").grid(
-            row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
+            row=4, column=0, sticky="ew", padx=(0, 4), pady=(0, 0)
         )
         self._make_card_label(self.card_meta_frame, "Статус").grid(
-            row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
+            row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 0)
         )
 
         cat_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        cat_box.grid(row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
+        cat_box.grid(row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 2))
         cat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(cat_box)
 
@@ -30528,7 +30534,7 @@ class LegalPlannerApp(ctk.CTk):
             values=live_cats,
             variable=self.var_category,
             theme_mode=self.appearance_mode,
-            height=30,
+            height=25,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
@@ -30543,7 +30549,7 @@ class LegalPlannerApp(ctk.CTk):
             text="",
             image=get_ui_icon("plus", "blue", 13),
             width=28,
-            height=30,
+            height=25,
             corner_radius=7,
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
@@ -30557,7 +30563,7 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_quick_cat)
 
         stat_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        stat_box.grid(row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
+        stat_box.grid(row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 2))
         stat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(stat_box)
 
@@ -30568,7 +30574,7 @@ class LegalPlannerApp(ctk.CTk):
             values=live_stats,
             variable=self.var_status,
             theme_mode=self.appearance_mode,
-            height=30,
+            height=25,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
@@ -30583,7 +30589,7 @@ class LegalPlannerApp(ctk.CTk):
             text="",
             image=get_ui_icon("plus", "green", 13),
             width=28,
-            height=30,
+            height=25,
             corner_radius=7,
             border_width=1,
             border_color=("#9ecfb6", "#2d5246"),
@@ -30598,14 +30604,14 @@ class LegalPlannerApp(ctk.CTk):
 
         # Строка 6-7: Приоритет (+ кнопка добавления) | Дедлайн
         self._make_card_label(self.card_meta_frame, "Приоритет").grid(
-            row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 2)
+            row=6, column=0, sticky="ew", padx=(0, 4), pady=(0, 0)
         )
         self._make_card_label(self.card_meta_frame, "Дедлайн (ДД.ММ.ГГГГ)").grid(
-            row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
+            row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 0)
         )
 
         prio_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        prio_box.grid(row=7, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        prio_box.grid(row=7, column=0, sticky="ew", padx=(0, 4), pady=(0, 2))
         prio_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(prio_box)
 
@@ -30617,7 +30623,7 @@ class LegalPlannerApp(ctk.CTk):
             values=live_prios,
             variable=self.var_priority,
             theme_mode=self.appearance_mode,
-            height=30,
+            height=25,
             bg_color=SCROLL_BG,
             command=lambda _v: self._refresh_card_collapsed_summary(),
         )
@@ -30632,7 +30638,7 @@ class LegalPlannerApp(ctk.CTk):
             text="",
             image=get_ui_icon("plus", "amber", 13),
             width=28,
-            height=30,
+            height=25,
             corner_radius=7,
             border_width=1,
             border_color=("#e2c89d", "#54422a"),
@@ -30646,13 +30652,13 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_quick_prio)
 
         deadline_row = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        deadline_row.grid(row=7, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
+        deadline_row.grid(row=7, column=1, sticky="ew", padx=(4, 0), pady=(0, 2))
         deadline_row.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(deadline_row)
 
         self.entry_deadline = ctk.CTkEntry(
             deadline_row,
-            height=30,
+            height=25,
             corner_radius=8,
             fg_color=INPUT_BG,
             border_color=INPUT_BORDER,
@@ -30669,7 +30675,7 @@ class LegalPlannerApp(ctk.CTk):
             text="",
             image=get_ui_icon("calendar", "blue", 15),
             width=32,
-            height=30,
+            height=25,
             corner_radius=8,
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
@@ -30687,7 +30693,7 @@ class LegalPlannerApp(ctk.CTk):
             text="",
             image=get_ui_icon("close", "slate", 13),
             width=28,
-            height=30,
+            height=25,
             corner_radius=8,
             border_width=1,
             border_color=("#94a3b8", "#475569"),
@@ -30702,7 +30708,7 @@ class LegalPlannerApp(ctk.CTk):
 
         # Строка 8: Быстрый срок (компактная полоса на всю ширину — row=8, ниже Приоритета и Дедлайна в row=7!)
         quick_dates = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        quick_dates.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        quick_dates.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         self._card_row_frames.append(quick_dates)
 
         lbl_qd = ctk.CTkLabel(
@@ -30732,7 +30738,7 @@ class LegalPlannerApp(ctk.CTk):
             qbtn = ctk.CTkButton(
                 quick_dates,
                 text=label,
-                height=23,
+                height=20,
                 corner_radius=6,
                 border_width=1,
                 border_color=("#c3afe2", "#473a66") if is_biz else ("#94a3b8", "#334155"),
@@ -30866,30 +30872,55 @@ class LegalPlannerApp(ctk.CTk):
             cw.bind("<Double-Button-1>", lambda _e: self._toggle_card_meta_collapsed(), add="+")
 
         # -----------------------------------------------------------------
-        # ROW 1: Блок «Описание / Правовая позиция» (растягивается на всю высоту)
+        # ROW 1: Блок «Описание / Правовая позиция» (ровный край + тулбар в шапке + чистый разворот — v6.8)
         # -----------------------------------------------------------------
         self.card_desc_section = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        self.card_desc_section.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 4))
+        self.card_desc_section.grid(row=1, column=0, sticky="nsew", padx=4, pady=(1, 2))
         self.card_desc_section.grid_columnconfigure(0, weight=1)
-        self.card_desc_section.grid_rowconfigure(2, weight=1)
+        self.card_desc_section.grid_rowconfigure(1, weight=1)
         self._card_row_frames.append(self.card_desc_section)
 
         desc_header = tk.Frame(self.card_desc_section, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         desc_header.grid(row=0, column=0, sticky="ew", pady=(0, 2))
-        desc_header.grid_columnconfigure(0, weight=1)
+        desc_header.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(desc_header)
 
-        self._make_card_label(desc_header, "Описание / Правовая позиция").grid(
-            row=0, column=0, sticky="w"
+        lbl_desc_h = self._make_card_label(desc_header, "Описание")
+        lbl_desc_h.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        attach_tooltip(
+            lbl_desc_h,
+            "Описание / Правовая позиция\nКликните в текст поля, чтобы развернуть описание на всю высоту панели (Esc — вернуть реквизиты)",
         )
 
-        btn_open_desc_modal = ctk.CTkButton(
+        self.txt_description = ctk.CTkTextbox(
+            self.card_desc_section,
+            height=36,
+            wrap="word",
+            corner_radius=8,
+            border_width=1,
+            fg_color=INPUT_BG,
+            border_color=INPUT_BORDER,
+            bg_color=SCROLL_BG,
+        )
+        self.desc_toolbar = RichTextToolbar(
+            desc_header,
+            target_textbox=self.txt_description,
+            get_theme=lambda: self.appearance_mode,
+            on_hint=self._set_status,
+            compact=True,
+            ultra_compact=True,
+            bg_color=SCROLL_BG,
+        )
+        self.desc_toolbar.grid(row=0, column=1, sticky="w", padx=(0, 4))
+        self._card_bg_widgets.append(self.desc_toolbar)
+
+        self.btn_open_desc_modal = ctk.CTkButton(
             desc_header,
             text="Редактор",
-            image=get_ui_icon("expand", "blue", 13),
+            image=get_ui_icon("expand", "blue", 12),
             compound="left",
-            width=96,
-            height=24,
+            width=84,
+            height=21,
             corner_radius=6,
             border_width=1,
             border_color=("#9ebce4", "#304a6e"),
@@ -30900,45 +30931,29 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#1e40af", "#93c5fd"),
             command=self._open_description_modal,
         )
-        btn_open_desc_modal.grid(row=0, column=1, sticky="e")
+        self.btn_open_desc_modal.grid(row=0, column=2, sticky="e")
         attach_tooltip(
-            btn_open_desc_modal,
-            "Открыть расширенный редактор\nПолноэкранное окно для просмотра, форматирования и копирования правовой позиции",
+            self.btn_open_desc_modal,
+            "Открыть расширенный редактор\nОтдельное просторное окно для просмотра, форматирования и копирования правовой позиции",
         )
-        self._card_bg_widgets.append(btn_open_desc_modal)
+        self._card_bg_widgets.append(self.btn_open_desc_modal)
 
-        self.txt_description = ctk.CTkTextbox(
-            self.card_desc_section,
-            height=64,
-            wrap="word",
-            corner_radius=8,
-            border_width=1,
-            fg_color=INPUT_BG,
-            border_color=INPUT_BORDER,
-            bg_color=SCROLL_BG,
-        )
-        self.desc_toolbar = RichTextToolbar(
-            self.card_desc_section,
-            target_textbox=self.txt_description,
-            get_theme=lambda: self.appearance_mode,
-            on_hint=self._set_status,
-            compact=True,
-            bg_color=SCROLL_BG,
-        )
-        self.desc_toolbar.grid(row=1, column=0, sticky="ew", pady=(0, 3))
-        self._card_bg_widgets.append(self.desc_toolbar)
-
-        self.txt_description.grid(row=2, column=0, sticky="nsew")
+        self.txt_description.grid(row=1, column=0, sticky="nsew")
         configure_rich_text_tags(self.txt_description._textbox, self.appearance_mode, fallback_px=13)
         self._bind_context_menu(self.txt_description)
         self._card_bg_widgets.append(self.txt_description)
         self._detail_border_widgets.append(self.txt_description)
 
+        desc_inner = self.txt_description._textbox
+        desc_inner.bind("<ButtonPress-1>", self._on_desc_mouse_press, add="+")
+        desc_inner.bind("<ButtonRelease-1>", self._on_desc_mouse_release, add="+")
+        desc_inner.bind("<Escape>", self._on_desc_escape_key, add="+")
+
         # -----------------------------------------------------------------
-        # ROW 2: Компактный блок «Связанные дела» (v3.8)
+        # ROW 2: Компактный блок «Связанные дела» (ровный правый край)
         # -----------------------------------------------------------------
         self.linked_tasks_bar = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        self.linked_tasks_bar.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 3))
+        self.linked_tasks_bar.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 2))
         self.linked_tasks_bar.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(self.linked_tasks_bar)
 
@@ -30987,7 +31002,7 @@ class LegalPlannerApp(ctk.CTk):
         # ROW 3: Нижние кнопки действий (Сохранить, Дублировать, Печать, Удалить)
         # -----------------------------------------------------------------
         card_actions = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
-        card_actions.grid(row=3, column=0, sticky="ew", padx=4, pady=(2, 2))
+        card_actions.grid(row=3, column=0, sticky="ew", padx=4, pady=(1, 1))
         card_actions.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(card_actions)
 
@@ -30996,7 +31011,7 @@ class LegalPlannerApp(ctk.CTk):
             text="Сохранить задачу",
             image=get_ui_icon("save", "white", 15),
             compound="left",
-            height=34,
+            height=31,
             corner_radius=8,
             border_width=1,
             font=ctk.CTkFont(size=13, weight="bold"),
@@ -31007,7 +31022,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._save_current_task,
         )
-        self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.btn_save_task.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         attach_tooltip(
             self.btn_save_task,
             "Сохранить изменения в карточке задачи\nЗаписать обновлённые реквизиты, статус, дедлайн и описание в базу данных",
@@ -31019,8 +31034,8 @@ class LegalPlannerApp(ctk.CTk):
             text="Дубл.",
             image=get_ui_icon("copy", "teal", 15),
             compound="left",
-            width=86,
-            height=34,
+            width=72,
+            height=31,
             corner_radius=8,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -31031,7 +31046,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._duplicate_current_task,
         )
-        self.btn_duplicate_task.grid(row=0, column=1, padx=(0, 5))
+        self.btn_duplicate_task.grid(row=0, column=1, padx=(0, 4))
         attach_tooltip(
             self.btn_duplicate_task,
             "Дублировать (клонировать) задачу\nСоздать копию текущего дела с переносом этапов и настройкой срока",
@@ -31043,8 +31058,8 @@ class LegalPlannerApp(ctk.CTk):
             text="Печать",
             image=get_ui_icon("print", "violet", 15),
             compound="left",
-            width=96,
-            height=34,
+            width=80,
+            height=31,
             corner_radius=8,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -31055,7 +31070,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._print_task_card,
         )
-        self.btn_print_card.grid(row=0, column=2, padx=(0, 5))
+        self.btn_print_card.grid(row=0, column=2, padx=(0, 4))
         attach_tooltip(
             self.btn_print_card,
             "Печать карточки задачи (HTML / A4)\nСформировать полную карточку дела с этапами и журналом для доклада руководству",
@@ -31067,8 +31082,8 @@ class LegalPlannerApp(ctk.CTk):
             text="Почта",
             image=get_ui_icon("mail", "blue", 15),
             compound="left",
-            width=84,
-            height=34,
+            width=74,
+            height=31,
             corner_radius=8,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -31079,7 +31094,7 @@ class LegalPlannerApp(ctk.CTk):
             bg_color=SCROLL_BG,
             command=self._open_email_from_card,
         )
-        self.btn_email_card.grid(row=0, column=3, padx=(0, 5))
+        self.btn_email_card.grid(row=0, column=3, padx=(0, 4))
         attach_tooltip(
             self.btn_email_card,
             "Отправить письмо по этой задаче (Почта v6.0)\nПодставляет e-mail выбранных контрагентов, тему и вложения задачи (SMTP / .eml / Веб-почта)",
@@ -31091,8 +31106,8 @@ class LegalPlannerApp(ctk.CTk):
             text="Удалить",
             image=get_ui_icon("trash", "red", 15),
             compound="left",
-            width=90,
-            height=34,
+            width=82,
+            height=31,
             corner_radius=8,
             border_width=1,
             font=ctk.CTkFont(size=12, weight="bold"),
@@ -31329,7 +31344,12 @@ class LegalPlannerApp(ctk.CTk):
             win_h = int(self.winfo_height() or 0)
         except tk.TclError:
             win_h = 0
-        eff_max = 104 if (0 < win_h <= 780) else TITLE_INPUT_MAX_HEIGHT
+        if 0 < win_h <= 790:
+            eff_max = 34   # ~2 компактные строки на ноутбуках (1366x768)
+        elif 790 < win_h <= 890:
+            eff_max = 58   # ~3 строки на средних экранах (1440x860)
+        else:
+            eff_max = TITLE_INPUT_MAX_HEIGHT
         return min(
             eff_max,
             max(TITLE_INPUT_MIN_HEIGHT, height_by_lines, height_by_px),
@@ -31357,19 +31377,75 @@ class LegalPlannerApp(ctk.CTk):
 
         self.after_idle(_sync_title_view)
 
+    def _is_card_meta_effectively_collapsed(self) -> bool:
+        """Возвращает True, если реквизиты скрыты (вручную или временным разворотом описания по клику)."""
+        return bool(self.card_meta_collapsed or self._desc_focus_expanded)
+
+    def _on_desc_mouse_press(self, event: tk.Event) -> None:
+        self._desc_press_xy = (int(getattr(event, "x_root", 0) or 0), int(getattr(event, "y_root", 0) or 0))
+
+    def _on_desc_mouse_release(self, event: tk.Event) -> None:
+        """
+        Разворачивает поле «Описание» на всю высоту правой панели при простом клике в текст (v6.8).
+        Если пользователь выделял фрагмент текста перетаскиванием мыши — раскладка не сдвигается.
+        """
+        press_xy = self._desc_press_xy
+        self._desc_press_xy = None
+        if self._is_card_meta_effectively_collapsed():
+            return
+        if not hasattr(self, "txt_description") or not self.txt_description.winfo_exists():
+            return
+        rx = int(getattr(event, "x_root", 0) or 0)
+        ry = int(getattr(event, "y_root", 0) or 0)
+        if press_xy is not None and (abs(rx - press_xy[0]) > 5 or abs(ry - press_xy[1]) > 5):
+            return
+        inner = self.txt_description._textbox
+        try:
+            if inner.tag_ranges("sel"):
+                return
+            saved_idx = inner.index("insert")
+        except tk.TclError:
+            saved_idx = "end"
+
+        self._desc_focus_expanded = True
+        self._apply_card_meta_visibility()
+        try:
+            inner.mark_set("insert", saved_idx)
+            inner.see(saved_idx)
+            inner.focus_set()
+        except tk.TclError:
+            pass
+        self._set_status("Описание развёрнуто (нажмите «Реквизиты» или Esc, чтобы вернуть верхние поля).")
+
+    def _on_desc_escape_key(self, _event: tk.Event) -> Optional[str]:
+        if self._desc_focus_expanded:
+            self._desc_focus_expanded = False
+            self._apply_card_meta_visibility()
+            self._set_status("Реквизиты карточки развёрнуты.")
+            return "break"
+        return None
+
     def _apply_card_meta_visibility(self) -> None:
-        """Переключает видимость между развернутым блоком реквизитов и компактной полосой-резюме."""
-        if self.card_meta_collapsed:
-            self.card_meta_frame.grid_remove()
-            self.card_collapsed_bar.grid()
-            self._refresh_card_collapsed_summary()
-            self._schedule_collapsed_bar_wrap()
-        else:
-            self.card_collapsed_bar.grid_remove()
-            self.card_meta_frame.grid()
-            self._schedule_title_input_resize()
+        """Переключает видимость между развернутым блоком реквизитов и компактной полосой-резюме под WM_SETREDRAW."""
+        collapsed_now = self._is_card_meta_effectively_collapsed()
+        with suspend_widget_redraw(getattr(self, "tab_card", None)):
+            if collapsed_now:
+                self.card_meta_frame.grid_remove()
+                self.card_collapsed_bar.grid()
+                self._refresh_card_collapsed_summary()
+                self._schedule_collapsed_bar_wrap()
+            else:
+                self.card_collapsed_bar.grid_remove()
+                self.card_meta_frame.grid()
+                self._schedule_title_input_resize()
 
     def _toggle_card_meta_collapsed(self) -> None:
+        if self._desc_focus_expanded and not self.card_meta_collapsed:
+            self._desc_focus_expanded = False
+            self._apply_card_meta_visibility()
+            self._set_status("Реквизиты карточки развёрнуты.")
+            return
+        self._desc_focus_expanded = False
         self.card_meta_collapsed = not self.card_meta_collapsed
         try:
             self.db.set_setting("card_meta_collapsed", "1" if self.card_meta_collapsed else "0")
@@ -31378,7 +31454,6 @@ class LegalPlannerApp(ctk.CTk):
         self._apply_card_meta_visibility()
         state_msg = "свёрнуты (максимум места под Описание)" if self.card_meta_collapsed else "развёрнуты"
         self._set_status(f"Реквизиты карточки {state_msg}.")
-
     def _schedule_collapsed_bar_wrap(self, _event: Optional[tk.Event] = None) -> None:
         if self._collapsed_wrap_after_id is not None:
             try:
@@ -31419,7 +31494,11 @@ class LegalPlannerApp(ctk.CTk):
         status_txt = self.var_status.get()
         dl_raw = self.entry_deadline.get().strip()
 
-        is_completed = status_txt == STATUS_COMPLETED
+        st_cf = status_txt.strip().casefold()
+        is_completed = st_cf == STATUS_COMPLETED.casefold()
+        is_frozen = st_cf == STATUS_FROZEN.casefold()
+        is_postponed = st_cf == STATUS_POSTPONED.casefold()
+        is_paused = is_frozen or is_postponed
         days_left: Optional[int] = None
         if dl_raw:
             try:
@@ -31429,11 +31508,16 @@ class LegalPlannerApp(ctk.CTk):
                     days_left = (dt_dl - date.today()).days
             except Exception:
                 days_left = None
-        is_overdue = (not is_completed) and (days_left is not None) and (days_left < 0)
-        is_burning = (not is_completed) and (days_left is not None) and (0 <= days_left <= 3)
+        is_overdue = (not is_completed) and (not is_paused) and (days_left is not None) and (days_left < 0)
+        is_burning = (not is_completed) and (not is_paused) and (days_left is not None) and (0 <= days_left <= 3)
+        is_postponed_due = is_postponed and (days_left is not None) and (days_left <= 0)
 
         synth_task = {
             "is_completed": is_completed,
+            "is_frozen": is_frozen,
+            "is_postponed": is_postponed,
+            "is_paused": is_paused,
+            "is_postponed_due": is_postponed_due,
             "is_overdue": is_overdue,
             "is_burning": is_burning,
             "priority": prio_txt,
@@ -31462,10 +31546,17 @@ class LegalPlannerApp(ctk.CTk):
         self._coll_pill_status.configure(text=f" {status_txt} ", fg_color=st_bg, bg_color=bg, text_color=st_fg)
 
         dl_disp = dl_raw or "не задан"
-        if is_overdue and days_left is not None:
-            dl_disp = f"{dl_disp} ({days_left}д)"
-        elif is_burning and days_left is not None:
-            dl_disp = f"{dl_disp} (сег.)" if days_left == 0 else f"{dl_disp} (+{days_left}д)"
+        if dl_raw:
+            if is_frozen:
+                dl_disp = f"{dl_raw} (заморожен)"
+            elif is_postponed_due:
+                dl_disp = f"{dl_raw} (пора вернуться)"
+            elif is_postponed:
+                dl_disp = f"{dl_raw} (отложен)"
+            elif is_overdue and days_left is not None:
+                dl_disp = f"{dl_raw} ({days_left}д)"
+            elif is_burning and days_left is not None:
+                dl_disp = f"{dl_raw} (сег.)" if days_left == 0 else f"{dl_raw} (+{days_left}д)"
         dl_bg, dl_fg = self._get_badge_colors("deadline", dl_disp, synth_task)
         self._coll_pill_dl.configure(text=f" {dl_disp} ", fg_color=dl_bg, bg_color=bg, text_color=dl_fg)
 
@@ -32210,7 +32301,7 @@ class LegalPlannerApp(ctk.CTk):
                 effect_key=banner_eff,
                 bg_hex=palette["app_bg"],
                 border_hex=palette["surface_border"],
-                height=int(spec.get("festive_banner_height") or 38),
+                height=24 if (0 < int(self.winfo_height() or 0) <= 800) else 30,
                 animated=self.festive_animations_enabled,
                 is_light=is_light_theme,
                 density=self.festive_particle_density,
@@ -32329,7 +32420,7 @@ class LegalPlannerApp(ctk.CTk):
                 effect_key=eff_key,
                 bg_hex=palette["app_bg"],
                 border_hex=palette["surface_border"],
-                height=int(spec.get("festive_banner_height") or 38),
+                height=24 if (0 < int(self.winfo_height() or 0) <= 800) else 30,
                 animated=self.festive_animations_enabled,
                 is_light=(spec["base_mode"] == "Light"),
                 density=self.festive_particle_density,
@@ -32790,7 +32881,7 @@ class LegalPlannerApp(ctk.CTk):
                     anchor="w",
                 )
                 if not self._header_badge_bar.winfo_ismapped():
-                    self._header_badge_bar.pack(side="top", fill="x", padx=10, pady=(0, 6))
+                    self._header_badge_bar.pack(side="top", fill="x", padx=10, pady=(0, 3))
             else:
                 self._header_badge_bar.pack_forget()
 
@@ -34744,8 +34835,9 @@ class LegalPlannerApp(ctk.CTk):
         self.txt_description.delete("1.0", "end")
 
         # При создании новой задачи автоматически раскрываем реквизиты
-        if self.card_meta_collapsed:
+        if self.card_meta_collapsed or self._desc_focus_expanded:
             self.card_meta_collapsed = False
+            self._desc_focus_expanded = False
             self._apply_card_meta_visibility()
         self._refresh_card_collapsed_summary()
 
@@ -34829,6 +34921,9 @@ class LegalPlannerApp(ctk.CTk):
             theme_mode=self.appearance_mode,
             fallback_px=13,
         )
+        if self._desc_focus_expanded:
+            self._desc_focus_expanded = False
+            self._apply_card_meta_visibility()
 
         self.btn_save_task.configure(text="Сохранить изменения")
         self.btn_delete_task.configure(state="normal")
@@ -37287,6 +37382,7 @@ class LegalPlannerApp(ctk.CTk):
         self._apply_registry_view_visibility()
 
         stored_coll = self.db.get_setting("card_meta_collapsed", "").strip().lower()
+        self._desc_focus_expanded = False
         if stored_coll in ("0", "1", "true", "false"):
             self.card_meta_collapsed = stored_coll in ("1", "true")
             self._apply_card_meta_visibility()
