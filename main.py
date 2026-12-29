@@ -5832,7 +5832,17 @@ class RichTextToolbar(ctk.CTkFrame):
         ultra_compact: bool = False,
         bg_color: Any = "transparent",
     ) -> None:
-        super().__init__(parent, fg_color="transparent", bg_color=bg_color)
+        if ultra_compact:
+            super().__init__(
+                parent,
+                fg_color=("#ffffff", "#1c2432"),
+                bg_color=bg_color,
+                corner_radius=6,
+                border_width=1,
+                border_color=("#cbd5e1", "#334155"),
+            )
+        else:
+            super().__init__(parent, fg_color="transparent", bg_color=bg_color)
         self.target_textbox = target_textbox
         self.get_theme = get_theme
         self.on_hint = on_hint
@@ -5840,6 +5850,7 @@ class RichTextToolbar(ctk.CTkFrame):
         self.ultra_compact = ultra_compact
         self._controls: list[ctk.CTkButton] = []
         self._last_surface_bg: Optional[str] = None
+        self._last_pill_mode: Optional[str] = None
 
         btn_h = 21 if ultra_compact else (24 if compact else 28)
         btn_w = 24 if ultra_compact else (28 if compact else 32)
@@ -5860,7 +5871,7 @@ class RichTextToolbar(ctk.CTkFrame):
             command=lambda: self._apply("bold"),
         )
         gap_sm = 2 if ultra_compact else 3
-        btn_b.pack(side="left", padx=(0, gap_sm))
+        btn_b.pack(side="left", padx=(3 if ultra_compact else 0, gap_sm), pady=1 if ultra_compact else 0)
         attach_tooltip(btn_b, "Полужирный шрифт (Ctrl+B)\nВыделить выбранный фрагмент жирным начертанием")
         self._controls.append(btn_b)
 
@@ -5955,7 +5966,7 @@ class RichTextToolbar(ctk.CTkFrame):
             text_color=("#1e293b", "#cbd5e1"),
             command=lambda: self._apply("clear_all"),
         )
-        btn_clear.pack(side="left")
+        btn_clear.pack(side="left", padx=(0, 3 if ultra_compact else 0), pady=1 if ultra_compact else 0)
         attach_tooltip(btn_clear, "Сбросить всё форматирование\nОчистить жирность, курсив, подчёркивание и маркеры у выделения")
         self._controls.append(btn_clear)
 
@@ -5970,7 +5981,20 @@ class RichTextToolbar(ctk.CTkFrame):
             self._labels.append(lbl_h)
 
     def set_surface_bg(self, bg_hex: str) -> None:
-        """Синхронизирует фон панели форматирования и её кнопок с пастельным фоном родительской карточки."""
+        """Синхронизирует фон панели форматирования с пастельным фоном карточки (в ultra_compact — 1 вызов вместо 11!)."""
+        cur_mode = self.get_theme() if callable(self.get_theme) else "Light"
+        if self.ultra_compact:
+            if getattr(self, "_last_surface_bg", None) == bg_hex and getattr(self, "_last_pill_mode", None) == cur_mode:
+                return
+            self._last_surface_bg = bg_hex
+            self.configure(bg_color=bg_hex)
+            if getattr(self, "_last_pill_mode", None) != cur_mode:
+                self._last_pill_mode = cur_mode
+                pill_bg = "#1c2432" if cur_mode == "Dark" else "#ffffff"
+                for btn in self._controls:
+                    if btn.winfo_exists():
+                        btn.configure(bg_color=pill_bg)
+            return
         if getattr(self, "_last_surface_bg", None) == bg_hex:
             return
         self._last_surface_bg = bg_hex
@@ -7765,6 +7789,14 @@ def get_pil_rounded_btn_photo(
         return None
 
 
+def _resolve_pil_hex(val: Any, is_dark: bool) -> Optional[str]:
+    if val is None:
+        return None
+    if isinstance(val, (tuple, list)) and len(val) >= 2:
+        return str(val[1] if is_dark else val[0])
+    return str(val)
+
+
 def make_pil_rounded_btn(
     parent: tk.Misc,
     width: int,
@@ -7774,11 +7806,11 @@ def make_pil_rounded_btn(
     icon_kind: Optional[str] = None,
     icon_tone: str = "slate",
     icon_size: int = 14,
-    bg: str = "#f8fafc",
-    hover_bg: str = "#dbeafe",
-    border_color: Optional[str] = "#94a3b8",
-    hover_border: Optional[str] = None,
-    fg: str = "#0f172a",
+    bg: Any = "#f8fafc",
+    hover_bg: Any = "#dbeafe",
+    border_color: Any = "#94a3b8",
+    hover_border: Any = None,
+    fg: Any = "#0f172a",
     surface_bg: str = "#ffffff",
     is_dark: bool = False,
     font_size: int = 11,
@@ -7786,38 +7818,59 @@ def make_pil_rounded_btn(
     state: str = "normal",
     command: Optional[Callable[[], Any]] = None,
 ) -> Any:
-    """Создаёт скруглённую кнопку на базе лёгкого tk.Label + кешированного PIL-спрайта (v6.7 D1)."""
-    hov_bd = hover_border if hover_border is not None else border_color
-    cfg = {
+    """
+    Создаёт скруглённую кнопку на базе лёгкого tk.Label + кешированного 2× HiDPI PIL-спрайта (v6.7/v6.8).
+    Поддерживает цветовые пары (light, dark), быструю смену темы/фона (lp_set_theme_and_surface)
+    и переключение состояния normal/disabled (lp_set_state) с нулевым числом вызовов CTk.configure().
+    """
+    hov_bd_raw = hover_border if hover_border is not None else border_color
+    cfg: dict[str, Any] = {
         "w": int(width), "h": int(height), "r": int(radius), "text": text,
         "icon_kind": icon_kind, "icon_tone": icon_tone, "icon_size": int(icon_size),
-        "bg": bg, "hover_bg": hover_bg, "bd": border_color, "hov_bd": hov_bd,
+        "bg": bg, "hover_bg": hover_bg, "bd": border_color, "hov_bd": hov_bd_raw,
         "fg": fg, "surface_bg": surface_bg, "is_dark": bool(is_dark),
         "font_size": int(font_size), "bold": bool(bold), "state": state,
     }
 
-    def _build_pair(s_bg: str) -> tuple[Any, Any]:
-        p_norm = get_pil_rounded_btn_photo(
-            cfg["w"], cfg["h"], cfg["r"], cfg["bg"], cfg["bd"], cfg["fg"],
-            cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
-            cfg["is_dark"], s_bg, cfg["font_size"], cfg["bold"],
-        )
-        p_hov = (
-            get_pil_rounded_btn_photo(
-                cfg["w"], cfg["h"], cfg["r"], cfg["hover_bg"], cfg["hov_bd"], cfg["fg"],
-                cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
-                cfg["is_dark"], s_bg, cfg["font_size"], cfg["bold"],
+    def _build_pair(cur_dark: bool, s_bg: str, cur_state: str) -> tuple[Any, Any]:
+        is_dis = cur_state != "normal"
+        if is_dis:
+            c_bg = "#1e293b" if cur_dark else "#f1f5f9"
+            c_bd = "#334155" if cur_dark else "#cbd5e1"
+            c_fg = "#64748b" if cur_dark else "#94a3b8"
+            c_tone = "muted"
+            p_norm = get_pil_rounded_btn_photo(
+                cfg["w"], cfg["h"], cfg["r"], c_bg, c_bd, c_fg,
+                cfg["text"], cfg["icon_kind"], c_tone, cfg["icon_size"],
+                cur_dark, s_bg, cfg["font_size"], cfg["bold"],
             )
-            if cfg["state"] == "normal"
-            else p_norm
+            return p_norm, p_norm
+        c_bg = _resolve_pil_hex(cfg["bg"], cur_dark) or "#f8fafc"
+        c_hbg = _resolve_pil_hex(cfg["hover_bg"], cur_dark) or c_bg
+        c_bd = _resolve_pil_hex(cfg["bd"], cur_dark)
+        c_hbd = _resolve_pil_hex(cfg["hov_bd"], cur_dark)
+        c_fg = _resolve_pil_hex(cfg["fg"], cur_dark) or "#0f172a"
+        p_norm = get_pil_rounded_btn_photo(
+            cfg["w"], cfg["h"], cfg["r"], c_bg, c_bd, c_fg,
+            cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
+            cur_dark, s_bg, cfg["font_size"], cfg["bold"],
+        )
+        p_hov = get_pil_rounded_btn_photo(
+            cfg["w"], cfg["h"], cfg["r"], c_hbg, c_hbd, c_fg,
+            cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
+            cur_dark, s_bg, cfg["font_size"], cfg["bold"],
         )
         return p_norm, p_hov
 
-    p_norm, p_hov = _build_pair(surface_bg)
+    p_norm, p_hov = _build_pair(bool(is_dark), surface_bg, state)
     if p_norm is None:
         return _make_native_flat_btn(
-            parent, text=text, bg=bg, hover_bg=hover_bg, fg=fg,
-            border_color=border_color, state=state, command=command,
+            parent, text=text,
+            bg=_resolve_pil_hex(bg, is_dark) or "#f8fafc",
+            hover_bg=_resolve_pil_hex(hover_bg, is_dark) or "#dbeafe",
+            fg=_resolve_pil_hex(fg, is_dark) or "#0f172a",
+            border_color=_resolve_pil_hex(border_color, is_dark),
+            state=state, command=command,
         )
 
     lbl = tk.Label(
@@ -7828,32 +7881,56 @@ def make_pil_rounded_btn(
     setattr(lbl, "_lp_img_hov", p_hov)
     setattr(lbl, "_lp_btn_state", state)
     setattr(lbl, "_lp_surface_bg", surface_bg)
+    setattr(lbl, "_lp_is_dark", bool(is_dark))
+    setattr(lbl, "_lp_hovered", False)
 
-    def _set_surface(new_sbg: str) -> None:
-        if getattr(lbl, "_lp_surface_bg", None) == new_sbg:
+    def _rebuild(new_dark: bool, new_sbg: str, new_state: str) -> None:
+        if (
+            getattr(lbl, "_lp_is_dark", None) == bool(new_dark)
+            and getattr(lbl, "_lp_surface_bg", None) == new_sbg
+            and getattr(lbl, "_lp_btn_state", None) == new_state
+        ):
             return
+        setattr(lbl, "_lp_is_dark", bool(new_dark))
         setattr(lbl, "_lp_surface_bg", new_sbg)
-        n_img, h_img = _build_pair(new_sbg)
+        setattr(lbl, "_lp_btn_state", new_state)
+        n_img, h_img = _build_pair(bool(new_dark), new_sbg, new_state)
         if n_img is not None:
             setattr(lbl, "_lp_img_norm", n_img)
             setattr(lbl, "_lp_img_hov", h_img)
+            use_img = h_img if (new_state == "normal" and getattr(lbl, "_lp_hovered", False)) else n_img
             try:
-                lbl.configure(image=n_img, bg=new_sbg)
+                lbl.configure(
+                    image=use_img,
+                    bg=new_sbg,
+                    cursor="hand2" if new_state == "normal" else "arrow",
+                )
             except tk.TclError:
                 pass
 
-    setattr(lbl, "lp_set_surface_bg", _set_surface)
+    setattr(lbl, "lp_set_surface_bg", lambda new_sbg: _rebuild(bool(getattr(lbl, "_lp_is_dark", False)), new_sbg, str(getattr(lbl, "_lp_btn_state", "normal"))))
+    setattr(lbl, "lp_set_theme_and_surface", lambda new_dark, new_sbg: _rebuild(bool(new_dark), new_sbg, str(getattr(lbl, "_lp_btn_state", "normal"))))
+    setattr(lbl, "lp_set_state", lambda new_state: _rebuild(bool(getattr(lbl, "_lp_is_dark", False)), str(getattr(lbl, "_lp_surface_bg", "#ffffff")), str(new_state)))
 
-    if state == "normal":
-        lbl.bind("<Enter>", lambda _e, w=lbl: w.configure(image=getattr(w, "_lp_img_hov")) if w.winfo_exists() else None, add="+")
-        lbl.bind("<Leave>", lambda _e, w=lbl: w.configure(image=getattr(w, "_lp_img_norm")) if w.winfo_exists() else None, add="+")
-        if command is not None:
-            def _on_click(_e: tk.Event, cmd=command) -> str:
+    def _on_enter(_e: tk.Event) -> None:
+        setattr(lbl, "_lp_hovered", True)
+        if str(getattr(lbl, "_lp_btn_state", "normal")) == "normal" and lbl.winfo_exists():
+            lbl.configure(image=getattr(lbl, "_lp_img_hov"))
+
+    def _on_leave(_e: tk.Event) -> None:
+        setattr(lbl, "_lp_hovered", False)
+        if lbl.winfo_exists():
+            lbl.configure(image=getattr(lbl, "_lp_img_norm"))
+
+    lbl.bind("<Enter>", _on_enter, add="+")
+    lbl.bind("<Leave>", _on_leave, add="+")
+    if command is not None:
+        def _on_click(_e: tk.Event, cmd=command) -> str:
+            if str(getattr(lbl, "_lp_btn_state", "normal")) == "normal":
                 cmd()
-                return "break"
-            lbl.bind("<Button-1>", _on_click, add="+")
+            return "break"
+        lbl.bind("<Button-1>", _on_click, add="+")
     return lbl
-
 
 def get_pil_rounded_checkbox_photo(
     checked: bool,
@@ -28513,6 +28590,11 @@ class LegalPlannerApp(ctk.CTk):
         self._option_menu_wrappers: list[ctk.CTkFrame] = []
         self._card_labels: list[ctk.CTkLabel] = []
         self._card_bg_widgets: list[Any] = []
+        self._card_pil_buttons: list[Any] = []
+        self._detail_actions_mode: Optional[str] = None
+        self._last_detail_pin_sig: Optional[tuple[str, bool]] = None
+        self._card_placeholder_color_sig: dict[str, str] = {}
+        self._last_subtask_progress_sig: Optional[tuple[int, int]] = None
         self._card_row_frames: list[ctk.CTkFrame] = []
         self._detail_bg_frames: list[ctk.CTkFrame] = []
         self._detail_bg_labels: list[ctk.CTkLabel] = []
@@ -30384,21 +30466,14 @@ class LegalPlannerApp(ctk.CTk):
             row=0, column=1, sticky="ew"
         )
 
-        self.btn_collapse_meta = ctk.CTkButton(
-            id_title_head,
-            text="Свернуть реквизиты",
-            image=get_ui_icon("chev_up", "slate", 12),
-            compound="left",
-            width=148,
-            height=22,
-            corner_radius=6,
-            border_width=1,
-            border_color=("#94a3b8", "#3b4c68"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            bg_color=SCROLL_BG,
-            fg_color=("#ffffff", "#1c2432"),
-            hover_color=("#dbeafe", "#263247"),
-            text_color=("#1e293b", "#cbd5e1"),
+        _init_dark = self.appearance_mode == "Dark"
+        _init_sbg = self._get_palette()["scroll_bg"]
+        self.btn_collapse_meta = make_pil_rounded_btn(
+            id_title_head, width=148, height=22, radius=6,
+            text="Свернуть реквизиты", icon_kind="chev_up", icon_tone="slate", icon_size=12,
+            bg=("#ffffff", "#1c2432"), hover_bg=("#dbeafe", "#263247"),
+            border_color=("#94a3b8", "#3b4c68"), fg=("#1e293b", "#cbd5e1"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=11, bold=True,
             command=self._toggle_card_meta_collapsed,
         )
         self.btn_collapse_meta.grid(row=0, column=2, sticky="e", padx=(6, 0))
@@ -30406,7 +30481,7 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_collapse_meta,
             "Свернуть верхние реквизиты\nОсвободить максимум высоты для поля «Описание / Правовая позиция»",
         )
-        self._card_bg_widgets.append(self.btn_collapse_meta)
+        self._card_pil_buttons.append(self.btn_collapse_meta)
 
         self.entry_task_id = ctk.CTkEntry(
             id_title_row,
@@ -30452,44 +30527,29 @@ class LegalPlannerApp(ctk.CTk):
             ent_head, "Контрагенты / Объекты"
         ).grid(row=0, column=0, sticky="w")
 
-        btn_pick_cp = ctk.CTkButton(
-            ent_head,
-            text="Из справочника",
-            image=get_ui_icon("book", "teal", 12),
-            compound="left",
-            width=120,
-            height=21,
-            corner_radius=6,
-            border_width=1,
-            border_color=("#9acbd2", "#2b505d"),
-            font=ctk.CTkFont(size=10, weight="bold"),
-            fg_color=("#e5f4f6", "#15282f"),
-            hover_color=("#d0ebef", "#1d3740"),
-            text_color=("#0e7490", "#67e8f9"),
-            bg_color=SCROLL_BG,
+        btn_pick_cp = make_pil_rounded_btn(
+            ent_head, width=120, height=21, radius=6,
+            text="Из справочника", icon_kind="book", icon_tone="teal", icon_size=12,
+            bg=("#e5f4f6", "#15282f"), hover_bg=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"), fg=("#0e7490", "#67e8f9"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=10, bold=True,
             command=self._open_counterparty_picker,
         )
         btn_pick_cp.grid(row=0, column=1, sticky="e", padx=(4, 3))
         attach_tooltip(btn_pick_cp, "Выбрать из справочника (один или несколько)\nОтметьте нужных контрагентов, договоры или кадастровые объекты — они объединятся через «; »")
-        self._card_bg_widgets.append(btn_pick_cp)
+        self._card_pil_buttons.append(btn_pick_cp)
 
-        btn_add_cp = ctk.CTkButton(
-            ent_head,
-            text="",
-            image=get_ui_icon("plus", "teal", 12),
-            width=24,
-            height=21,
-            corner_radius=6,
-            border_width=1,
-            border_color=("#9acbd2", "#2b505d"),
-            fg_color=("#e5f4f6", "#15282f"),
-            hover_color=("#d0ebef", "#1d3740"),
-            bg_color=SCROLL_BG,
+        btn_add_cp = make_pil_rounded_btn(
+            ent_head, width=24, height=21, radius=6,
+            icon_kind="plus", icon_tone="teal", icon_size=12,
+            bg=("#e5f4f6", "#15282f"), hover_bg=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"), fg=("#0e7490", "#67e8f9"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=self._quick_save_current_counterparty,
         )
         btn_add_cp.grid(row=0, column=2, sticky="e")
         attach_tooltip(btn_add_cp, "Добавить в справочник контрагентов\nСохранить все новые записи из поля (через «;») или добавить ещё одного контрагента к текущим")
-        self._card_bg_widgets.append(btn_add_cp)
+        self._card_pil_buttons.append(btn_add_cp)
 
         self.txt_entity = ctk.CTkTextbox(
             self.card_meta_frame,
@@ -30544,23 +30604,17 @@ class LegalPlannerApp(ctk.CTk):
         self._tonal_option_menus.append(self.opt_category)
         self._detail_border_widgets.append(wrap_cat)
 
-        btn_quick_cat = ctk.CTkButton(
-            cat_box,
-            text="",
-            image=get_ui_icon("plus", "blue", 13),
-            width=28,
-            height=25,
-            corner_radius=7,
-            border_width=1,
-            border_color=("#9ebce4", "#304a6e"),
-            fg_color=("#e8f1fc", "#172438"),
-            hover_color=("#d5e6fa", "#1e314d"),
-            bg_color=SCROLL_BG,
+        btn_quick_cat = make_pil_rounded_btn(
+            cat_box, width=28, height=25, radius=7,
+            icon_kind="plus", icon_tone="blue", icon_size=13,
+            bg=("#e8f1fc", "#172438"), hover_bg=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"), fg=("#1e40af", "#93c5fd"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=lambda: self._open_quick_add_directory("category"),
         )
         btn_quick_cat.grid(row=0, column=1)
         attach_tooltip(btn_quick_cat, "Добавить новую категорию\nБыстро пополнить справочник категорий и выбрать её для задачи")
-        self._card_bg_widgets.append(btn_quick_cat)
+        self._card_pil_buttons.append(btn_quick_cat)
 
         stat_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         stat_box.grid(row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 2))
@@ -30584,23 +30638,17 @@ class LegalPlannerApp(ctk.CTk):
         self._tonal_option_menus.append(self.opt_status)
         self._detail_border_widgets.append(wrap_stat)
 
-        btn_quick_stat = ctk.CTkButton(
-            stat_box,
-            text="",
-            image=get_ui_icon("plus", "green", 13),
-            width=28,
-            height=25,
-            corner_radius=7,
-            border_width=1,
-            border_color=("#9ecfb6", "#2d5246"),
-            fg_color=("#e7f5ed", "#162923"),
-            hover_color=("#d2edde", "#1e3a30"),
-            bg_color=SCROLL_BG,
+        btn_quick_stat = make_pil_rounded_btn(
+            stat_box, width=28, height=25, radius=7,
+            icon_kind="plus", icon_tone="green", icon_size=13,
+            bg=("#e7f5ed", "#162923"), hover_bg=("#d2edde", "#1e3a30"),
+            border_color=("#9ecfb6", "#2d5246"), fg=("#15803d", "#86efac"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=lambda: self._open_quick_add_directory("status"),
         )
         btn_quick_stat.grid(row=0, column=1)
         attach_tooltip(btn_quick_stat, "Добавить новый статус\nБыстро пополнить справочник статусов и выбрать его для задачи")
-        self._card_bg_widgets.append(btn_quick_stat)
+        self._card_pil_buttons.append(btn_quick_stat)
 
         # Строка 6-7: Приоритет (+ кнопка добавления) | Дедлайн
         self._make_card_label(self.card_meta_frame, "Приоритет").grid(
@@ -30633,23 +30681,17 @@ class LegalPlannerApp(ctk.CTk):
         self._tonal_option_menus.append(self.opt_priority)
         self._detail_border_widgets.append(wrap_prio)
 
-        btn_quick_prio = ctk.CTkButton(
-            prio_box,
-            text="",
-            image=get_ui_icon("plus", "amber", 13),
-            width=28,
-            height=25,
-            corner_radius=7,
-            border_width=1,
-            border_color=("#e2c89d", "#54422a"),
-            fg_color=("#fbf3e4", "#2a2216"),
-            hover_color=("#f5e5c7", "#3a2f20"),
-            bg_color=SCROLL_BG,
+        btn_quick_prio = make_pil_rounded_btn(
+            prio_box, width=28, height=25, radius=7,
+            icon_kind="plus", icon_tone="amber", icon_size=13,
+            bg=("#fbf3e4", "#2a2216"), hover_bg=("#f5e5c7", "#3a2f20"),
+            border_color=("#e2c89d", "#54422a"), fg=("#b45309", "#fbbf24"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=lambda: self._open_quick_add_directory("priority"),
         )
         btn_quick_prio.grid(row=0, column=1)
         attach_tooltip(btn_quick_prio, "Добавить новый приоритет\nБыстро пополнить справочник приоритетов и выбрать его для задачи")
-        self._card_bg_widgets.append(btn_quick_prio)
+        self._card_pil_buttons.append(btn_quick_prio)
 
         deadline_row = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         deadline_row.grid(row=7, column=1, sticky="ew", padx=(4, 0), pady=(0, 2))
@@ -30670,58 +30712,40 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(self.entry_deadline)
         self._detail_border_widgets.append(self.entry_deadline)
 
-        btn_cal = ctk.CTkButton(
-            deadline_row,
-            text="",
-            image=get_ui_icon("calendar", "blue", 15),
-            width=32,
-            height=25,
-            corner_radius=8,
-            border_width=1,
-            border_color=("#9ebce4", "#304a6e"),
-            fg_color=("#e8f1fc", "#172438"),
-            hover_color=("#d5e6fa", "#1e314d"),
-            bg_color=SCROLL_BG,
+        btn_cal = make_pil_rounded_btn(
+            deadline_row, width=32, height=25, radius=7,
+            icon_kind="calendar", icon_tone="blue", icon_size=14,
+            bg=("#e8f1fc", "#172438"), hover_bg=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"), fg=("#1e40af", "#93c5fd"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=self._open_date_picker,
         )
         btn_cal.grid(row=0, column=1, padx=(0, 3))
         attach_tooltip(btn_cal, "Открыть календарь выбора срока\nВыбор даты с учётом рабочих и праздничных дней РФ")
-        self._card_bg_widgets.append(btn_cal)
+        self._card_pil_buttons.append(btn_cal)
 
-        btn_clear_dl = ctk.CTkButton(
-            deadline_row,
-            text="",
-            image=get_ui_icon("close", "slate", 13),
-            width=28,
-            height=25,
-            corner_radius=8,
-            border_width=1,
-            border_color=("#94a3b8", "#475569"),
-            bg_color=SCROLL_BG,
-            fg_color=("#ffffff", "#263247"),
-            hover_color=("#fee2e2", "#4c566a"),
+        btn_clear_dl = make_pil_rounded_btn(
+            deadline_row, width=28, height=25, radius=7,
+            icon_kind="close", icon_tone="slate", icon_size=13,
+            bg=("#ffffff", "#263247"), hover_bg=("#fee2e2", "#4c566a"),
+            border_color=("#94a3b8", "#475569"), fg=("#334155", "#cbd5e1"),
+            surface_bg=_init_sbg, is_dark=_init_dark,
             command=lambda: self._set_deadline_text(""),
         )
         btn_clear_dl.grid(row=0, column=2)
         attach_tooltip(btn_clear_dl, "Очистить дедлайн задачи")
-        self._card_bg_widgets.append(btn_clear_dl)
+        self._card_pil_buttons.append(btn_clear_dl)
 
         # Строка 8: Быстрый срок (компактная полоса на всю ширину — row=8, ниже Приоритета и Дедлайна в row=7!)
-        quick_dates = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
+        quick_dates = tk.Frame(self.card_meta_frame, bg=_init_sbg, bd=0, highlightthickness=0)
         quick_dates.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         self._card_row_frames.append(quick_dates)
 
-        lbl_qd = ctk.CTkLabel(
-            quick_dates,
-            text="Срок:",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=SCROLL_BG,
-            bg_color=SCROLL_BG,
-            text_color=("#64748b", "#8b98ae"),
-            width=38,
-            anchor="w",
+        lbl_qd = tk.Label(
+            quick_dates, text="Срок:", font=self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
+            bg=_init_sbg, fg=self._get_palette()["muted_text"], anchor="w", bd=0, highlightthickness=0,
         )
-        lbl_qd.grid(row=0, column=0, sticky="w", padx=(0, 4))
+        lbl_qd.grid(row=0, column=0, sticky="w", padx=(0, 6))
         self._card_labels.append(lbl_qd)
 
         for idx, (label, delta, is_biz) in enumerate(
@@ -30914,21 +30938,12 @@ class LegalPlannerApp(ctk.CTk):
         self.desc_toolbar.grid(row=0, column=1, sticky="w", padx=(0, 4))
         self._card_bg_widgets.append(self.desc_toolbar)
 
-        self.btn_open_desc_modal = ctk.CTkButton(
-            desc_header,
-            text="Редактор",
-            image=get_ui_icon("expand", "blue", 12),
-            compound="left",
-            width=84,
-            height=21,
-            corner_radius=6,
-            border_width=1,
-            border_color=("#9ebce4", "#304a6e"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            bg_color=SCROLL_BG,
-            fg_color=("#e8f1fc", "#172438"),
-            hover_color=("#d5e6fa", "#1e314d"),
-            text_color=("#1e40af", "#93c5fd"),
+        self.btn_open_desc_modal = make_pil_rounded_btn(
+            desc_header, width=84, height=22, radius=6,
+            text="Редактор", icon_kind="expand", icon_tone="blue", icon_size=12,
+            bg=("#e8f1fc", "#172438"), hover_bg=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"), fg=("#1e40af", "#93c5fd"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=11, bold=True,
             command=self._open_description_modal,
         )
         self.btn_open_desc_modal.grid(row=0, column=2, sticky="e")
@@ -30936,7 +30951,7 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_open_desc_modal,
             "Открыть расширенный редактор\nОтдельное просторное окно для просмотра, форматирования и копирования правовой позиции",
         )
-        self._card_bg_widgets.append(self.btn_open_desc_modal)
+        self._card_pil_buttons.append(self.btn_open_desc_modal)
 
         self.txt_description.grid(row=1, column=0, sticky="nsew")
         configure_rich_text_tags(self.txt_description._textbox, self.appearance_mode, fallback_px=13)
@@ -30957,38 +30972,31 @@ class LegalPlannerApp(ctk.CTk):
         self.linked_tasks_bar.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(self.linked_tasks_bar)
 
-        lbl_lnk = ctk.CTkLabel(
-            self.linked_tasks_bar,
-            text=" Связи:",
-            image=get_ui_icon("link", "teal", 13),
-            compound="left",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=SCROLL_BG,
-            bg_color=SCROLL_BG,
-            text_color=("#475569", "#94a3b8"),
-        )
+        _lnk_ic = get_tk_icon("link", "teal", 13, _init_dark)
+        _lnk_kw: dict[str, Any] = {
+            "text": " Связи:", "font": self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
+            "bg": _init_sbg, "fg": self._get_palette()["muted_text"], "bd": 0, "highlightthickness": 0,
+        }
+        if _lnk_ic is not None:
+            _lnk_kw["image"] = _lnk_ic
+            _lnk_kw["compound"] = "left"
+        lbl_lnk = tk.Label(self.linked_tasks_bar, **_lnk_kw)
+        if _lnk_ic is not None:
+            setattr(lbl_lnk, "_lp_img_ref", _lnk_ic)
         lbl_lnk.grid(row=0, column=0, sticky="w", padx=(0, 5))
+        self._lbl_card_links_hdr = lbl_lnk
         self._card_labels.append(lbl_lnk)
 
-        self.linked_chips_frame = tk.Frame(self.linked_tasks_bar, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
+        self.linked_chips_frame = tk.Frame(self.linked_tasks_bar, bg=_init_sbg, bd=0, highlightthickness=0)
         self.linked_chips_frame.grid(row=0, column=1, sticky="ew")
         self._card_row_frames.append(self.linked_chips_frame)
 
-        self.btn_add_link = ctk.CTkButton(
-            self.linked_tasks_bar,
-            text="Связать",
-            image=get_ui_icon("link", "teal", 12),
-            compound="left",
-            width=88,
-            height=24,
-            corner_radius=6,
-            border_width=1,
-            border_color=("#9acbd2", "#2b505d"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=("#e5f4f6", "#15282f"),
-            hover_color=("#d0ebef", "#1d3740"),
-            text_color=("#0e7490", "#67e8f9"),
-            bg_color=SCROLL_BG,
+        self.btn_add_link = make_pil_rounded_btn(
+            self.linked_tasks_bar, width=88, height=24, radius=6,
+            text="Связать", icon_kind="link", icon_tone="teal", icon_size=12,
+            bg=("#e5f4f6", "#15282f"), hover_bg=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"), fg=("#0e7490", "#67e8f9"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=11, bold=True,
             command=self._open_link_task_dialog,
         )
         self.btn_add_link.grid(row=0, column=2, sticky="e", padx=(6, 0))
@@ -30996,7 +31004,7 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_add_link,
             "Связать с другим делом\nСоздать двунаправленную связь с визуальной скобкой и переходом в 1 клик",
         )
-        self._card_bg_widgets.append(self.btn_add_link)
+        self._card_pil_buttons.append(self.btn_add_link)
 
         # -----------------------------------------------------------------
         # ROW 3: Нижние кнопки действий (Сохранить, Дублировать, Печать, Удалить)
@@ -31029,21 +31037,12 @@ class LegalPlannerApp(ctk.CTk):
         )
         self._card_bg_widgets.append(self.btn_save_task)
 
-        self.btn_duplicate_task = ctk.CTkButton(
-            card_actions,
-            text="Дубл.",
-            image=get_ui_icon("copy", "teal", 15),
-            compound="left",
-            width=72,
-            height=31,
-            corner_radius=8,
-            border_width=1,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#e5f4f6", "#15282f"),
-            hover_color=("#d0ebef", "#1d3740"),
-            border_color=("#9acbd2", "#2b505d"),
-            text_color=("#0e7490", "#67e8f9"),
-            bg_color=SCROLL_BG,
+        self.btn_duplicate_task = make_pil_rounded_btn(
+            card_actions, width=72, height=31, radius=8,
+            text="Дубл.", icon_kind="copy", icon_tone="teal", icon_size=14,
+            bg=("#e5f4f6", "#15282f"), hover_bg=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"), fg=("#0e7490", "#67e8f9"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=12, bold=True,
             command=self._duplicate_current_task,
         )
         self.btn_duplicate_task.grid(row=0, column=1, padx=(0, 4))
@@ -31051,23 +31050,14 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_duplicate_task,
             "Дублировать (клонировать) задачу\nСоздать копию текущего дела с переносом этапов и настройкой срока",
         )
-        self._card_bg_widgets.append(self.btn_duplicate_task)
+        self._card_pil_buttons.append(self.btn_duplicate_task)
 
-        self.btn_print_card = ctk.CTkButton(
-            card_actions,
-            text="Печать",
-            image=get_ui_icon("print", "violet", 15),
-            compound="left",
-            width=80,
-            height=31,
-            corner_radius=8,
-            border_width=1,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#f1ebfa", "#241d36"),
-            hover_color=("#e4d8f7", "#31274a"),
-            border_color=("#c3afe2", "#473a66"),
-            text_color=("#5b21b6", "#d8b4fe"),
-            bg_color=SCROLL_BG,
+        self.btn_print_card = make_pil_rounded_btn(
+            card_actions, width=80, height=31, radius=8,
+            text="Печать", icon_kind="print", icon_tone="violet", icon_size=14,
+            bg=("#f1ebfa", "#241d36"), hover_bg=("#e4d8f7", "#31274a"),
+            border_color=("#c3afe2", "#473a66"), fg=("#5b21b6", "#d8b4fe"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=12, bold=True,
             command=self._print_task_card,
         )
         self.btn_print_card.grid(row=0, column=2, padx=(0, 4))
@@ -31075,23 +31065,14 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_print_card,
             "Печать карточки задачи (HTML / A4)\nСформировать полную карточку дела с этапами и журналом для доклада руководству",
         )
-        self._card_bg_widgets.append(self.btn_print_card)
+        self._card_pil_buttons.append(self.btn_print_card)
 
-        self.btn_email_card = ctk.CTkButton(
-            card_actions,
-            text="Почта",
-            image=get_ui_icon("mail", "blue", 15),
-            compound="left",
-            width=74,
-            height=31,
-            corner_radius=8,
-            border_width=1,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#e8f1fc", "#172438"),
-            hover_color=("#d5e6fa", "#1e314d"),
-            border_color=("#9ebce4", "#304a6e"),
-            text_color=("#1e40af", "#93c5fd"),
-            bg_color=SCROLL_BG,
+        self.btn_email_card = make_pil_rounded_btn(
+            card_actions, width=74, height=31, radius=8,
+            text="Почта", icon_kind="mail", icon_tone="blue", icon_size=14,
+            bg=("#e8f1fc", "#172438"), hover_bg=("#d5e6fa", "#1e314d"),
+            border_color=("#9ebce4", "#304a6e"), fg=("#1e40af", "#93c5fd"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=12, bold=True,
             command=self._open_email_from_card,
         )
         self.btn_email_card.grid(row=0, column=3, padx=(0, 4))
@@ -31099,23 +31080,14 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_email_card,
             "Отправить письмо по этой задаче (Почта v6.0)\nПодставляет e-mail выбранных контрагентов, тему и вложения задачи (SMTP / .eml / Веб-почта)",
         )
-        self._card_bg_widgets.append(self.btn_email_card)
+        self._card_pil_buttons.append(self.btn_email_card)
 
-        self.btn_delete_task = ctk.CTkButton(
-            card_actions,
-            text="Удалить",
-            image=get_ui_icon("trash", "red", 15),
-            compound="left",
-            width=82,
-            height=31,
-            corner_radius=8,
-            border_width=1,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#fcecef", "#361720"),
-            hover_color=("#f9d4dc", "#4a1e2b"),
-            border_color=("#e6a8b5", "#7f293b"),
-            text_color=("#b91c1c", "#fda4af"),
-            bg_color=SCROLL_BG,
+        self.btn_delete_task = make_pil_rounded_btn(
+            card_actions, width=82, height=31, radius=8,
+            text="Удалить", icon_kind="trash", icon_tone="red", icon_size=14,
+            bg=("#fcecef", "#361720"), hover_bg=("#f9d4dc", "#4a1e2b"),
+            border_color=("#e6a8b5", "#7f293b"), fg=("#b91c1c", "#fda4af"),
+            surface_bg=_init_sbg, is_dark=_init_dark, font_size=12, bold=True,
             command=self._delete_current_task,
         )
         self.btn_delete_task.grid(row=0, column=4)
@@ -31123,7 +31095,7 @@ class LegalPlannerApp(ctk.CTk):
             self.btn_delete_task,
             "Удалить задачу в Корзину\nПереместить дело в корзину (хранится 30 дней с возможностью восстановления)",
         )
-        self._card_bg_widgets.append(self.btn_delete_task)
+        self._card_pil_buttons.append(self.btn_delete_task)
 
         # Применяем начальное состояние свернутости реквизитов
         self._apply_card_meta_visibility()
@@ -31185,7 +31157,11 @@ class LegalPlannerApp(ctk.CTk):
             if w is None or not w.winfo_exists():
                 continue
             is_ph = bool(getattr(self, flag_attr, False))
-            w.configure(text_color=palette["muted_text"] if is_ph else palette["label_fg"])
+            target_col = palette["muted_text"] if is_ph else palette["label_fg"]
+            if self._card_placeholder_color_sig.get(field_key) == target_col:
+                continue
+            self._card_placeholder_color_sig[field_key] = target_col
+            w.configure(text_color=target_col)
 
     def _show_card_field_placeholder(self, field_key: str) -> None:
         if field_key == "title":
@@ -31480,8 +31456,10 @@ class LegalPlannerApp(ctk.CTk):
         self._coll_lbl_meta.configure(wraplength=wrap_px)
 
     def _refresh_card_collapsed_summary(self) -> None:
-        """Обновляет компактную полосу-резюме реквизитов текущими значениями карточки и темы."""
+        """Обновляет компактную полосу-резюме реквизитов (пропускает работу, пока полоса скрыта — v6.8 perf)."""
         if not hasattr(self, "card_collapsed_bar") or not self.card_collapsed_bar.winfo_exists():
+            return
+        if not self._is_card_meta_effectively_collapsed():
             return
         palette = self._get_palette()
         is_dark = self.appearance_mode == "Dark"
@@ -32742,25 +32720,48 @@ class LegalPlannerApp(ctk.CTk):
         self._tab_palette_sig[tab_key] = t_sig
 
         bkt = self._get_detail_tab_buckets().get(tab_key) or {}
+        is_dark_m = self.appearance_mode == "Dark"
+        handled_borders: set[int] = set()
         if tab_key == self.TAB_CARD:
+            border_ids = {id(bw) for bw in bkt.get("borders", ())}
             for lbl in self._card_labels:
                 if lbl.winfo_exists():
                     if isinstance(lbl, tk.Label):
-                        lbl.configure(bg=detail_bg, fg=palette["label_fg"])
+                        lbl.configure(bg=detail_bg, fg=palette["muted_text"] if lbl is getattr(self, "_lbl_card_links_hdr", None) else palette["label_fg"])
                     else:
                         lbl.configure(fg_color=detail_bg, bg_color=detail_bg, text_color=palette["label_fg"])
+            if hasattr(self, "_lbl_card_links_hdr") and self._lbl_card_links_hdr.winfo_exists():
+                _ic_lk = get_tk_icon("link", "teal", 13, is_dark_m)
+                if _ic_lk is not None:
+                    setattr(self._lbl_card_links_hdr, "_lp_img_ref", _ic_lk)
+                    self._lbl_card_links_hdr.configure(image=_ic_lk, bg=detail_bg, fg=palette["muted_text"])
             for frame in self._card_row_frames:
                 if frame.winfo_exists():
                     if isinstance(frame, tk.Frame) and not isinstance(frame, ctk.CTkFrame):
                         frame.configure(bg=detail_bg)
                     else:
                         frame.configure(fg_color=detail_bg, bg_color=detail_bg)
+            # Лёгкие PIL-кнопки обновляются из кеша спрайтов без единого CTk.configure()!
+            for pbtn in self._card_pil_buttons:
+                if pbtn.winfo_exists():
+                    fn_ts = getattr(pbtn, "lp_set_theme_and_surface", None)
+                    if callable(fn_ts):
+                        fn_ts(is_dark_m, detail_bg)
+            # Объединяем bg_color + border_color в ОДИН вызов configure() (минус 7 лишних перерисовок Canvas!)
             for widget in self._card_bg_widgets:
                 if widget.winfo_exists():
-                    widget.configure(bg_color=detail_bg)
-            if hasattr(self, "desc_toolbar") and self.desc_toolbar.winfo_exists():
-                self.desc_toolbar.set_surface_bg(detail_bg)
-            if hasattr(self, "card_collapsed_bar") and self.card_collapsed_bar.winfo_exists():
+                    if widget is getattr(self, "desc_toolbar", None):
+                        widget.set_surface_bg(detail_bg)
+                    elif id(widget) in border_ids:
+                        widget.configure(bg_color=detail_bg, border_color=detail_border)
+                        handled_borders.add(id(widget))
+                    else:
+                        widget.configure(bg_color=detail_bg)
+            if (
+                self._is_card_meta_effectively_collapsed()
+                and hasattr(self, "card_collapsed_bar")
+                and self.card_collapsed_bar.winfo_exists()
+            ):
                 self.card_collapsed_bar.configure(bg_color=detail_bg, border_color=detail_border)
         else:
             sf_map = {
@@ -32792,7 +32793,7 @@ class LegalPlannerApp(ctk.CTk):
                 else:
                     widget.configure(bg_color=detail_bg)
         for bw in bkt.get("borders", ()):
-            if bw.winfo_exists():
+            if bw.winfo_exists() and id(bw) not in handled_borders:
                 bw.configure(border_color=detail_border)
 
     def _apply_theme_styles(self, defer_overlay: bool = False) -> None:
@@ -32801,6 +32802,8 @@ class LegalPlannerApp(ctk.CTk):
         self._tab_palette_sig.clear()
         self._last_entity_chips_sig = None
         self._last_linked_bar_sig = None
+        self._last_detail_pin_sig = None
+        self._card_placeholder_color_sig.clear()
         palette = self._get_palette()
         scroll_bg = palette["scroll_bg"]
 
@@ -34841,18 +34844,8 @@ class LegalPlannerApp(ctk.CTk):
             self._apply_card_meta_visibility()
         self._refresh_card_collapsed_summary()
 
-        self.btn_save_task.configure(text="Создать задачу")
-        self.btn_delete_task.configure(state="disabled")
-        self.btn_print_card.configure(state="disabled")
-        if hasattr(self, "btn_email_card"):
-            self.btn_email_card.configure(state="disabled")
-        if hasattr(self, "btn_duplicate_task"):
-            self.btn_duplicate_task.configure(state="disabled")
-        if hasattr(self, "btn_add_link"):
-            self.btn_add_link.configure(state="disabled")
-        if hasattr(self, "btn_pin_detail"):
-            self.btn_pin_detail.configure(state="disabled")
-            self._update_detail_pin_style(False)
+        self._apply_detail_actions_mode("new")
+        self._update_detail_pin_style(False)
         self._render_linked_tasks_bar(None)
         self._sync_detail_panel_palette(task=None)
 
@@ -34925,18 +34918,8 @@ class LegalPlannerApp(ctk.CTk):
             self._desc_focus_expanded = False
             self._apply_card_meta_visibility()
 
-        self.btn_save_task.configure(text="Сохранить изменения")
-        self.btn_delete_task.configure(state="normal")
-        self.btn_print_card.configure(state="normal")
-        if hasattr(self, "btn_email_card"):
-            self.btn_email_card.configure(state="normal")
-        if hasattr(self, "btn_duplicate_task"):
-            self.btn_duplicate_task.configure(state="normal")
-        if hasattr(self, "btn_add_link"):
-            self.btn_add_link.configure(state="normal")
-        if hasattr(self, "btn_pin_detail"):
-            self.btn_pin_detail.configure(state="normal")
-            self._update_detail_pin_style(bool(task.get("is_pinned")))
+        self._apply_detail_actions_mode("existing")
+        self._update_detail_pin_style(bool(task.get("is_pinned")))
         self._sync_detail_panel_palette(task=task)
         self._render_linked_tasks_bar(task_id)
 
@@ -34960,6 +34943,24 @@ class LegalPlannerApp(ctk.CTk):
         self._dirty_tabs = {self.TAB_SUBTASKS, self.TAB_DOCS, self.TAB_LOGS}
         if self.tabview.get() != self.TAB_CARD:
             self.tabview.set(self.TAB_CARD)
+
+    def _apply_detail_actions_mode(self, mode: str) -> None:
+        """Переключает состояние кнопок карточки только при реальной смене режима (Новая ↔ Существующая — v6.8 perf)."""
+        if self._detail_actions_mode == mode:
+            return
+        self._detail_actions_mode = mode
+        is_existing = (mode == "existing")
+        st_val = "normal" if is_existing else "disabled"
+        self.btn_save_task.configure(text="Сохранить изменения" if is_existing else "Создать задачу")
+        for attr_nm in ("btn_delete_task", "btn_print_card", "btn_email_card", "btn_duplicate_task", "btn_add_link", "btn_pin_detail"):
+            btn = getattr(self, attr_nm, None)
+            if btn is None or not btn.winfo_exists():
+                continue
+            fn_st = getattr(btn, "lp_set_state", None)
+            if callable(fn_st):
+                fn_st(st_val)
+            else:
+                btn.configure(state=st_val)
 
     def _set_secondary_tabs_enabled(self, enabled: bool) -> None:
         if enabled and self._secondary_tabs_enabled is True:
@@ -35829,12 +35830,15 @@ class LegalPlannerApp(ctk.CTk):
 
         _render_sub_chunk(0, first_n)
     def _update_subtasks_progress_widgets(self, done_cnt: int, total_cnt: int) -> None:
-        ratio = (done_cnt / total_cnt) if total_cnt > 0 else 0.0
-        pct = int(round(ratio * 100))
-        self.progress_subtasks.set(ratio)
-        self.lbl_subtask_progress.configure(
-            text=f"Прогресс этапов: {done_cnt} из {total_cnt} ({pct}%)"
-        )
+        sig = (int(done_cnt), int(total_cnt))
+        if getattr(self, "_last_subtask_progress_sig", None) != sig:
+            self._last_subtask_progress_sig = sig
+            ratio = (done_cnt / total_cnt) if total_cnt > 0 else 0.0
+            pct = int(round(ratio * 100))
+            self.progress_subtasks.set(ratio)
+            self.lbl_subtask_progress.configure(
+                text=f"Прогресс этапов: {done_cnt} из {total_cnt} ({pct}%)"
+            )
         self._update_tab_badge(self.TAB_SUBTASKS, f"({done_cnt}/{total_cnt})" if total_cnt > 0 else "")
 
     def _on_task_modified_in_place(self, task_id: int) -> None:
@@ -36856,6 +36860,10 @@ class LegalPlannerApp(ctk.CTk):
     def _update_detail_pin_style(self, is_pinned: bool) -> None:
         if not hasattr(self, "btn_pin_detail") or not self.btn_pin_detail.winfo_exists():
             return
+        pin_sig = (self.appearance_mode, bool(is_pinned))
+        if getattr(self, "_last_detail_pin_sig", None) == pin_sig:
+            return
+        self._last_detail_pin_sig = pin_sig
         if is_pinned:
             self.btn_pin_detail.configure(
                 text="",

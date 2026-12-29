@@ -134,6 +134,7 @@ echo - feat(ui,toolbar): add ultra_compact mode to RichTextToolbar and embed for
 echo - feat(ui,card): add clean 1-click collapse/expand and temporary click-in-text auto-expand preserving cursor position without breaking mouse drag selection, with Esc/button/task-switch restore under Win32 WM_SETREDRAW>> "%COMMIT_MSG_FILE%"
 echo - fix(ui,responsive): tighten top chrome and card metadata heights (25px inputs, 20px quick dates, 26px entity, 34px start title, adaptive title cap for 768p/860p/1080p, minsize 1240x720 and right pane minsize=520) so all header buttons, Description and action buttons remain fully visible>> "%COMMIT_MSG_FILE%"
 echo - fix(ui,s2): make _refresh_card_collapsed_summary fully S2-aware for Frozen and Postponed deadline pills>> "%COMMIT_MSG_FILE%"
+echo - perf(ui,card): cut per-click CTk.configure() calls ~3.5x while preserving pastel right-panel tinting — convert 14 fixed card buttons to themed cached PIL rounded buttons, make ultra_compact RichTextToolbar a constant-bg pill capsule, merge bg_color+border_color updates and skip hidden collapsed summary and redundant state/color/progress reconfigures>> "%COMMIT_MSG_FILE%"
 echo - chore(release): bump APP_VERSION to 6.8, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
