@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.6"
+APP_VERSION: str = "6.7"
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -93,6 +93,7 @@ STATUS_APPROVAL = "На согласовании"
 STATUS_WAITING = "Ожидание ответа"
 STATUS_FROZEN = "Заморожена"
 STATUS_POSTPONED = "Отложена"
+STATUS_PAUSED_CF: frozenset[str] = frozenset({STATUS_FROZEN.casefold(), STATUS_POSTPONED.casefold()})
 PRIORITY_PROCEDURAL = "Критический (Процессуальный срок)"
 
 # Палитра пастельных бейджей для записей пользовательских и системных справочников (v4.3)
@@ -6286,15 +6287,22 @@ class DatabaseManager:
         data = dict(row)
         iso_deadline = data.get("deadline", "") or ""
         days_left = calculate_days_left(iso_deadline)
-        is_completed = data.get("status") == STATUS_COMPLETED
+        status_cf = str(data.get("status") or "").strip().casefold()
+        is_completed = status_cf == STATUS_COMPLETED.casefold()
+        is_frozen = status_cf == STATUS_FROZEN.casefold()
+        is_postponed = status_cf == STATUS_POSTPONED.casefold()
+        is_paused = is_frozen or is_postponed
 
         subtasks_done = int(data.get("subtasks_done") or 0)
         subtasks_total = int(data.get("subtasks_total") or 0)
         attachments_count = int(data.get("attachments_count") or 0)
         logs_count = int(data.get("logs_count") or 0)
 
-        is_overdue = (not is_completed) and (days_left is not None) and (days_left < 0)
-        is_burning = (not is_completed) and (days_left is not None) and (0 <= days_left <= 3)
+        # Вариант S2 (v6.7): у статусов «Заморожена» и «Отложена» дедлайн сохранён, но поставлен на паузу
+        # (не горит и не просрочивается); для «Отложена» в дату дедлайна (days_left <= 0) срабатывает мягкое напоминание
+        is_overdue = (not is_completed) and (not is_paused) and (days_left is not None) and (days_left < 0)
+        is_burning = (not is_completed) and (not is_paused) and (days_left is not None) and (0 <= days_left <= 3)
+        is_postponed_due = is_postponed and (days_left is not None) and (days_left <= 0)
 
         created_iso = extract_date_iso(data.get("created_at", ""))
         data["created_date_iso"] = created_iso
@@ -6307,6 +6315,10 @@ class DatabaseManager:
         data["deadline_ru"] = format_iso_to_ru(iso_deadline)
         data["days_left"] = days_left
         data["is_completed"] = is_completed
+        data["is_frozen"] = is_frozen
+        data["is_postponed"] = is_postponed
+        data["is_paused"] = is_paused
+        data["is_postponed_due"] = is_postponed_due
         data["is_overdue"] = is_overdue
         data["is_burning"] = is_burning
         data["subtasks_done"] = subtasks_done
@@ -6322,10 +6334,10 @@ class DatabaseManager:
         data["next_subtask_deadline_ru"] = format_iso_to_ru(next_sub_iso)
         data["next_subtask_days_left"] = next_sub_days
         data["has_overdue_subtask"] = (
-            (not is_completed) and (next_sub_days is not None) and (next_sub_days < 0)
+            (not is_completed) and (not is_paused) and (next_sub_days is not None) and (next_sub_days < 0)
         )
         data["has_burning_subtask"] = (
-            (not is_completed) and (next_sub_days is not None) and (0 <= next_sub_days <= 3)
+            (not is_completed) and (not is_paused) and (next_sub_days is not None) and (0 <= next_sub_days <= 3)
         )
         return data
 
@@ -6966,14 +6978,16 @@ class DatabaseManager:
             where_clauses.append("PY_LOWER(COALESCE(t.status, '')) = ?")
             params.append(STATUS_IN_PROGRESS.casefold())
         elif dashboard_filter == "overdue":
-            where_clauses.append("t.status != ? AND t.deadline != '' AND t.deadline < ?")
-            params.extend([STATUS_COMPLETED, today_iso])
+            where_clauses.append(
+                "PY_LOWER(COALESCE(t.status, '')) NOT IN (?, ?, ?) AND t.deadline != '' AND t.deadline < ?"
+            )
+            params.extend([STATUS_COMPLETED.casefold(), STATUS_FROZEN.casefold(), STATUS_POSTPONED.casefold(), today_iso])
         elif dashboard_filter == "burning":
             limit_iso = date.fromordinal(date.today().toordinal() + 3).strftime(DATE_FORMAT_ISO)
             where_clauses.append(
-                "t.status != ? AND t.deadline != '' AND t.deadline >= ? AND t.deadline <= ?"
+                "PY_LOWER(COALESCE(t.status, '')) NOT IN (?, ?, ?) AND t.deadline != '' AND t.deadline >= ? AND t.deadline <= ?"
             )
-            params.extend([STATUS_COMPLETED, today_iso, limit_iso])
+            params.extend([STATUS_COMPLETED.casefold(), STATUS_FROZEN.casefold(), STATUS_POSTPONED.casefold(), today_iso, limit_iso])
         elif dashboard_filter == "procedural":
             where_clauses.append("t.status != ? AND t.priority = ?")
             params.extend([STATUS_COMPLETED, PRIORITY_PROCEDURAL])
@@ -7057,11 +7071,13 @@ class DatabaseManager:
                 SUM(CASE WHEN PY_LOWER(COALESCE(status, '')) = ? THEN 1 ELSE 0 END) AS in_progress,
                 SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS completed,
                 SUM(
-                    CASE WHEN status != ? AND deadline != '' AND deadline >= ? AND deadline <= ?
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) NOT IN (?, ?, ?)
+                          AND deadline != '' AND deadline >= ? AND deadline <= ?
                          THEN 1 ELSE 0 END
                 ) AS burning,
                 SUM(
-                    CASE WHEN status != ? AND deadline != '' AND deadline < ?
+                    CASE WHEN PY_LOWER(COALESCE(status, '')) NOT IN (?, ?, ?)
+                          AND deadline != '' AND deadline < ?
                          THEN 1 ELSE 0 END
                 ) AS overdue,
                 SUM(
@@ -7091,10 +7107,14 @@ class DatabaseManager:
             STATUS_COMPLETED,
             STATUS_IN_PROGRESS.casefold(),
             STATUS_COMPLETED,
-            STATUS_COMPLETED,
+            STATUS_COMPLETED.casefold(),
+            STATUS_FROZEN.casefold(),
+            STATUS_POSTPONED.casefold(),
             today_iso,
             limit_iso,
-            STATUS_COMPLETED,
+            STATUS_COMPLETED.casefold(),
+            STATUS_FROZEN.casefold(),
+            STATUS_POSTPONED.casefold(),
             today_iso,
             STATUS_COMPLETED,
             PRIORITY_PROCEDURAL,
@@ -7155,7 +7175,11 @@ class DatabaseManager:
                 iso_d = str(row["deadline"] or "").strip()
                 if not iso_d:
                     continue
-                is_comp = row["status"] == STATUS_COMPLETED
+                st_cf = str(row["status"] or "").strip().casefold()
+                is_comp = st_cf == STATUS_COMPLETED.casefold()
+                is_frz = st_cf == STATUS_FROZEN.casefold()
+                is_post = st_cf == STATUS_POSTPONED.casefold()
+                is_psd = is_frz or is_post
                 d_left = calculate_days_left(iso_d)
                 events.setdefault(iso_d, []).append(
                     {
@@ -7172,8 +7196,12 @@ class DatabaseManager:
                         "deadline_ru": format_iso_to_ru(iso_d),
                         "days_left": d_left,
                         "is_completed": is_comp,
-                        "is_overdue": (not is_comp) and (d_left is not None) and (d_left < 0),
-                        "is_burning": (not is_comp) and (d_left is not None) and (0 <= d_left <= 3),
+                        "is_frozen": is_frz,
+                        "is_postponed": is_post,
+                        "is_paused": is_psd,
+                        "is_postponed_due": is_post and (d_left is not None) and (d_left <= 0),
+                        "is_overdue": (not is_comp) and (not is_psd) and (d_left is not None) and (d_left < 0),
+                        "is_burning": (not is_comp) and (not is_psd) and (d_left is not None) and (0 <= d_left <= 3),
                     }
                 )
 
@@ -7201,7 +7229,11 @@ class DatabaseManager:
                 iso_d = str(row["deadline"] or "").strip()
                 if not iso_d:
                     continue
-                is_comp = bool(row["is_done"]) or (row["task_status"] == STATUS_COMPLETED)
+                ts_cf = str(row["task_status"] or "").strip().casefold()
+                is_comp = bool(row["is_done"]) or (ts_cf == STATUS_COMPLETED.casefold())
+                is_frz = ts_cf == STATUS_FROZEN.casefold()
+                is_post = ts_cf == STATUS_POSTPONED.casefold()
+                is_psd = is_frz or is_post
                 d_left = calculate_days_left(iso_d)
                 events.setdefault(iso_d, []).append(
                     {
@@ -7213,14 +7245,22 @@ class DatabaseManager:
                         "description": " ".join(strip_rich_markup(row["comment"] or "").split()),
                         "category": row["category"],
                         "priority": row["priority"],
-                        "status": "Выполнен" if row["is_done"] else "Этап в работе",
+                        "status": (
+                            "Выполнен"
+                            if row["is_done"]
+                            else ("Этап заморожен" if is_frz else ("Этап отложен" if is_post else "Этап в работе"))
+                        ),
                         "entity_ref": row["entity_ref"] or "",
                         "deadline": iso_d,
                         "deadline_ru": format_iso_to_ru(iso_d),
                         "days_left": d_left,
                         "is_completed": is_comp,
-                        "is_overdue": (not is_comp) and (d_left is not None) and (d_left < 0),
-                        "is_burning": (not is_comp) and (d_left is not None) and (0 <= d_left <= 3),
+                        "is_frozen": is_frz,
+                        "is_postponed": is_post,
+                        "is_paused": is_psd,
+                        "is_postponed_due": is_post and (not row["is_done"]) and (d_left is not None) and (d_left <= 0),
+                        "is_overdue": (not is_comp) and (not is_psd) and (d_left is not None) and (d_left < 0),
+                        "is_burning": (not is_comp) and (not is_psd) and (d_left is not None) and (0 <= d_left <= 3),
                     }
                 )
 
@@ -7247,7 +7287,7 @@ class DatabaseManager:
         today_d = date.today()
         waiting_tasks: list[dict[str, Any]] = []
         for t in active_tasks:
-            if t.get("status") == "Ожидание ответа":
+            if str(t.get("status") or "").strip().casefold() == STATUS_WAITING.casefold():
                 upd_iso = extract_date_iso(t.get("updated_at") or t.get("created_at") or "")
                 wait_days = 0
                 if upd_iso:
@@ -7259,6 +7299,11 @@ class DatabaseManager:
                 item_copy["waiting_days"] = wait_days
                 waiting_tasks.append(item_copy)
         waiting_tasks.sort(key=lambda x: (-x["waiting_days"], x["id"]))
+
+        postponed_due_tasks = sorted(
+            [t for t in active_tasks if t.get("is_postponed_due")],
+            key=lambda x: (x.get("days_left") or 0, x["id"]),
+        )
 
         limit_iso = date.fromordinal(today_d.toordinal() + 3).strftime(DATE_FORMAT_ISO)
         urgent_subtasks: list[dict[str, Any]] = []
@@ -7272,12 +7317,12 @@ class DatabaseManager:
                 INNER JOIN tasks t ON t.id = s.task_id
                 WHERE s.is_done = 0
                   AND COALESCE(t.deleted_at, '') = ''
-                  AND t.status != ?
+                  AND PY_LOWER(COALESCE(t.status, '')) NOT IN (?, ?, ?)
                   AND COALESCE(s.deadline, '') != ''
                   AND s.deadline <= ?
                 ORDER BY s.deadline ASC, s.task_id ASC, s.position ASC
                 """,
-                (STATUS_COMPLETED, limit_iso),
+                (STATUS_COMPLETED.casefold(), STATUS_FROZEN.casefold(), STATUS_POSTPONED.casefold(), limit_iso),
             ).fetchall()
             for r in s_rows:
                 iso_d = str(r["deadline"] or "").strip()
@@ -7297,13 +7342,14 @@ class DatabaseManager:
                     }
                 )
 
-        total_attention = len(overdue_tasks) + len(burning_tasks) + len(urgent_subtasks)
+        total_attention = len(overdue_tasks) + len(burning_tasks) + len(urgent_subtasks) + len(postponed_due_tasks)
         return {
             "generated_at": now_ru_str(),
             "overdue_tasks": overdue_tasks,
             "burning_tasks": burning_tasks,
             "urgent_subtasks": urgent_subtasks,
             "waiting_tasks": waiting_tasks,
+            "postponed_due_tasks": postponed_due_tasks,
             "total_attention": total_attention,
         }
 
@@ -12071,7 +12117,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         try:
             from openpyxl import Workbook
             from openpyxl.chart import BarChart, DoughnutChart, Reference
-            from openpyxl.chart.label import DataLabelList
+            from openpyxl.chart.label import DataLabel, DataLabelList
             from openpyxl.chart.series import DataPoint
             from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
             from openpyxl.utils import get_column_letter
@@ -12177,6 +12223,10 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             """Возвращает (bg_hex, border_hex, text_hex) в стиле 8-цветных карточек планера."""
             if item.get("is_completed"):
                 return "F1F5F9", "CBD5E1", "64748B"
+            if item.get("is_frozen"):
+                return "E7F4FC", "96C7E8", "0F172A"
+            if item.get("is_postponed"):
+                return "F4ECE2", "CEB59A", "0F172A"
             if item.get("is_overdue"):
                 return "FCECEF", "E6B5BE", "0F172A"
             if item.get("is_burning"):
@@ -12315,6 +12365,16 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 if item.get("is_completed"):
                     dl_status = "Выполнено"
                     dl_fg = "15803D"
+                elif item.get("is_frozen"):
+                    dl_status = "Заморожен" if item.get("deadline_ru") else "Заморожена"
+                    dl_fg = "0B647D"
+                elif item.get("is_postponed_due"):
+                    dl_status = "Отложен (пора вернуться)"
+                    dl_fg = "6B4423"
+                    dl_bold = True
+                elif item.get("is_postponed"):
+                    dl_status = "Отложен" if item.get("deadline_ru") else "Отложена"
+                    dl_fg = "475569"
                 elif item.get("days_left") is not None:
                     d_left = int(item["days_left"])
                     if d_left < 0:
@@ -12486,26 +12546,27 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         ws_reg.print_title_rows = "1:4"
 
         # =================================================================
-        # ЛИСТ 1: «Сводка» (Управленческий дашборд: 6 KPI-карточек, 2 сводные таблицы, 2 диаграммы)
+        # ЛИСТ 1: «Сводка» (Управленческий дашборд v6.7: 8 KPI в 2×4, 2 сводные таблицы, 2 чистые диаграммы)
         # =================================================================
         ws_dash.views.sheetView[0].showGridLines = False
+        # Ширина левого блока B:H ≈ 81.8 симв. (~16.05 см), зазор I ≈ 3.5 симв., правый блок J:P ≈ 81.8 симв. (~16.05 см)
         dash_col_widths = {
             "A": 2.5,
-            "B": 13.0, "C": 12.0,
-            "D": 13.0, "E": 12.0,
-            "F": 13.0, "G": 12.0,
-            "H": 3.0,
-            "I": 13.0, "J": 12.0,
-            "K": 13.0, "L": 12.0,
-            "M": 13.0, "N": 12.0,
-            "O": 2.5,
+            "B": 15.5, "C": 14.0, "D": 12.5,
+            "E": 1.8,
+            "F": 13.0, "G": 13.0, "H": 12.0,
+            "I": 3.5,
+            "J": 15.5, "K": 14.0, "L": 12.5,
+            "M": 1.8,
+            "N": 13.0, "O": 13.0, "P": 12.0,
+            "Q": 2.5,
         }
         for col_l, cw in dash_col_widths.items():
             ws_dash.column_dimensions[col_l].width = cw
 
-        # Заголовочный баннер дашборда (B2:N3)
+        # Заголовочный баннер дашборда (B2:P3)
         ws_dash.row_dimensions[1].height = 8
-        ws_dash.merge_cells("B2:N2")
+        ws_dash.merge_cells("B2:P2")
         c_d1 = ws_dash["B2"]
         c_d1.value = f"⚖  {safe_report_title.upper()}"
         c_d1.font = Font(name=FONT_NAME, size=15, bold=True, color="FFFFFF")
@@ -12513,7 +12574,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         c_d1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
         ws_dash.row_dimensions[2].height = 34
 
-        ws_dash.merge_cells("B3:N3")
+        ws_dash.merge_cells("B3:P3")
         c_d2 = ws_dash["B3"]
         c_d2.value = (
             f"Юридический планер v{APP_VERSION}   •   Сформировано: {generated_at}   •   "
@@ -12525,7 +12586,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         ws_dash.row_dimensions[3].height = 22
         ws_dash.row_dimensions[4].height = 10
 
-        # 6 пастельных KPI-карточек (строки 5–7, точный дизайн-код верхнего дашборда планера)
+        # 8 контрастных KPI-карточек (2 ряда по 4 карточки: строки 5–7 и 9–11, точный порядок и палитра планера v6.6–v6.7)
         reg_rng_a = f"'Реестр задач'!$A${reg_start_row}:$A${reg_end_row}"
         reg_rng_b = f"'Реестр задач'!$B${reg_start_row}:$B${reg_end_row}"
         reg_rng_d = f"'Реестр задач'!$D${reg_start_row}:$D${reg_end_row}"
@@ -12533,122 +12594,149 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         reg_rng_h = f"'Реестр задач'!$H${reg_start_row}:$H${reg_end_row}"
 
         kpi_cards_spec = [
+            # Ряд 1 (строки 5–7): Всего, В работе, Горит (<= 3 дн.), Процессуальный срок
             (
-                2, 3, "ВСЕГО В РАБОТЕ",
+                5, 2, 4, "ВСЕГО",
                 (f'=COUNTIFS({reg_rng_a},"<>",{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
-                f"Всего в базе: {stats['active']}",
-                "EEF4FC", "1D4ED8", "B4CBE8", "3B5270",
+                f"Незавершённых в базе: {stats['active']}",
+                "E4E9F0", "0F172A", "475569", "1E293B",
             ),
             (
-                4, 5, "ГОРИТ (<= 3 ДН.)",
+                5, 6, 8, "В РАБОТЕ",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_IN_PROGRESS}")' if records else 0),
+                f"Всего в базе: {stats['in_progress']}",
+                "CFE3FF", "1D4ED8", "2563EB", "1E3A8A",
+            ),
+            (
+                5, 10, 12, "ГОРИТ (<= 3 ДН.)",
                 (f'=COUNTIF({reg_rng_d},"Горит*")' if records else 0),
                 f"Всего в базе: {stats['burning']}",
-                "FBF3E4", "B45309", "E2C89D", "5C4728",
+                "FFD6DB", "B91C1C", "DC2626", "881337",
             ),
             (
-                6, 7, "ПРОСРОЧЕНО",
-                (f'=COUNTIF({reg_rng_d},"Просрочено*")' if records else 0),
-                f"Всего в базе: {stats['overdue']}",
-                "FCECEF", "BE123C", "E6B5BE", "6B3844",
-            ),
-            (
-                9, 10, "ПРОЦЕССУАЛЬНЫЙ СРОК",
+                5, 14, 16, "ПРОЦЕССУАЛЬНЫЙ СРОК",
                 (f'=COUNTIFS({reg_rng_b},"{PRIORITY_PROCEDURAL}",{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
                 f"Всего в базе: {stats['procedural']}",
-                "F3EEFB", "6D28D9", "CAB8E6", "53416E",
+                "EAD8FF", "6D28D9", "7C3AED", "4C1D95",
+            ),
+            # Ряд 2 (строки 9–11): Ожидание ответа, Заморожена, Отложена, Выполнено
+            (
+                9, 2, 4, "ОЖИДАНИЕ ОТВЕТА",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_WAITING}")' if records else 0),
+                f"Всего в базе: {stats['waiting']}",
+                "FFEFB0", "92400E", "D97706", "78350F",
             ),
             (
-                11, 12, "НА СОГЛАСОВАНИИ",
-                (f'=COUNTIF({reg_rng_h},"{STATUS_APPROVAL}")' if records else 0),
-                f"Всего в базе: {stats['approval']}",
-                "EAF5F7", "0E7490", "A6CFD6", "395860",
+                9, 6, 8, "ЗАМОРОЖЕНА",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_FROZEN}")' if records else 0),
+                f"Всего в базе: {stats['frozen']}",
+                "C2F4F8", "0B647D", "0891B2", "164E63",
             ),
             (
-                13, 14, "ВЫПОЛНЕНО",
+                9, 10, 12, "ОТЛОЖЕНА",
+                (f'=COUNTIF({reg_rng_h},"{STATUS_POSTPONED}")' if records else 0),
+                f"Всего в базе: {stats['postponed']}",
+                "EFE3D5", "6B4423", "9A6F47", "4A2E16",
+            ),
+            (
+                9, 14, 16, "ВЫПОЛНЕНО",
                 (f'=COUNTIF({reg_rng_h},"{STATUS_COMPLETED}")' if records else 0),
                 f"Всего в базе: {stats['completed']}",
-                "EBF6F0", "15803D", "A6D4BC", "375946",
+                "C6F6D5", "166534", "16A34A", "14532D",
             ),
         ]
 
-        ws_dash.row_dimensions[5].height = 20
-        ws_dash.row_dimensions[6].height = 34
-        ws_dash.row_dimensions[7].height = 18
+        for r_top in (5, 9):
+            ws_dash.row_dimensions[r_top].height = 20
+            ws_dash.row_dimensions[r_top + 1].height = 32
+            ws_dash.row_dimensions[r_top + 2].height = 18
+        ws_dash.row_dimensions[8].height = 8
+        ws_dash.row_dimensions[12].height = 12
 
-        for c1, c2, lbl_t, formula_val, sub_txt, bg_h, acc_h, bd_h, ttl_h in kpi_cards_spec:
+        for r_top, c1, c2, lbl_t, formula_val, sub_txt, bg_h, acc_h, bd_h, ttl_h in kpi_cards_spec:
             l1, l2 = get_column_letter(c1), get_column_letter(c2)
-            ws_dash.merge_cells(f"{l1}5:{l2}5")
-            ws_dash.merge_cells(f"{l1}6:{l2}6")
-            ws_dash.merge_cells(f"{l1}7:{l2}7")
+            r_mid = r_top + 1
+            r_bot = r_top + 2
+            ws_dash.merge_cells(f"{l1}{r_top}:{l2}{r_top}")
+            ws_dash.merge_cells(f"{l1}{r_mid}:{l2}{r_mid}")
+            ws_dash.merge_cells(f"{l1}{r_bot}:{l2}{r_bot}")
 
             card_fill = _fill(bg_h)
             side_top = Side(border_style="thick", color=acc_h)
             side_bd = Side(border_style="thin", color=bd_h)
 
-            for r_i in (5, 6, 7):
-                for cc in (c1, c2):
+            for r_i in (r_top, r_mid, r_bot):
+                for cc in range(c1, c2 + 1):
                     cell = ws_dash.cell(row=r_i, column=cc)
                     cell.fill = card_fill
                     cell.border = Border(
-                        top=side_top if r_i == 5 else None,
-                        bottom=side_bd if r_i == 7 else None,
+                        top=side_top if r_i == r_top else None,
+                        bottom=side_bd if r_i == r_bot else None,
                         left=side_bd if cc == c1 else None,
                         right=side_bd if cc == c2 else None,
                     )
 
-            ct = ws_dash.cell(row=5, column=c1, value=lbl_t)
-            ct.font = Font(name=FONT_NAME, size=8.5, bold=True, color=ttl_h)
+            ct = ws_dash.cell(row=r_top, column=c1, value=lbl_t)
+            ct.font = Font(name=FONT_NAME, size=9, bold=True, color=ttl_h)
             ct.alignment = Alignment(horizontal="left", vertical="center", indent=1)
 
-            cv = ws_dash.cell(row=6, column=c1, value=formula_val)
+            cv = ws_dash.cell(row=r_mid, column=c1, value=formula_val)
             cv.font = Font(name=FONT_NAME, size=22, bold=True, color=acc_h)
             cv.alignment = Alignment(horizontal="left", vertical="center", indent=1)
             cv.number_format = "0"
 
-            cs = ws_dash.cell(row=7, column=c1, value=sub_txt)
-            cs.font = Font(name=FONT_NAME, size=8.5, color="64748B")
+            cs = ws_dash.cell(row=r_bot, column=c1, value=sub_txt)
+            cs.font = Font(name=FONT_NAME, size=8.5, color="475569")
             cs.alignment = Alignment(horizontal="left", vertical="center", indent=1)
 
-        ws_dash.row_dimensions[8].height = 12
-
-        # Сводная таблица 1 (слева, B9:G17): Распределение по категориям
-        ws_dash.merge_cells("B9:G9")
-        c_t1 = ws_dash["B9"]
-        c_t1.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО КАТЕГОРИЯМ (В ВЫБОРКЕ)"
+        # Сводная таблица 1 (слева, B13:H...): Распределение задач по категориям
+        tbl_sec_row = 13
+        tbl_hdr_row = 14
+        ws_dash.merge_cells(f"B{tbl_sec_row}:H{tbl_sec_row}")
+        c_t1 = ws_dash[f"B{tbl_sec_row}"]
+        c_t1.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО КАТЕГОРИЯМ (В ОТЧЁТЕ)"
         c_t1.font = font_sec_hdr
         c_t1.fill = fill_sub_blue
         c_t1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        ws_dash.row_dimensions[9].height = 24
+        ws_dash.row_dimensions[tbl_sec_row].height = 24
 
-        # Заголовки таблицы категорий (строка 10)
-        ws_dash.merge_cells("B10:D10")
+        ws_dash.merge_cells(f"B{tbl_hdr_row}:E{tbl_hdr_row}")
         cat_headers = [
             (2, "Категория"),
-            (5, "Всего"),
-            (6, "В работе"),
-            (7, "Доля"),
+            (6, "Всего"),
+            (7, "В работе"),
+            (8, "Доля"),
         ]
-        for cc in range(2, 8):
-            cell = ws_dash.cell(row=10, column=cc)
+        for cc in range(2, 9):
+            cell = ws_dash.cell(row=tbl_hdr_row, column=cc)
             cell.fill = fill_head
             cell.border = head_border
         for cc, txt in cat_headers:
-            cell = ws_dash.cell(row=10, column=cc, value=txt)
+            cell = ws_dash.cell(row=tbl_hdr_row, column=cc, value=txt)
             cell.font = font_th
             cell.alignment = align_left if cc == 2 else align_center
-        ws_dash.row_dimensions[10].height = 24
+        ws_dash.row_dimensions[tbl_hdr_row].height = 24
 
-        cat_start_row = 11
+        # Предвычисляем фактические счётчики (регистронезависимо, как COUNTIF в Excel) для скрытия нулевых подписей
+        cat_counts_actual: dict[str, int] = {}
+        st_counts_actual: dict[str, int] = {}
+        for _rec in records:
+            _cn = str(_rec.get("category") or "").strip().casefold()
+            cat_counts_actual[_cn] = cat_counts_actual.get(_cn, 0) + 1
+            _sn = str(_rec.get("status") or "").strip().casefold()
+            st_counts_actual[_sn] = st_counts_actual.get(_sn, 0) + 1
+
+        cat_start_row = tbl_hdr_row + 1
         cat_tot_r = cat_start_row + len(live_categories)
         for idx, cat_name in enumerate(live_categories):
             rr = cat_start_row + idx
             ws_dash.row_dimensions[rr].height = 22
-            ws_dash.merge_cells(f"B{rr}:D{rr}")
+            ws_dash.merge_cells(f"B{rr}:E{rr}")
             p_bg, p_bd = EXCEL_TASK_PASTEL_PALETTE[idx % len(EXCEL_TASK_PASTEL_PALETTE)]
             r_fill = _fill(p_bg)
             r_bd = _border(p_bd, "thin")
 
-            for cc in range(2, 8):
+            for cc in range(2, 9):
                 c = ws_dash.cell(row=rr, column=cc)
                 c.fill = r_fill
                 c.border = r_bd
@@ -12659,26 +12747,23 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             c_name.alignment = align_left
 
             c_cnt = ws_dash.cell(
-                row=rr,
-                column=5,
+                row=rr, column=6,
                 value=(f'=COUNTIF({reg_rng_e},B{rr})' if records else 0),
             )
             c_cnt.alignment = align_center
             c_cnt.number_format = "0"
             c_cnt.font = Font(name=FONT_NAME, size=10, bold=True, color="1E3A5F")
 
-            c_act = ws_dash.cell(
-                row=rr,
-                column=6,
-                value=(f'=COUNTIFS({reg_rng_e},B{rr},{reg_rng_h},"<>{STATUS_COMPLETED}")' if records else 0),
+            c_inprog = ws_dash.cell(
+                row=rr, column=7,
+                value=(f'=COUNTIFS({reg_rng_e},B{rr},{reg_rng_h},"{STATUS_IN_PROGRESS}")' if records else 0),
             )
-            c_act.alignment = align_center
-            c_act.number_format = "0"
+            c_inprog.alignment = align_center
+            c_inprog.number_format = "0"
 
             c_pct = ws_dash.cell(
-                row=rr,
-                column=7,
-                value=f"=IFERROR(E{rr}/$E${cat_tot_r},0)",
+                row=rr, column=8,
+                value=f"=IFERROR(F{rr}/$F${cat_tot_r},0)",
             )
             c_pct.alignment = align_center
             c_pct.number_format = "0%"
@@ -12686,70 +12771,68 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         cat_end_row = cat_start_row + len(live_categories) - 1
         cat_tot_row = cat_end_row + 1
         ws_dash.row_dimensions[cat_tot_row].height = 24
-        ws_dash.merge_cells(f"B{cat_tot_row}:D{cat_tot_row}")
-        for cc in range(2, 8):
+        ws_dash.merge_cells(f"B{cat_tot_row}:E{cat_tot_row}")
+        for cc in range(2, 9):
             c = ws_dash.cell(row=cat_tot_row, column=cc)
             c.fill = fill_total
             c.border = tot_border
             c.font = font_total
             c.alignment = align_center
         ws_dash.cell(row=cat_tot_row, column=2, value="Итого по категориям").alignment = align_left
-        ws_dash.cell(row=cat_tot_row, column=5, value=f"=SUM(E{cat_start_row}:E{cat_end_row})").number_format = "0"
         ws_dash.cell(row=cat_tot_row, column=6, value=f"=SUM(F{cat_start_row}:F{cat_end_row})").number_format = "0"
-        ws_dash.cell(row=cat_tot_row, column=7, value=f"=IFERROR(SUM(G{cat_start_row}:G{cat_end_row}),0)").number_format = "0%"
+        ws_dash.cell(row=cat_tot_row, column=7, value=f"=SUM(G{cat_start_row}:G{cat_end_row})").number_format = "0"
+        ws_dash.cell(row=cat_tot_row, column=8, value=f"=IFERROR(SUM(H{cat_start_row}:H{cat_end_row}),0)").number_format = "0%"
 
-        # Сводная таблица 2 (справа, I9:N17): Распределение по статусам
-        ws_dash.merge_cells("I9:N9")
-        c_t2 = ws_dash["I9"]
-        c_t2.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО СТАТУСАМ (В ВЫБОРКЕ)"
+        # Сводная таблица 2 (справа, J13:P...): Распределение задач по статусам
+        ws_dash.merge_cells(f"J{tbl_sec_row}:P{tbl_sec_row}")
+        c_t2 = ws_dash[f"J{tbl_sec_row}"]
+        c_t2.value = "РАСПРЕДЕЛЕНИЕ ЗАДАЧ ПО СТАТУСАМ (В ОТЧЁТЕ)"
         c_t2.font = font_sec_hdr
         c_t2.fill = fill_sub_lav
         c_t2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
 
-        ws_dash.merge_cells("I10:L10")
-        for cc in range(9, 15):
-            cell = ws_dash.cell(row=10, column=cc)
+        ws_dash.merge_cells(f"J{tbl_hdr_row}:N{tbl_hdr_row}")
+        for cc in range(10, 17):
+            cell = ws_dash.cell(row=tbl_hdr_row, column=cc)
             cell.fill = fill_head
             cell.border = head_border
-        ws_dash.cell(row=10, column=9, value="Статус").font = font_th
-        ws_dash.cell(row=10, column=9).alignment = align_left
-        ws_dash.cell(row=10, column=13, value="Задач").font = font_th
-        ws_dash.cell(row=10, column=13).alignment = align_center
-        ws_dash.cell(row=10, column=14, value="Доля").font = font_th
-        ws_dash.cell(row=10, column=14).alignment = align_center
+        ws_dash.cell(row=tbl_hdr_row, column=10, value="Статус").font = font_th
+        ws_dash.cell(row=tbl_hdr_row, column=10).alignment = align_left
+        ws_dash.cell(row=tbl_hdr_row, column=15, value="Задач").font = font_th
+        ws_dash.cell(row=tbl_hdr_row, column=15).alignment = align_center
+        ws_dash.cell(row=tbl_hdr_row, column=16, value="Доля").font = font_th
+        ws_dash.cell(row=tbl_hdr_row, column=16).alignment = align_center
 
-        st_start_row = 11
+        st_start_row = tbl_hdr_row + 1
         st_tot_r = st_start_row + len(live_statuses)
         for idx, st_name in enumerate(live_statuses):
             rr = st_start_row + idx
             if ws_dash.row_dimensions[rr].height is None:
                 ws_dash.row_dimensions[rr].height = 22
-            ws_dash.merge_cells(f"I{rr}:L{rr}")
+            ws_dash.merge_cells(f"J{rr}:N{rr}")
             s_bg, s_fg = status_badge_styles.get(st_name, ("EEF4FC", "0F172A"))
             r_fill = _fill(s_bg)
             r_bd = _border("C5D3E6", "thin")
 
-            for cc in range(9, 15):
+            for cc in range(10, 17):
                 c = ws_dash.cell(row=rr, column=cc)
                 c.fill = r_fill
                 c.border = r_bd
                 c.font = Font(name=FONT_NAME, size=9.5, bold=True, color=s_fg)
 
-            c_sn = _set_text_cell(ws_dash, rr, 9, st_name)
+            c_sn = _set_text_cell(ws_dash, rr, 10, st_name)
             c_sn.alignment = align_left
 
             c_sc = ws_dash.cell(
-                row=rr,
-                column=13,
-                value=(f'=COUNTIF({reg_rng_h},I{rr})' if records else 0),
+                row=rr, column=15,
+                value=(f'=COUNTIF({reg_rng_h},J{rr})' if records else 0),
             )
             c_sc.alignment = align_center
             c_sc.number_format = "0"
 
             c_sp = ws_dash.cell(
-                row=rr,
-                column=14,
-                value=f"=IFERROR(M{rr}/$M${st_tot_r},0)",
+                row=rr, column=16,
+                value=f"=IFERROR(O{rr}/$O${st_tot_r},0)",
             )
             c_sp.alignment = align_center
             c_sp.number_format = "0%"
@@ -12757,41 +12840,78 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         st_end_row = st_start_row + len(live_statuses) - 1
         st_tot_row = st_end_row + 1
         ws_dash.row_dimensions[st_tot_row].height = 24
-        ws_dash.merge_cells(f"I{st_tot_row}:L{st_tot_row}")
-        for cc in range(9, 15):
+        ws_dash.merge_cells(f"J{st_tot_row}:N{st_tot_row}")
+        for cc in range(10, 17):
             c = ws_dash.cell(row=st_tot_row, column=cc)
             c.fill = fill_total
             c.border = tot_border
             c.font = font_total
             c.alignment = align_center
-        ws_dash.cell(row=st_tot_row, column=9, value="Итого по статусам").alignment = align_left
-        ws_dash.cell(row=st_tot_row, column=13, value=f"=SUM(M{st_start_row}:M{st_end_row})").number_format = "0"
-        ws_dash.cell(row=st_tot_row, column=14, value=f"=IFERROR(SUM(N{st_start_row}:N{st_end_row}),0)").number_format = "0%"
+        ws_dash.cell(row=st_tot_row, column=10, value="Итого по статусам").alignment = align_left
+        ws_dash.cell(row=st_tot_row, column=15, value=f"=SUM(O{st_start_row}:O{st_end_row})").number_format = "0"
+        ws_dash.cell(row=st_tot_row, column=16, value=f"=IFERROR(SUM(P{st_start_row}:P{st_end_row}),0)").number_format = "0%"
 
-        # 2 нативные диаграммы Excel под сводными таблицами
+        # 2 чистые нативные диаграммы Excel, точно вписанные в ширину B:H и J:P (~15.7 см каждая)
         chart_anchor_row = max(cat_tot_row, st_tot_row) + 2
 
-        # Диаграмма 1: Горизонтальная гистограмма по категориям
+        # Диаграмма 1: Горизонтальная гистограмма по категориям (слева направо, категории слева сверху вниз)
         bar_chart = BarChart()
         bar_chart.type = "bar"
-        bar_chart.style = 10
+        bar_chart.style = 2
         bar_chart.title = "Количество задач по категориям"
+        bar_chart.title.overlay = False
         bar_chart.legend = None
-        bar_chart.y_axis.delete = False
+        bar_chart.gapWidth = 65
+        # В openpyxl для type="bar": x_axis = вертикальная ось категорий (слева), y_axis = горизонтальная ось значений (внизу)!
         bar_chart.x_axis.delete = False
-        bar_chart.y_axis.scaling.orientation = "maxMin"
-        bar_data = Reference(ws_dash, min_col=5, min_row=10, max_row=cat_end_row)
+        bar_chart.x_axis.axPos = "l"
+        bar_chart.x_axis.scaling.orientation = "maxMin"
+        bar_chart.x_axis.crosses = "max"
+        bar_chart.x_axis.tickLblPos = "low"
+        bar_chart.y_axis.delete = False
+        bar_chart.y_axis.axPos = "b"
+        bar_chart.y_axis.scaling.orientation = "minMax"
+        bar_chart.y_axis.scaling.min = 0
+        bar_chart.y_axis.tickLblPos = "low"
+        bar_chart.y_axis.number_format = "0"
+        max_cat_cnt = max(cat_counts_actual.values(), default=0)
+        if 0 < max_cat_cnt <= 10:
+            bar_chart.y_axis.majorUnit = 1
+        elif 10 < max_cat_cnt <= 24:
+            bar_chart.y_axis.majorUnit = 2
+
+        bar_data = Reference(ws_dash, min_col=6, min_row=tbl_hdr_row, max_row=cat_end_row)
         bar_cats = Reference(ws_dash, min_col=2, min_row=cat_start_row, max_row=cat_end_row)
         bar_chart.add_data(bar_data, titles_from_data=True)
         bar_chart.set_categories(bar_cats)
-        bar_chart.width = 16.5
-        bar_chart.height = 9.5
+        bar_chart.width = 15.7
+        bar_chart.height = 10.6
         if bar_chart.series:
             s0 = bar_chart.series[0]
             s0.graphicalProperties.solidFill = "2563EB"
             s0.graphicalProperties.line.solidFill = "1E40AF"
             s0.dLbls = DataLabelList()
             s0.dLbls.showVal = True
+            s0.dLbls.showCatName = False
+            s0.dLbls.showSerName = False
+            s0.dLbls.showPercent = False
+            s0.dLbls.showLegendKey = False
+            s0.dLbls.showLeaderLines = False
+            s0.dLbls.dLblPos = "outEnd"
+            s0.dLbls.numFmt = '#,##0;;""'
+            s0.dLbls.dLbl = [
+                DataLabel(
+                    idx=p_idx,
+                    showVal=False,
+                    showCatName=False,
+                    showSerName=False,
+                    showPercent=False,
+                    showLegendKey=False,
+                    showLeaderLines=False,
+                )
+                for p_idx, c_nm in enumerate(live_categories)
+                if cat_counts_actual.get(c_nm.strip().casefold(), 0) == 0
+            ]
             bar_colors = ["2563EB", "D97706", "1E824C", "6D48C7", "EA580C", "0E7490", "4F46E5", "BE185D"]
             for p_idx in range(len(live_categories)):
                 hex_c = bar_colors[p_idx % len(bar_colors)]
@@ -12801,33 +12921,62 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 s0.data_points.append(pt)
         ws_dash.add_chart(bar_chart, f"B{chart_anchor_row}")
 
-        # Диаграмма 2: Кольцевая диаграмма по статусам
+        # Диаграмма 2: Кольцевая диаграмма по статусам (горизонтальная легенда внизу без обрезания, без нулей!)
         doughnut = DoughnutChart()
         doughnut.title = "Структура задач по статусам"
-        doughnut.holeSize = 52
-        st_data = Reference(ws_dash, min_col=13, min_row=10, max_row=st_end_row)
-        st_cats = Reference(ws_dash, min_col=9, min_row=st_start_row, max_row=st_end_row)
+        doughnut.title.overlay = False
+        doughnut.holeSize = 54
+        doughnut.legend.position = "b"
+        doughnut.legend.overlay = False
+        st_data = Reference(ws_dash, min_col=15, min_row=tbl_hdr_row, max_row=st_end_row)
+        st_cats = Reference(ws_dash, min_col=10, min_row=st_start_row, max_row=st_end_row)
         doughnut.add_data(st_data, titles_from_data=True)
         doughnut.set_categories(st_cats)
-        doughnut.width = 15.5
-        doughnut.height = 9.5
+        doughnut.width = 15.7
+        doughnut.height = 10.6
         if doughnut.series:
             ds0 = doughnut.series[0]
             ds0.dLbls = DataLabelList()
             ds0.dLbls.showVal = True
             ds0.dLbls.showPercent = True
             ds0.dLbls.showCatName = False
-            status_chart_colors = ["6366F1", "2563EB", "0891B2", "D97706", "16A34A", "94A3B8", "BE185D", "7C3AED"]
-            for p_idx in range(len(live_statuses)):
-                hex_c = status_chart_colors[p_idx % len(status_chart_colors)]
+            ds0.dLbls.showSerName = False
+            ds0.dLbls.showLegendKey = False
+            ds0.dLbls.showLeaderLines = False
+            ds0.dLbls.separator = " • "
+            ds0.dLbls.dLbl = [
+                DataLabel(
+                    idx=p_idx,
+                    showVal=False,
+                    showPercent=False,
+                    showCatName=False,
+                    showSerName=False,
+                    showLegendKey=False,
+                    showLeaderLines=False,
+                )
+                for p_idx, s_nm in enumerate(live_statuses)
+                if st_counts_actual.get(s_nm.strip().casefold(), 0) == 0
+            ]
+            status_color_by_name = {
+                "новая": "4F46E5",
+                STATUS_IN_PROGRESS.casefold(): "2563EB",
+                STATUS_APPROVAL.casefold(): "0891B2",
+                STATUS_WAITING.casefold(): "D97706",
+                STATUS_FROZEN.casefold(): "06B6D4",
+                STATUS_POSTPONED.casefold(): "9A6F47",
+                STATUS_COMPLETED.casefold(): "16A34A",
+            }
+            fallback_st_colors = ["6366F1", "2563EB", "0891B2", "D97706", "06B6D4", "9A6F47", "16A34A", "BE185D", "7C3AED"]
+            for p_idx, s_nm in enumerate(live_statuses):
+                hex_c = status_color_by_name.get(s_nm.strip().casefold(), fallback_st_colors[p_idx % len(fallback_st_colors)])
                 pt = DataPoint(idx=p_idx)
                 pt.graphicalProperties.solidFill = hex_c
                 ds0.data_points.append(pt)
-        ws_dash.add_chart(doughnut, f"I{chart_anchor_row}")
+        ws_dash.add_chart(doughnut, f"J{chart_anchor_row}")
 
         # Подвал дашборда
-        footer_row = chart_anchor_row + 19
-        ws_dash.merge_cells(f"B{footer_row}:N{footer_row}")
+        footer_row = chart_anchor_row + 21
+        ws_dash.merge_cells(f"B{footer_row}:P{footer_row}")
         c_ft = ws_dash.cell(
             row=footer_row,
             column=2,
@@ -12836,6 +12985,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
         c_ft.font = font_footer
         c_ft.alignment = align_right
 
+        ws_dash.print_area = f"A1:Q{footer_row}"
         ws_dash.page_setup.orientation = ws_dash.ORIENTATION_LANDSCAPE
         ws_dash.page_setup.paperSize = ws_dash.PAPERSIZE_A4
         ws_dash.sheet_properties.pageSetUpPr.fitToPage = True
@@ -12914,11 +13064,16 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                     st_title = f"[Срок: {st_dl_ru}] {st_title}"
                 st_comm = strip_rich_markup(sub.get("comment") or "").replace("\r\n", "\n").strip()
 
+                sub_st_txt = (
+                    "☑ Выполнен"
+                    if is_done_s
+                    else ("❄ Заморожен" if item.get("is_frozen") else ("⏸ Отложен" if item.get("is_postponed") else "☐ В работе"))
+                )
                 vals = [
                     tid,
                     item["title"],
                     s_idx,
-                    "☑ Выполнен" if is_done_s else "☐ В работе",
+                    sub_st_txt,
                     st_title,
                     st_comm or "—",
                 ]
@@ -12942,6 +13097,12 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                         if is_done_s:
                             c.fill = _fill("DCFCE7")
                             c.font = Font(name=FONT_NAME, size=9, bold=True, color="15803D")
+                        elif item.get("is_frozen"):
+                            c.fill = _fill("C2F4F8")
+                            c.font = Font(name=FONT_NAME, size=9, bold=True, color="0B647D")
+                        elif item.get("is_postponed"):
+                            c.fill = _fill("EFE3D5")
+                            c.font = Font(name=FONT_NAME, size=9, bold=True, color="6B4423")
                         else:
                             c.fill = _fill("DBEAFE")
                             c.font = Font(name=FONT_NAME, size=9, bold=True, color="1D4ED8")
@@ -13141,6 +13302,12 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                     badge_deadline = '<div class="tag tag-warn">Сегодня</div>'
                 else:
                     badge_deadline = f'<div class="tag tag-warn">Осталось: {t["days_left"]} дн.</div>'
+            elif t.get("is_frozen") and t.get("deadline_ru"):
+                badge_deadline = '<div class="tag tag-neutral" style="background:#c2f4f8;color:#0b647d;">Заморожен</div>'
+            elif t.get("is_postponed_due"):
+                badge_deadline = '<div class="tag tag-warn" style="background:#efe3d5;color:#6b4423;">Пора вернуться</div>'
+            elif t.get("is_postponed") and t.get("deadline_ru"):
+                badge_deadline = '<div class="tag tag-neutral">Отложен</div>'
 
             prio_cls = "tag-crit" if t["priority"] == PRIORITY_PROCEDURAL else "tag-neutral"
 
@@ -13603,6 +13770,12 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 badge_deadline = '<span class="tag tag-warn">Сегодня</span>'
             else:
                 badge_deadline = f'<span class="tag tag-warn">Осталось: {task["days_left"]} дн.</span>'
+        elif task.get("is_frozen") and task.get("deadline_ru"):
+            badge_deadline = '<span class="tag tag-neutral" style="background:#c2f4f8;color:#0b647d;">Заморожен</span>'
+        elif task.get("is_postponed_due"):
+            badge_deadline = '<span class="tag tag-warn" style="background:#efe3d5;color:#6b4423;">Пора вернуться</span>'
+        elif task.get("is_postponed") and task.get("deadline_ru"):
+            badge_deadline = '<span class="tag tag-neutral">Отложен</span>'
 
         prio_cls = "tag-crit" if task["priority"] == PRIORITY_PROCEDURAL else "tag-neutral"
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import calendar
+from contextlib import contextmanager
 import io
 import math
 import os
@@ -29,11 +30,12 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 try:
-    from PIL import Image as _PILImage, ImageDraw as _PILImageDraw, ImageGrab as _PILImageGrab
+    from PIL import Image as _PILImage, ImageDraw as _PILImageDraw, ImageGrab as _PILImageGrab, ImageTk as _PILImageTk
 except ImportError:
     _PILImage = None
     _PILImageDraw = None
     _PILImageGrab = None
+    _PILImageTk = None
 
 from database import (
     APP_ICON_FILENAME,
@@ -5680,17 +5682,18 @@ class DistinctTabView(ctk.CTkFrame):
         if name not in self._tab_frames:
             return
         if name != self._current:
-            prev = self._tab_frames.get(self._current)
-            if prev is not None and prev.winfo_exists():
-                prev.grid_remove()
-            self._current = name
-            cur = self._tab_frames[name]
-            if cur.winfo_exists():
-                if self._tab_frame_bg.get(name) != self._content_bg:
-                    cur.configure(fg_color=self._content_bg, bg_color=self._content_bg)
-                    self._tab_frame_bg[name] = self._content_bg
-                cur.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
-                cur.tkraise()
+            with suspend_widget_redraw(self._content_frame):
+                prev = self._tab_frames.get(self._current)
+                if prev is not None and prev.winfo_exists():
+                    prev.grid_remove()
+                self._current = name
+                cur = self._tab_frames[name]
+                if cur.winfo_exists():
+                    if self._tab_frame_bg.get(name) != self._content_bg:
+                        cur.configure(fg_color=self._content_bg, bg_color=self._content_bg)
+                        self._tab_frame_bg[name] = self._content_bg
+                    cur.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+                    cur.tkraise()
         self._refresh_tab_buttons()
 
     def _on_tab_click(self, name: str) -> None:
@@ -7497,6 +7500,476 @@ def get_ui_icon(kind: str, tone: str = "blue", size: int = 16) -> Any:
     return None
 
 
+_TK_ICON_CACHE: dict[tuple[str, str, int, bool], Any] = {}
+_WIN32_REDRAW_USER32: Any = None
+_WM_SETREDRAW = 0x000B
+_RDW_FLUSH_FLAGS = 0x0001 | 0x0004 | 0x0080 | 0x0100  # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+
+
+@contextmanager
+def suspend_widget_redraw(widget: Optional[tk.Misc]) -> Any:
+    """
+    Приостанавливает промежуточную перерисовку Win32-контейнера (WM_SETREDRAW) на время
+    массовой перестройки виджетов или смены вкладки, устраняя «волну» прорисовки (v6.7).
+    """
+    global _WIN32_REDRAW_USER32
+    hwnd = 0
+    if sys.platform == "win32" and widget is not None:
+        try:
+            if widget.winfo_exists() and widget.winfo_ismapped():
+                if _WIN32_REDRAW_USER32 is None:
+                    import ctypes
+                    from ctypes import wintypes
+                    u32 = ctypes.WinDLL("user32", use_last_error=True)
+                    u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                    u32.SendMessageW.restype = ctypes.c_ssize_t
+                    u32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+                    u32.RedrawWindow.restype = wintypes.BOOL
+                    _WIN32_REDRAW_USER32 = u32
+                hwnd = int(widget.winfo_id())
+                if hwnd:
+                    _WIN32_REDRAW_USER32.SendMessageW(hwnd, _WM_SETREDRAW, 0, 0)
+        except Exception:
+            hwnd = 0
+    try:
+        yield
+    finally:
+        if hwnd and _WIN32_REDRAW_USER32 is not None:
+            try:
+                _WIN32_REDRAW_USER32.SendMessageW(hwnd, _WM_SETREDRAW, 1, 0)
+                _WIN32_REDRAW_USER32.RedrawWindow(hwnd, None, None, _RDW_FLUSH_FLAGS)
+            except Exception:
+                pass
+
+
+def get_tk_icon(kind: str, tone: str = "blue", size: int = 14, is_dark: bool = False) -> Any:
+    """
+    Возвращает кешированную нативную ImageTk.PhotoImage-иконку Duotone для лёгких tk.Label / tk.Button
+    (нулевой оверхед tk.Canvas при полном сохранении чёткости векторных иконок, v6.7).
+    """
+    if _PILImage is None or _PILImageDraw is None or _PILImageTk is None:
+        return None
+    cache_key = (kind, tone, int(size), bool(is_dark))
+    if cache_key in _TK_ICON_CACHE:
+        return _TK_ICON_CACHE[cache_key]
+    spec = UI_ICON_TONES.get(tone, UI_ICON_TONES["blue"])
+    (l_fg, l_tn, l_a), (d_fg, d_tn, d_a) = spec
+    fg_hex, tn_hex, alpha = (d_fg, d_tn, d_a) if is_dark else (l_fg, l_tn, l_a)
+    try:
+        pil_2x = _render_duotone_icon_pil(kind, _hex_to_rgba(fg_hex, 255), _hex_to_rgba(tn_hex, alpha), size=int(size))
+        if pil_2x is None:
+            return None
+        resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+        pil_1x = pil_2x.resize((int(size), int(size)), resample)
+        photo = _PILImageTk.PhotoImage(pil_1x)
+        _TK_ICON_CACHE[cache_key] = photo
+        return photo
+    except Exception:
+        return None
+
+
+def _make_native_flat_btn(
+    parent: tk.Misc,
+    text: str = "",
+    image: Any = None,
+    compound: str = "left",
+    font: Any = None,
+    bg: str = "#f8fafc",
+    hover_bg: str = "#dbeafe",
+    fg: str = "#0f172a",
+    border_color: Optional[str] = None,
+    padx: int = 6,
+    pady: int = 2,
+    state: str = "normal",
+    command: Optional[Callable[[], Any]] = None,
+    cursor: str = "hand2",
+) -> tk.Button:
+    """Создаёт лёгкую нативную плоскую кнопку tk.Button с чёткой 1px рамкой и hover-откликом (v6.7)."""
+    btn_kw: dict[str, Any] = {
+        "text": text,
+        "bg": bg,
+        "fg": fg,
+        "activebackground": hover_bg,
+        "activeforeground": fg,
+        "disabledforeground": fg,
+        "relief": "flat",
+        "bd": 0,
+        "padx": padx,
+        "pady": pady,
+        "highlightthickness": 1 if border_color else 0,
+        "highlightbackground": border_color or bg,
+        "highlightcolor": border_color or bg,
+        "takefocus": 0,
+        "cursor": cursor if state == "normal" else "arrow",
+        "state": state,
+    }
+    if font is not None:
+        btn_kw["font"] = font
+    if image is not None:
+        btn_kw["image"] = image
+        if text:
+            btn_kw["compound"] = compound
+    if command is not None:
+        btn_kw["command"] = command
+    btn = tk.Button(parent, **btn_kw)
+    if image is not None:
+        setattr(btn, "_lp_img_ref", image)
+    if state == "normal" and hover_bg != bg:
+        btn.bind("<Enter>", lambda _e, b=btn, hb=hover_bg: b.configure(bg=hb) if str(b.cget("state")) == "normal" else None, add="+")
+        btn.bind("<Leave>", lambda _e, b=btn, nb=bg: b.configure(bg=nb) if str(b.cget("state")) == "normal" else None, add="+")
+    return btn
+
+
+
+_PIL_FONT_PATH_CACHE: dict[bool, Optional[str]] = {}
+_PIL_FONT_OBJ_CACHE: dict[tuple[bool, int], Any] = {}
+_PIL_BTN_SPRITE_CACHE: dict[tuple[Any, ...], Any] = {}
+_PIL_CHK_SPRITE_CACHE: dict[tuple[Any, ...], Any] = {}
+
+
+def _get_pil_ui_font(size_px: int, bold: bool = False) -> Any:
+    """Находит системный шрифт TrueType (Segoe UI на Windows / DejaVu Sans на Linux) для чёткого рендера PIL-кнопок."""
+    if _PILImage is None:
+        return None
+    key = (bool(bold), int(size_px))
+    if key in _PIL_FONT_OBJ_CACHE:
+        return _PIL_FONT_OBJ_CACHE[key]
+    try:
+        from PIL import ImageFont as _PILImageFont
+    except Exception:
+        return None
+    if bool(bold) not in _PIL_FONT_PATH_CACHE:
+        win_dir = os.environ.get("WINDIR", r"C:\Windows")
+        candidates = (
+            [
+                os.path.join(win_dir, "Fonts", "segoeuib.ttf"),
+                os.path.join(win_dir, "Fonts", "arialbd.ttf"),
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            ]
+            if bold
+            else [
+                os.path.join(win_dir, "Fonts", "segoeui.ttf"),
+                os.path.join(win_dir, "Fonts", "arial.ttf"),
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ]
+        )
+        found_p = next((p for p in candidates if os.path.isfile(p)), None)
+        _PIL_FONT_PATH_CACHE[bool(bold)] = found_p
+    fpath = _PIL_FONT_PATH_CACHE.get(bool(bold))
+    fobj = None
+    if fpath:
+        try:
+            fobj = _PILImageFont.truetype(fpath, int(size_px))
+        except Exception:
+            fobj = None
+    if fobj is None:
+        try:
+            fobj = _PILImageFont.load_default()
+        except Exception:
+            fobj = None
+    _PIL_FONT_OBJ_CACHE[key] = fobj
+    return fobj
+
+
+def get_pil_rounded_btn_photo(
+    width: int,
+    height: int,
+    radius: int = 7,
+    bg: str = "#f8fafc",
+    border_color: Optional[str] = "#94a3b8",
+    fg: str = "#0f172a",
+    text: str = "",
+    icon_kind: Optional[str] = None,
+    icon_tone: str = "slate",
+    icon_size: int = 14,
+    is_dark: bool = False,
+    surface_bg: str = "#ffffff",
+    font_size: int = 11,
+    bold: bool = False,
+) -> Any:
+    """
+    Рендерит и кеширует сглаженную 2× HiDPI скруглённую кнопку (фон + 1px рамка + Duotone-иконка + текст)
+    как лёгкий ImageTk.PhotoImage — 0 вложенных tk.Canvas и мгновенный отклик (v6.7 D1).
+    """
+    if _PILImage is None or _PILImageDraw is None or _PILImageTk is None:
+        return None
+    w = max(20, int(width))
+    h = max(20, int(height))
+    r = max(3, min(int(radius), h // 2))
+    ckey = (w, h, r, bg, border_color or "", fg, text, icon_kind or "", icon_tone, int(icon_size), bool(is_dark), surface_bg, int(font_size), bool(bold))
+    if ckey in _PIL_BTN_SPRITE_CACHE:
+        return _PIL_BTN_SPRITE_CACHE[ckey]
+    if len(_PIL_BTN_SPRITE_CACHE) > 320:
+        _PIL_BTN_SPRITE_CACHE.clear()
+    try:
+        sc = 2
+        W, H, R = w * sc, h * sc, r * sc
+        surf_rgba = _hex_to_rgba(surface_bg if surface_bg.startswith("#") else "#ffffff", 255)
+        img = _PILImage.new("RGBA", (W, H), surf_rgba)
+        d = _PILImageDraw.Draw(img)
+
+        fill_rgba = _hex_to_rgba(bg, 255) if (bg and bg != "transparent" and bg.startswith("#")) else surf_rgba
+        bd_rgba = _hex_to_rgba(border_color, 255) if (border_color and border_color.startswith("#")) else None
+        inset = 1
+        d.rounded_rectangle(
+            [inset, inset, W - 1 - inset, H - 1 - inset],
+            radius=R,
+            fill=fill_rgba,
+            outline=bd_rgba,
+            width=sc if bd_rgba else 0,
+        )
+
+        ic_img = None
+        ic_sz2 = int(icon_size) * sc
+        if icon_kind:
+            spec = UI_ICON_TONES.get(icon_tone, UI_ICON_TONES["blue"])
+            (l_fg, l_tn, l_a), (d_fg, d_tn, d_a) = spec
+            fg_h, tn_h, alp = (d_fg, d_tn, d_a) if is_dark else (l_fg, l_tn, l_a)
+            ic_img = _render_duotone_icon_pil(
+                icon_kind, _hex_to_rgba(fg_h, 255), _hex_to_rgba(tn_h, alp), size=int(icon_size)
+            )
+
+        clean_txt = (text or "").strip()
+        fnt = _get_pil_ui_font(int(font_size) * sc, bold=bold) if clean_txt else None
+        tw = 0
+        if clean_txt and fnt is not None:
+            bb = d.textbbox((0, 0), clean_txt, font=fnt)
+            tw = max(0, bb[2] - bb[0])
+
+        gap = (5 * sc) if (ic_img is not None and clean_txt) else 0
+        total_w = (ic_sz2 if ic_img is not None else 0) + gap + tw
+        cur_x = max(4 * sc, (W - total_w) // 2)
+
+        if ic_img is not None:
+            iy = (H - ic_img.size[1]) // 2
+            img.alpha_composite(ic_img, (int(cur_x), int(iy)))
+            cur_x += ic_img.size[0] + gap
+
+        if clean_txt and fnt is not None:
+            bb = d.textbbox((0, 0), clean_txt, font=fnt)
+            ty = (H - (bb[3] - bb[1])) // 2 - bb[1]
+            d.text((int(cur_x - bb[0]), int(ty)), clean_txt, font=fnt, fill=_hex_to_rgba(fg, 255))
+
+        resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+        out_img = img.resize((w, h), resample).convert("RGB")
+        photo = _PILImageTk.PhotoImage(out_img)
+        _PIL_BTN_SPRITE_CACHE[ckey] = photo
+        return photo
+    except Exception:
+        return None
+
+
+def make_pil_rounded_btn(
+    parent: tk.Misc,
+    width: int,
+    height: int = 26,
+    radius: int = 7,
+    text: str = "",
+    icon_kind: Optional[str] = None,
+    icon_tone: str = "slate",
+    icon_size: int = 14,
+    bg: str = "#f8fafc",
+    hover_bg: str = "#dbeafe",
+    border_color: Optional[str] = "#94a3b8",
+    hover_border: Optional[str] = None,
+    fg: str = "#0f172a",
+    surface_bg: str = "#ffffff",
+    is_dark: bool = False,
+    font_size: int = 11,
+    bold: bool = False,
+    state: str = "normal",
+    command: Optional[Callable[[], Any]] = None,
+) -> Any:
+    """Создаёт скруглённую кнопку на базе лёгкого tk.Label + кешированного PIL-спрайта (v6.7 D1)."""
+    hov_bd = hover_border if hover_border is not None else border_color
+    cfg = {
+        "w": int(width), "h": int(height), "r": int(radius), "text": text,
+        "icon_kind": icon_kind, "icon_tone": icon_tone, "icon_size": int(icon_size),
+        "bg": bg, "hover_bg": hover_bg, "bd": border_color, "hov_bd": hov_bd,
+        "fg": fg, "surface_bg": surface_bg, "is_dark": bool(is_dark),
+        "font_size": int(font_size), "bold": bool(bold), "state": state,
+    }
+
+    def _build_pair(s_bg: str) -> tuple[Any, Any]:
+        p_norm = get_pil_rounded_btn_photo(
+            cfg["w"], cfg["h"], cfg["r"], cfg["bg"], cfg["bd"], cfg["fg"],
+            cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
+            cfg["is_dark"], s_bg, cfg["font_size"], cfg["bold"],
+        )
+        p_hov = (
+            get_pil_rounded_btn_photo(
+                cfg["w"], cfg["h"], cfg["r"], cfg["hover_bg"], cfg["hov_bd"], cfg["fg"],
+                cfg["text"], cfg["icon_kind"], cfg["icon_tone"], cfg["icon_size"],
+                cfg["is_dark"], s_bg, cfg["font_size"], cfg["bold"],
+            )
+            if cfg["state"] == "normal"
+            else p_norm
+        )
+        return p_norm, p_hov
+
+    p_norm, p_hov = _build_pair(surface_bg)
+    if p_norm is None:
+        return _make_native_flat_btn(
+            parent, text=text, bg=bg, hover_bg=hover_bg, fg=fg,
+            border_color=border_color, state=state, command=command,
+        )
+
+    lbl = tk.Label(
+        parent, image=p_norm, bg=surface_bg, bd=0, highlightthickness=0, padx=0, pady=0,
+        cursor="hand2" if state == "normal" else "arrow",
+    )
+    setattr(lbl, "_lp_img_norm", p_norm)
+    setattr(lbl, "_lp_img_hov", p_hov)
+    setattr(lbl, "_lp_btn_state", state)
+    setattr(lbl, "_lp_surface_bg", surface_bg)
+
+    def _set_surface(new_sbg: str) -> None:
+        if getattr(lbl, "_lp_surface_bg", None) == new_sbg:
+            return
+        setattr(lbl, "_lp_surface_bg", new_sbg)
+        n_img, h_img = _build_pair(new_sbg)
+        if n_img is not None:
+            setattr(lbl, "_lp_img_norm", n_img)
+            setattr(lbl, "_lp_img_hov", h_img)
+            try:
+                lbl.configure(image=n_img, bg=new_sbg)
+            except tk.TclError:
+                pass
+
+    setattr(lbl, "lp_set_surface_bg", _set_surface)
+
+    if state == "normal":
+        lbl.bind("<Enter>", lambda _e, w=lbl: w.configure(image=getattr(w, "_lp_img_hov")) if w.winfo_exists() else None, add="+")
+        lbl.bind("<Leave>", lambda _e, w=lbl: w.configure(image=getattr(w, "_lp_img_norm")) if w.winfo_exists() else None, add="+")
+        if command is not None:
+            def _on_click(_e: tk.Event, cmd=command) -> str:
+                cmd()
+                return "break"
+            lbl.bind("<Button-1>", _on_click, add="+")
+    return lbl
+
+
+def get_pil_rounded_checkbox_photo(
+    checked: bool,
+    is_dark: bool = False,
+    accent_hex: str = "#2563eb",
+    surface_bg: str = "#ffffff",
+    size: int = 20,
+    disabled: bool = False,
+) -> Any:
+    """Рендерит и кеширует скруглённый 4×-сглаженный чекбокс (как в CustomTkinter, но с 0 tk.Canvas — v6.7 D1)."""
+    if _PILImage is None or _PILImageDraw is None or _PILImageTk is None:
+        return None
+    sz = max(16, int(size))
+    ckey = (bool(checked), bool(is_dark), accent_hex, surface_bg, sz, bool(disabled))
+    if ckey in _PIL_CHK_SPRITE_CACHE:
+        return _PIL_CHK_SPRITE_CACHE[ckey]
+    if len(_PIL_CHK_SPRITE_CACHE) > 200:
+        _PIL_CHK_SPRITE_CACHE.clear()
+    try:
+        sc = 4
+        S = sz * sc
+        surf_rgba = _hex_to_rgba(surface_bg if surface_bg.startswith("#") else "#ffffff", 255)
+        img = _PILImage.new("RGBA", (S, S), surf_rgba)
+        d = _PILImageDraw.Draw(img)
+        pad = sc
+        rad = 5 * sc
+        if checked:
+            fill_c = _hex_to_rgba("#64748b" if disabled else accent_hex, 255)
+            d.rounded_rectangle([pad, pad, S - 1 - pad, S - 1 - pad], radius=rad, fill=fill_c)
+            pts = [(int(S * 0.26), int(S * 0.52)), (int(S * 0.44), int(S * 0.70)), (int(S * 0.75), int(S * 0.32))]
+            d.line(pts, fill=(255, 255, 255, 255), width=max(3, int(2.4 * sc)), joint="curve")
+        else:
+            box_bg = _hex_to_rgba("#1e293b" if is_dark else "#ffffff", 255)
+            bd_c = _hex_to_rgba("#475569" if disabled else ("#94a3b8" if is_dark else "#64748b"), 255)
+            d.rounded_rectangle([pad, pad, S - 1 - pad, S - 1 - pad], radius=rad, fill=box_bg, outline=bd_c, width=int(2 * sc))
+        resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+        out_img = img.resize((sz, sz), resample).convert("RGB")
+        photo = _PILImageTk.PhotoImage(out_img)
+        _PIL_CHK_SPRITE_CACHE[ckey] = photo
+        return photo
+    except Exception:
+        return None
+
+
+def make_pil_rounded_checkbox(
+    parent: tk.Misc,
+    variable: tk.BooleanVar,
+    text: str = "",
+    surface_bg: str = "#ffffff",
+    fg: str = "#475569",
+    accent_hex: str = "#2563eb",
+    font: Any = None,
+    is_dark: bool = False,
+    size: int = 20,
+    state: str = "normal",
+    command: Optional[Callable[[], Any]] = None,
+) -> Any:
+    """Создаёт лёгкий скруглённый чекбокс на базе tk.Label + PIL-спрайта (синхронизируется с BooleanVar)."""
+    dis = state != "normal"
+    s_holder = [surface_bg]
+
+    def _cur_photo() -> Any:
+        return get_pil_rounded_checkbox_photo(
+            bool(variable.get()), is_dark=is_dark, accent_hex=accent_hex,
+            surface_bg=s_holder[0], size=size, disabled=dis,
+        )
+
+    p0 = _cur_photo()
+    if p0 is None:
+        return tk.Checkbutton(
+            parent, text=text, variable=variable, bg=surface_bg, activebackground=surface_bg,
+            fg=fg, font=font, state=state, bd=0, highlightthickness=0, takefocus=0, command=command,
+        )
+
+    lbl_kw: dict[str, Any] = {
+        "image": p0, "bg": surface_bg, "fg": fg, "bd": 0, "highlightthickness": 0,
+        "padx": 1, "pady": 1, "cursor": "hand2" if not dis else "arrow",
+    }
+    if text:
+        lbl_kw["text"] = f"  {text}"
+        lbl_kw["compound"] = "left"
+        if font is not None:
+            lbl_kw["font"] = font
+    lbl = tk.Label(parent, **lbl_kw)
+    setattr(lbl, "_lp_chk_img", p0)
+
+    def _sync_img(*_a: Any) -> None:
+        if not lbl.winfo_exists():
+            return
+        np = _cur_photo()
+        if np is not None:
+            setattr(lbl, "_lp_chk_img", np)
+            try:
+                lbl.configure(image=np, bg=s_holder[0])
+            except tk.TclError:
+                pass
+
+    def _set_surface(new_bg: str) -> None:
+        if s_holder[0] == new_bg:
+            return
+        s_holder[0] = new_bg
+        _sync_img()
+
+    setattr(lbl, "lp_set_surface_bg", _set_surface)
+    try:
+        variable.trace_add("write", _sync_img)
+    except Exception:
+        pass
+
+    if not dis:
+        def _toggle(_e: tk.Event) -> str:
+            variable.set(not bool(variable.get()))
+            if command is not None:
+                command()
+            return "break"
+        lbl.bind("<Button-1>", _toggle, add="+")
+    return lbl
+
+
+
 def get_ui_icon_pair(kind: str, inactive_tone: str = "blue", size: int = 16) -> tuple[Any, Any]:
     """Возвращает пару (активная белая Duotone-иконка, неактивная тонированная Duotone-иконка)."""
     return (
@@ -8047,10 +8520,11 @@ class ButtonTooltipManager:
             return
         self._registry[w_path] = tip
         self._bind_subtree(widget, w_path)
-        try:
-            widget.after_idle(lambda w=widget, p=w_path: self._bind_subtree(w, p))
-        except Exception:
-            pass
+        if not isinstance(widget, (tk.Label, tk.Button, tk.Checkbutton)):
+            try:
+                widget.after_idle(lambda w=widget, p=w_path: self._bind_subtree(w, p))
+            except Exception:
+                pass
 
     def _bind_subtree(self, widget: tk.Misc, owner_path: str) -> None:
         try:
@@ -18585,8 +19059,16 @@ class LibraryDialog(ctk.CTkToplevel):
         self._selected_doc: Optional[dict[str, Any]] = None
         self._checked_uids: set[str] = set()
         self._check_vars: dict[str, tk.BooleanVar] = {}
-        self._card_widgets: dict[str, ctk.CTkFrame] = {}
+        self._card_widgets: dict[str, Any] = {}
+        self._card_bg_parts: dict[str, list[Any]] = {}
         self._card_wrap_labels: list[tuple[Any, int]] = []
+        self._lib_list_render_gen: int = 0
+        self._preview_gen: int = 0
+        self._preview_after_id: Optional[str] = None
+        self._preview_poll_id: Optional[str] = None
+        self._preview_awaiting_gen: int = -1
+        self._preview_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._opt_vals_cache: dict[str, tuple[str, ...]] = {}
         self._rendered_shelf_labels: list[str] = []
         self._last_autofit_w: int = -1
         self._preview_photo_ref: Any = None
@@ -18679,6 +19161,17 @@ class LibraryDialog(ctk.CTkToplevel):
         self._on_close()
 
     def _on_close(self) -> None:
+        self._lib_list_render_gen += 1
+        self._preview_gen += 1
+        self._preview_awaiting_gen = -1
+        for _aid_attr in ("_preview_after_id", "_preview_poll_id"):
+            _aid = getattr(self, _aid_attr, None)
+            if _aid is not None:
+                try:
+                    self.after_cancel(_aid)
+                except Exception:
+                    pass
+                setattr(self, _aid_attr, None)
         self._save_paned_layout()
         if self._indexing:
             self._idx_cancel.set()
@@ -19838,14 +20331,14 @@ class LibraryDialog(ctk.CTkToplevel):
 
         row_i = 0
 
+        is_dark_cat = self.parent_app.appearance_mode == "Dark"
+        cat_scroll_bg = palette["scroll_bg"]
+
         def _add_section(title: str) -> None:
             nonlocal row_i
-            ctk.CTkLabel(
-                self.scroll_catalog,
-                text=title.upper(),
-                font=self._lib_fonts["cat_sec"],
-                text_color=palette["muted_text"],
-                anchor="w",
+            tk.Label(
+                self.scroll_catalog, text=title.upper(), font=self._lib_fonts["cat_sec"],
+                bg=cat_scroll_bg, fg=palette["muted_text"], anchor="w", bd=0, highlightthickness=0,
             ).grid(row=row_i, column=0, sticky="ew", padx=6, pady=(10 if row_i > 0 else 2, 3))
             row_i += 1
 
@@ -19859,41 +20352,38 @@ class LibraryDialog(ctk.CTkToplevel):
         ) -> Any:
             nonlocal row_i
             if active:
-                fg = ("#2563eb", "#1d4ed8")
-                hov = ("#1d4ed8", "#1e40af")
-                tc = ("#ffffff", "#ffffff")
+                bg_h = "#1d4ed8" if is_dark_cat else "#2563eb"
+                hov_h = "#1e40af" if is_dark_cat else "#1d4ed8"
+                fg_h = "#ffffff"
             elif tone == "charter":
-                fg = ("#f8f1dc", "#272318")
-                hov = ("#efe2be", "#36301f")
-                tc = ("#7c4a03", "#f3d27a")
+                bg_h = "#272318" if is_dark_cat else "#f8f1dc"
+                hov_h = "#36301f" if is_dark_cat else "#efe2be"
+                fg_h = "#f3d27a" if is_dark_cat else "#7c4a03"
             elif tone == "warn":
-                fg = ("#fef3c7", "#3b2c12")
-                hov = ("#fde68a", "#4f3a18")
-                tc = ("#92400e", "#fde68a")
+                bg_h = "#3b2c12" if is_dark_cat else "#fef3c7"
+                hov_h = "#4f3a18" if is_dark_cat else "#fde68a"
+                fg_h = "#fde68a" if is_dark_cat else "#92400e"
             elif tone == "danger":
-                fg = ("#fee2e2", "#3b1720")
-                hov = ("#fecaca", "#591e2b")
-                tc = ("#991b1b", "#fecdd3")
+                bg_h = "#3b1720" if is_dark_cat else "#fee2e2"
+                hov_h = "#591e2b" if is_dark_cat else "#fecaca"
+                fg_h = "#fecdd3" if is_dark_cat else "#991b1b"
             else:
-                fg = "transparent"
-                hov = palette["card_hover_bg"]
-                tc = palette["label_fg"]
+                bg_h = cat_scroll_bg
+                hov_h = palette["card_hover_bg"]
+                fg_h = palette["label_fg"]
 
             disp = label if len(label) <= 46 else (label[:44] + "...")
             full_btn_txt = f" {disp}  ({count})"
             self._rendered_shelf_labels.append(full_btn_txt)
-            btn = ctk.CTkButton(
-                self.scroll_catalog,
-                text=full_btn_txt,
-                height=26,
-                corner_radius=6,
-                anchor="w",
+            btn = tk.Button(
+                self.scroll_catalog, text=full_btn_txt, anchor="w",
                 font=self._lib_fonts["cat_item_b"] if active else self._lib_fonts["cat_item"],
-                fg_color=fg,
-                hover_color=hov,
-                text_color=tc,
-                command=cmd,
+                bg=bg_h, fg=fg_h, activebackground=hov_h, activeforeground=fg_h,
+                relief="flat", bd=0, highlightthickness=0, padx=6, pady=3,
+                takefocus=0, cursor="hand2", command=cmd,
             )
+            btn.bind("<Enter>", lambda _e, b=btn, hb=hov_h: b.configure(bg=hb) if b is not self._highlighted_drop_btn else None, add="+")
+            btn.bind("<Leave>", lambda _e, b=btn, nb=bg_h: b.configure(bg=nb) if b is not self._highlighted_drop_btn else None, add="+")
             btn.grid(row=row_i, column=0, sticky="ew", padx=3, pady=1)
             if drop_spec is not None:
                 self._shelf_drop_targets.append((btn, drop_spec[0], drop_spec[1]))
@@ -20483,11 +20973,15 @@ class LibraryDialog(ctk.CTkToplevel):
             self._clear_selected_doc()
 
     def _render_docs_list(self, append_from: int = 0) -> None:
+        self._lib_list_render_gen += 1
+        list_gen = self._lib_list_render_gen
         if append_from == 0:
-            for ch in self.scroll_docs.winfo_children():
-                ch.destroy()
+            with suspend_widget_redraw(self.scroll_docs):
+                for ch in self.scroll_docs.winfo_children():
+                    ch.destroy()
             self._check_vars.clear()
             self._card_widgets.clear()
+            self._card_bg_parts.clear()
             self._card_wrap_labels.clear()
             self._rendered_count = 0
             self._load_more_frame = None
@@ -20497,6 +20991,8 @@ class LibraryDialog(ctk.CTkToplevel):
 
         palette = self.parent_app._get_palette()
         is_light = self.parent_app.appearance_mode == "Light"
+        is_dark = not is_light
+        chk_sel_bg = "#1e293b" if is_dark else "#ffffff"
 
         if not self._docs:
             has_any_flt = any(
@@ -20514,26 +21010,19 @@ class LibraryDialog(ctk.CTkToplevel):
                 if has_any_flt
                 else "В Библиотеке пока нет документов.\nПеретащите файлы мышью прямо в это окно, нажмите «Добавить» или прикрепите файлы к задачам."
             )
-            ctk.CTkLabel(
-                self.scroll_docs,
-                text=empty_txt,
-                text_color=palette["muted_text"],
-                justify="center",
-                wraplength=360,
+            tk.Label(
+                self.scroll_docs, text=empty_txt, bg=palette["scroll_bg"],
+                fg=palette["muted_text"], font=self._lib_fonts["meta"],
+                justify="center", wraplength=360, bd=0,
             ).grid(row=0, column=0, pady=(36, 12), padx=16)
             if has_any_flt:
                 ctk.CTkButton(
-                    self.scroll_docs,
-                    text="Сбросить все фильтры",
-                    image=get_ui_icon("reset", "white", 13),
-                    compound="left",
-                    height=30,
-                    corner_radius=8,
-                    font=ctk.CTkFont(size=12, weight="bold"),
-                    fg_color=("#2563eb", "#1d4ed8"),
-                    hover_color=("#1d4ed8", "#1e40af"),
+                    self.scroll_docs, text="Сбросить все фильтры", image=get_ui_icon("reset", "white", 13),
+                    compound="left", height=30, corner_radius=8, font=ctk.CTkFont(size=12, weight="bold"),
+                    fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#1e40af"),
                     command=self._reset_all_filters,
                 ).grid(row=1, column=0, pady=(0, 24))
+            self.scroll_docs.sync_layout(reset_scroll=True)
             return
 
         ext_colors = {
@@ -20543,194 +21032,185 @@ class LibraryDialog(ctk.CTkToplevel):
             "Изображения": ("#ede9fe", "#5b21b6") if is_light else ("#2c1e4a", "#d8b4fe"),
             "Архивы": ("#fef3c7", "#92400e") if is_light else ("#3b2a12", "#fde68a"),
         }
+        st_pal = {
+            "Действующий": (("#dcfce7", "#166534") if is_light else ("#143326", "#86efac")),
+            "Архивный": (("#e2e8f0", "#475569") if is_light else ("#263247", "#94a3b8")),
+            "Проект": (("#fef3c7", "#92400e") if is_light else ("#3b2a12", "#fde68a")),
+        }
+        snip_bg = "#fef9c3" if is_light else "#362b12"
+        snip_fg = "#713f12" if is_light else "#fde68a"
 
         f_ext = self._lib_fonts["ext"]
         f_fname = self._lib_fonts["fname"]
         f_meta = self._lib_fonts["meta"]
         f_snip = self._lib_fonts["snip"]
-        ic_star_on = get_ui_icon("star", "amber", 15)
-        ic_star_off = get_ui_icon("star", "muted", 15)
+        ic_star_on = get_tk_icon("star", "amber", 15, is_dark)
+        ic_star_off = get_tk_icon("star", "muted", 15, is_dark)
 
         wrap_fn_cur, wrap_meta_cur = self._current_mid_wrap_widths()
         end_idx = min(len(self._docs), self._visible_limit)
-        for idx in range(append_from, end_idx):
-            doc = self._docs[idx]
-            uid = doc["uid"]
-            is_sel = uid == self._selected_uid
-            bg_c = palette["card_active_bg"] if is_sel else palette["item_bg"]
-            bd_c = palette["card_active_border"] if is_sel else palette["item_border"]
+        docs_snapshot = self._docs
 
-            card = ctk.CTkFrame(
-                self.scroll_docs,
-                corner_radius=8,
-                border_width=2 if is_sel else 1,
-                fg_color=bg_c,
-                border_color=bd_c,
-            )
-            card.grid(row=idx, column=0, sticky="ew", pady=(0, 5), padx=2)
-            card.grid_columnconfigure(1, weight=1)
-            self._card_widgets[uid] = card
+        def _render_chunk(start_i: int) -> None:
+            if list_gen != self._lib_list_render_gen or not self.scroll_docs.winfo_exists():
+                return
+            chunk_end = min(end_idx, start_i + 14)
+            with suspend_widget_redraw(self.scroll_docs if start_i == append_from else None):
+                for idx in range(start_i, chunk_end):
+                    doc = docs_snapshot[idx]
+                    uid = doc["uid"]
+                    is_sel = uid == self._selected_uid
+                    bg_c = palette["card_active_bg"] if is_sel else palette["item_bg"]
+                    bd_c = palette["card_active_border"] if is_sel else palette["item_border"]
 
-            cvar = tk.BooleanVar(value=(uid in self._checked_uids))
-            self._check_vars[uid] = cvar
-            ctk.CTkCheckBox(
-                card, text="", variable=cvar, width=22, checkbox_width=17, checkbox_height=17,
-                border_width=2, border_color=("#64748b", "#64748b"),
-                command=lambda u=uid, v=cvar: self._on_check_doc(u, v),
-            ).grid(row=0, column=0, rowspan=2, padx=(8, 4), pady=8, sticky="n")
+                    card = ctk.CTkFrame(
+                        self.scroll_docs, corner_radius=8,
+                        border_width=2 if is_sel else 1,
+                        fg_color=bg_c, bg_color=palette["scroll_bg"],
+                        border_color=bd_c, cursor="hand2",
+                    )
+                    card.grid(row=idx, column=0, sticky="ew", pady=(0, 5), padx=2)
+                    card.grid_columnconfigure(1, weight=1)
+                    self._card_widgets[uid] = card
 
-            body = ctk.CTkFrame(card, fg_color="transparent")
-            body.grid(row=0, column=1, sticky="ew", padx=(2, 4), pady=(6, 5))
-            body.grid_columnconfigure(0, weight=1)
+                    cvar = tk.BooleanVar(value=(uid in self._checked_uids))
+                    self._check_vars[uid] = cvar
+                    chk = make_pil_rounded_checkbox(
+                        card, variable=cvar, surface_bg=bg_c,
+                        accent_hex="#2563eb", is_dark=is_dark, size=20,
+                        command=lambda u=uid, v=cvar: self._on_check_doc(u, v),
+                    )
+                    chk.grid(row=0, column=0, rowspan=2, padx=(8, 4), pady=8, sticky="n")
 
-            top_r = ctk.CTkFrame(body, fg_color="transparent")
-            top_r.grid(row=0, column=0, sticky="ew")
-            top_r.grid_columnconfigure(1, weight=1)
+                    body = tk.Frame(card, bg=bg_c, bd=0, highlightthickness=0, cursor="hand2")
+                    body.grid(row=0, column=1, sticky="ew", padx=(2, 4), pady=(6, 5))
+                    body.grid_columnconfigure(0, weight=1)
 
-            ext_txt = (doc["ext"].lstrip(".").upper() or "FILE")[:5]
-            ebg, efg = ext_colors.get(doc["ext_group"], (("#e2e8f0", "#334155") if is_light else ("#263247", "#cbd5e1")))
-            lbl_ext = ctk.CTkLabel(
-                top_r, text=f" {ext_txt} ", font=f_ext,
-                fg_color=ebg, text_color=efg, corner_radius=4, height=18,
-            )
-            lbl_ext.grid(row=0, column=0, padx=(0, 6), sticky="nw", pady=(2, 0))
+                    top_r = tk.Frame(body, bg=bg_c, bd=0, highlightthickness=0, cursor="hand2")
+                    top_r.grid(row=0, column=0, sticky="ew")
+                    top_r.grid_columnconfigure(1, weight=1)
 
-            lbl_fn = ctk.CTkLabel(
-                top_r, text=doc["filename"], font=f_fname,
-                text_color=palette["label_fg"], anchor="w", justify="left", wraplength=wrap_fn_cur,
-            )
-            lbl_fn.grid(row=0, column=1, sticky="ew")
-            self._card_wrap_labels.append((lbl_fn, 0))
+                    ext_txt = (doc["ext"].lstrip(".").upper() or "FILE")[:5]
+                    ebg, efg = ext_colors.get(doc["ext_group"], (("#e2e8f0", "#334155") if is_light else ("#263247", "#cbd5e1")))
+                    lbl_ext = tk.Label(
+                        top_r, text=f" {ext_txt} ", font=f_ext, bg=ebg, fg=efg,
+                        bd=0, highlightthickness=0, padx=3, pady=1, cursor="hand2",
+                    )
+                    lbl_ext.grid(row=0, column=0, padx=(0, 6), sticky="nw", pady=(1, 0))
 
-            extra_badges: list[Any] = []
-            d_status = doc.get("doc_status") or ""
-            if d_status:
-                st_pal = {
-                    "Действующий": (("#dcfce7", "#166534") if is_light else ("#143326", "#86efac")),
-                    "Архивный": (("#e2e8f0", "#475569") if is_light else ("#263247", "#94a3b8")),
-                    "Проект": (("#fef3c7", "#92400e") if is_light else ("#3b2a12", "#fde68a")),
-                }
-                sbg, sfg = st_pal.get(d_status, (("#e2e8f0", "#334155") if is_light else ("#263247", "#cbd5e1")))
-                lbl_st = ctk.CTkLabel(
-                    top_r, text=f" {d_status} ", font=f_ext,
-                    fg_color=sbg, text_color=sfg, corner_radius=4, height=18,
-                )
-                lbl_st.grid(row=0, column=2, padx=(4, 0), sticky="ne", pady=(2, 0))
-                extra_badges.append(lbl_st)
+                    lbl_fn = tk.Label(
+                        top_r, text=doc["filename"], font=f_fname, bg=bg_c,
+                        fg=palette["label_fg"], anchor="w", justify="left",
+                        wraplength=wrap_fn_cur, bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_fn.grid(row=0, column=1, sticky="ew")
+                    self._card_wrap_labels.append((lbl_fn, 0))
 
-            meta_parts: list[str] = [f"{doc['file_size_label']} • {doc['added_date_ru']}"]
-            if doc.get("charter_section"):
-                meta_parts.append(f"Уставной фонд: {doc['charter_section']}")
-            if doc["doc_type"]:
-                meta_parts.append(doc["doc_type"])
-            if doc["addressee"]:
-                meta_parts.append(f"Адресат: {doc['addressee']}")
-            if doc["doc_number"] or doc["doc_date_ru"]:
-                req_s = " от ".join([p for p in (f"№ {doc['doc_number']}" if doc["doc_number"] else "", doc["doc_date_ru"]) if p])
-                meta_parts.append(req_s)
-            src_lbl = f"Задача #{doc['task_id']}" if doc["task_id"] else "Общий (Библиотека)"
-            meta_parts.append(src_lbl)
-            if doc["tags"]:
-                meta_parts.append(f"Теги: {doc['tags']}")
-            if doc["is_duplicate"]:
-                meta_parts.append(f"Дубликат (x{doc['duplicate_count']})")
-            if not doc["exists"]:
-                meta_parts.append("Файл не найден на диске")
+                    extra_badges: list[Any] = []
+                    d_status = doc.get("doc_status") or ""
+                    if d_status:
+                        sbg, sfg = st_pal.get(d_status, (("#e2e8f0", "#334155") if is_light else ("#263247", "#cbd5e1")))
+                        lbl_st = tk.Label(
+                            top_r, text=f" {d_status} ", font=f_ext, bg=sbg, fg=sfg,
+                            bd=0, highlightthickness=0, padx=3, pady=1, cursor="hand2",
+                        )
+                        lbl_st.grid(row=0, column=2, padx=(4, 0), sticky="ne", pady=(1, 0))
+                        extra_badges.append(lbl_st)
 
-            lbl_m = ctk.CTkLabel(
-                body,
-                text="  |  ".join(meta_parts),
-                font=f_meta,
-                text_color=("#b91c1c" if not doc["exists"] else ("#b45309" if doc["is_duplicate"] else palette["muted_text"])),
-                anchor="w",
-                justify="left",
-                wraplength=wrap_meta_cur,
-            )
-            lbl_m.grid(row=1, column=0, sticky="ew", pady=(2, 0))
-            self._card_wrap_labels.append((lbl_m, 1))
+                    meta_parts: list[str] = [f"{doc['file_size_label']} • {doc['added_date_ru']}"]
+                    if doc.get("charter_section"):
+                        meta_parts.append(f"Уставной фонд: {doc['charter_section']}")
+                    if doc["doc_type"]:
+                        meta_parts.append(doc["doc_type"])
+                    if doc["addressee"]:
+                        meta_parts.append(f"Адресат: {doc['addressee']}")
+                    if doc["doc_number"] or doc["doc_date_ru"]:
+                        req_s = " от ".join([p for p in (f"№ {doc['doc_number']}" if doc["doc_number"] else "", doc["doc_date_ru"]) if p])
+                        meta_parts.append(req_s)
+                    src_lbl = f"Задача #{doc['task_id']}" if doc["task_id"] else "Общий (Библиотека)"
+                    meta_parts.append(src_lbl)
+                    if doc["tags"]:
+                        meta_parts.append(f"Теги: {doc['tags']}")
+                    if doc["is_duplicate"]:
+                        meta_parts.append(f"Дубликат (x{doc['duplicate_count']})")
+                    if not doc["exists"]:
+                        meta_parts.append("Файл не найден на диске")
 
-            click_targets: list[Any] = [card, body, top_r, lbl_ext, lbl_fn, lbl_m, *extra_badges]
-            if doc["snippet"]:
-                snip_box = ctk.CTkFrame(
-                    body,
-                    fg_color=("#fef9c3", "#362b12"),
-                    corner_radius=5,
-                )
-                snip_box.grid(row=2, column=0, sticky="ew", pady=(4, 2))
-                snip_box.grid_columnconfigure(0, weight=1)
-                snip_lbl = ctk.CTkLabel(
-                    snip_box,
-                    text=f"В тексте: {doc['snippet']}",
-                    font=f_snip,
-                    fg_color="transparent",
-                    text_color=("#713f12", "#fde68a"),
-                    anchor="w",
-                    justify="left",
-                    wraplength=max(280, wrap_meta_cur - 12),
-                )
-                snip_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
-                self._card_wrap_labels.append((snip_lbl, 1))
-                click_targets.extend([snip_box, snip_lbl])
+                    lbl_m = tk.Label(
+                        body, text="  |  ".join(meta_parts), font=f_meta, bg=bg_c,
+                        fg=("#b91c1c" if not doc["exists"] else ("#b45309" if doc["is_duplicate"] else palette["muted_text"])),
+                        anchor="w", justify="left", wraplength=wrap_meta_cur, bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_m.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+                    self._card_wrap_labels.append((lbl_m, 1))
 
-            fav_btn = ctk.CTkButton(
-                card,
-                text="",
-                image=ic_star_on if doc["is_favorite"] else ic_star_off,
-                width=28,
-                height=28,
-                corner_radius=6,
-                fg_color="transparent",
-                hover_color=palette["card_hover_bg"],
-                command=lambda d=doc: self._toggle_fav(d),
-            )
-            fav_btn.grid(row=0, column=2, padx=(0, 6), pady=6, sticky="n")
-            attach_tooltip(fav_btn, "Убрать из Избранного" if doc["is_favorite"] else "Добавить в Избранное")
+                    click_targets: list[Any] = [card, body, top_r, lbl_ext, lbl_fn, lbl_m, *extra_badges]
+                    if doc["snippet"]:
+                        snip_box = tk.Frame(body, bg=snip_bg, bd=0, highlightthickness=0, cursor="hand2")
+                        snip_box.grid(row=2, column=0, sticky="ew", pady=(4, 2))
+                        snip_box.grid_columnconfigure(0, weight=1)
+                        snip_lbl = tk.Label(
+                            snip_box, text=f"В тексте: {doc['snippet']}", font=f_snip,
+                            bg=snip_bg, fg=snip_fg, anchor="w", justify="left",
+                            wraplength=max(280, wrap_meta_cur - 12), bd=0, highlightthickness=0, cursor="hand2",
+                        )
+                        snip_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
+                        self._card_wrap_labels.append((snip_lbl, 1))
+                        click_targets.extend([snip_box, snip_lbl])
 
-            for w_click in click_targets:
-                w_click.bind("<ButtonPress-1>", lambda e, d=doc: self._on_card_press(e, d))
-                w_click.bind("<B1-Motion>", self._on_card_drag_motion)
-                w_click.bind("<ButtonRelease-1>", self._on_card_release)
-                w_click.bind("<Double-Button-1>", lambda _e, d=doc: self._open_doc_file(d))
-                w_click.bind("<Button-3>", lambda e, d=doc: self._show_doc_context_menu(e, d))
+                    fav_btn = make_pil_rounded_btn(
+                        card, width=30, height=28, radius=7,
+                        icon_kind="star", icon_tone="amber" if doc["is_favorite"] else "muted", icon_size=15,
+                        bg=("#3b2c12" if is_dark else "#fef3c7") if doc["is_favorite"] else bg_c,
+                        hover_bg=palette["card_hover_bg"],
+                        border_color=("#b45309" if is_dark else "#e2c89d") if doc["is_favorite"] else None,
+                        fg="#f59e0b" if doc["is_favorite"] else palette["muted_text"],
+                        surface_bg=bg_c, is_dark=is_dark,
+                        command=lambda d=doc: self._toggle_fav(d),
+                    )
+                    fav_btn.grid(row=0, column=2, padx=(0, 6), pady=6, sticky="n")
+                    attach_tooltip(fav_btn, "Убрать из Избранного" if doc["is_favorite"] else "Добавить в Избранное")
 
-        self._rendered_count = end_idx
-        remaining = len(self._docs) - self._rendered_count
-        if remaining > 0:
-            next_batch = min(self.PAGE_SIZE, remaining)
-            lm_frame = ctk.CTkFrame(self.scroll_docs, fg_color="transparent")
-            lm_frame.grid(row=self._rendered_count, column=0, sticky="ew", padx=4, pady=(6, 10))
-            lm_frame.grid_columnconfigure(0, weight=1)
-            ctk.CTkButton(
-                lm_frame,
-                text=f"Показать ещё +{next_batch}  (показано {self._rendered_count} из {len(self._docs)})",
-                height=34,
-                corner_radius=8,
-                font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=("#e8f1fc", "#172438"),
-                hover_color=("#d5e6fa", "#1e314d"),
-                border_width=1,
-                border_color=("#9ebce4", "#304a6e"),
-                text_color=("#1e40af", "#93c5fd"),
-                command=self._load_more_docs,
-            ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-            ctk.CTkButton(
-                lm_frame,
-                text=f"Все ({len(self._docs)})",
-                width=92,
-                height=34,
-                corner_radius=8,
-                font=ctk.CTkFont(size=11),
-                fg_color="transparent",
-                border_width=1,
-                border_color=palette["surface_border"],
-                text_color=palette["muted_text"],
-                hover_color=palette["card_hover_bg"],
-                command=self._load_all_docs,
-            ).grid(row=0, column=1)
-            self._load_more_frame = lm_frame
+                    self._card_bg_parts[uid] = [chk, body, top_r, lbl_fn, lbl_m, fav_btn]
 
-        self.scroll_docs.sync_layout(reset_scroll=(append_from == 0))
+                    for w_click in click_targets:
+                        w_click.bind("<ButtonPress-1>", lambda e, d=doc: self._on_card_press(e, d))
+                        w_click.bind("<B1-Motion>", self._on_card_drag_motion)
+                        w_click.bind("<ButtonRelease-1>", self._on_card_release)
+                        w_click.bind("<Double-Button-1>", lambda _e, d=doc: self._open_doc_file(d))
+                        w_click.bind("<Button-3>", lambda e, d=doc: self._show_doc_context_menu(e, d))
 
+            self._rendered_count = chunk_end
+            if chunk_end < end_idx:
+                self.scroll_docs.sync_layout(reset_scroll=(start_i == 0))
+                self.after(1, lambda nxt=chunk_end: _render_chunk(nxt))
+            else:
+                remaining = len(self._docs) - self._rendered_count
+                if remaining > 0:
+                    next_batch = min(self.PAGE_SIZE, remaining)
+                    lm_frame = ctk.CTkFrame(self.scroll_docs, fg_color="transparent")
+                    lm_frame.grid(row=self._rendered_count, column=0, sticky="ew", padx=4, pady=(6, 10))
+                    lm_frame.grid_columnconfigure(0, weight=1)
+                    ctk.CTkButton(
+                        lm_frame,
+                        text=f"Показать ещё +{next_batch}  (показано {self._rendered_count} из {len(self._docs)})",
+                        height=34, corner_radius=8, font=ctk.CTkFont(size=12, weight="bold"),
+                        fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+                        border_width=1, border_color=("#9ebce4", "#304a6e"),
+                        text_color=("#1e40af", "#93c5fd"), command=self._load_more_docs,
+                    ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+                    ctk.CTkButton(
+                        lm_frame,
+                        text=f"Все ({len(self._docs)})",
+                        width=92, height=34, corner_radius=8, font=ctk.CTkFont(size=11),
+                        fg_color="transparent", border_width=1, border_color=palette["surface_border"],
+                        text_color=palette["muted_text"], hover_color=palette["card_hover_bg"],
+                        command=self._load_all_docs,
+                    ).grid(row=0, column=1)
+                    self._load_more_frame = lm_frame
+                self.scroll_docs.sync_layout(reset_scroll=(append_from == 0 and start_i == 0))
+
+        _render_chunk(append_from)
     def _load_more_docs(self) -> None:
         prev = self._rendered_count
         self._visible_limit += self.PAGE_SIZE
@@ -20821,20 +21301,54 @@ class LibraryDialog(ctk.CTkToplevel):
     # Выбор документа, предпросмотр и редактирование метаданных
     # -------------------------------------------------------------------------
 
+    def _set_lib_card_selected_visual(self, uid: str, selected: bool, palette: dict[str, str]) -> None:
+        card = self._card_widgets.get(uid)
+        if card is None or not card.winfo_exists():
+            return
+        bg_c = palette["card_active_bg"] if selected else palette["item_bg"]
+        bd_c = palette["card_active_border"] if selected else palette["item_border"]
+        bw = 2 if selected else 1
+        if isinstance(card, tk.Frame) and not isinstance(card, ctk.CTkFrame):
+            card.configure(bg=bg_c, highlightbackground=bd_c, highlightcolor=bd_c, highlightthickness=bw)
+        else:
+            card.configure(fg_color=bg_c, border_color=bd_c, border_width=bw)
+        for part in self._card_bg_parts.get(uid, ()):
+            if part.winfo_exists():
+                try:
+                    set_sbg = getattr(part, "lp_set_surface_bg", None)
+                    if callable(set_sbg):
+                        set_sbg(bg_c)
+                    elif isinstance(part, (tk.Checkbutton, tk.Button)):
+                        part.configure(bg=bg_c, activebackground=bg_c if isinstance(part, tk.Checkbutton) else palette["card_hover_bg"])
+                    else:
+                        part.configure(bg=bg_c)
+                except tk.TclError:
+                    pass
+
+    def _sync_opt_values_cached(self, cache_key: str, opt: ctk.CTkOptionMenu, values: list[str], extra_state: Optional[str] = None) -> None:
+        tup = tuple(values)
+        if self._opt_vals_cache.get(cache_key) != tup:
+            self._opt_vals_cache[cache_key] = tup
+            if extra_state is not None:
+                opt.configure(values=values, state=extra_state)
+            else:
+                opt.configure(values=values)
+        elif extra_state is not None:
+            try:
+                if str(opt.cget("state")) != extra_state:
+                    opt.configure(state=extra_state)
+            except Exception:
+                opt.configure(state=extra_state)
+
     def _select_doc(self, doc: dict[str, Any]) -> None:
         prev_uid = self._selected_uid
         self._selected_uid = doc["uid"]
         self._selected_doc = doc
         palette = self.parent_app._get_palette()
 
-        if prev_uid and prev_uid in self._card_widgets and self._card_widgets[prev_uid].winfo_exists():
-            self._card_widgets[prev_uid].configure(
-                fg_color=palette["item_bg"], border_color=palette["item_border"], border_width=1
-            )
-        if doc["uid"] in self._card_widgets and self._card_widgets[doc["uid"]].winfo_exists():
-            self._card_widgets[doc["uid"]].configure(
-                fg_color=palette["card_active_bg"], border_color=palette["card_active_border"], border_width=2
-            )
+        if prev_uid and prev_uid != doc["uid"]:
+            self._set_lib_card_selected_visual(prev_uid, False, palette)
+        self._set_lib_card_selected_visual(doc["uid"], True, palette)
 
         self.lbl_doc_name.configure(text=doc["filename"])
         if doc["task_id"] is not None:
@@ -20867,11 +21381,10 @@ class LibraryDialog(ctk.CTkToplevel):
         self.btn_save_meta.configure(state="normal")
         self.btn_reindex_one.configure(state="normal" if doc["exists"] else "disabled")
 
-        # Заполнение формы метаданных
         dt_vals = ["(не указан)"] + self.parent_app.db.get_directory_names("doc_type")
         if doc["doc_type"] and doc["doc_type"] not in dt_vals:
             dt_vals.append(doc["doc_type"])
-        self.opt_meta_doc_type.configure(values=dt_vals)
+        self._sync_opt_values_cached("meta_dt", self.opt_meta_doc_type, dt_vals)
         self.var_meta_doc_type.set(doc["doc_type"] if doc["doc_type"] else "(не указан)")
 
         self.entry_meta_addr.delete(0, "end")
@@ -20893,40 +21406,243 @@ class LibraryDialog(ctk.CTkToplevel):
         doc_ch = doc.get("charter_section") or ""
         if doc_ch and doc_ch not in ch_vals:
             ch_vals.append(doc_ch)
-        self.opt_meta_charter.configure(values=ch_vals)
+        self._sync_opt_values_cached("meta_ch", self.opt_meta_charter, ch_vals)
         self.var_meta_charter.set(doc_ch if doc_ch else "(не в Уставном фонде)")
 
         st_vals = ["(не указан)"] + list(DOC_STATUSES)
         doc_st = doc.get("doc_status") or ""
         if doc_st and doc_st not in st_vals:
             st_vals.append(doc_st)
-        self.opt_meta_status.configure(values=st_vals)
+        self._sync_opt_values_cached("meta_st", self.opt_meta_status, st_vals)
         self.var_meta_status.set(doc_st if doc_st else "(не указан)")
-
         self.var_meta_fav.set(bool(doc["is_favorite"]))
 
-        # Синхронизация быстрой панели над вкладками (v5.7)
         self._suppress_quick_meta = True
         try:
             q_ch_vals = ["(не в Уставном фонде)"] + list(CHARTER_SECTIONS)
             if doc_ch and doc_ch not in q_ch_vals:
                 q_ch_vals.append(doc_ch)
-            self.opt_q_charter.configure(values=q_ch_vals, state="normal")
+            self._sync_opt_values_cached("q_ch", self.opt_q_charter, q_ch_vals, extra_state="normal")
             self.var_q_charter.set(doc_ch if doc_ch else "(не в Уставном фонде)")
 
             q_st_vals = ["(без статуса)"] + list(DOC_STATUSES)
             if doc_st and doc_st not in q_st_vals:
                 q_st_vals.append(doc_st)
-            self.opt_q_status.configure(values=q_st_vals, state="normal")
+            self._sync_opt_values_cached("q_st", self.opt_q_status, q_st_vals, extra_state="normal")
             self.var_q_status.set(doc_st if doc_st else "(без статуса)")
             self.btn_copy_citation.configure(state="normal")
-            prev_ed = self.parent_app.db.find_previous_edition(doc["source"], doc["doc_id"])
-            self.btn_diff_prev.configure(state="normal" if (doc["exists"] and prev_ed is not None) else "disabled")
+            self.btn_diff_prev.configure(state="disabled")
         finally:
             self._suppress_quick_meta = False
 
-        self._render_preview(doc)
+        self._schedule_async_preview(doc)
 
+    def _schedule_async_preview(self, doc: dict[str, Any]) -> None:
+        """Отложенно запускает тяжёлый разбор/рендер предпросмотра в фоновом потоке с отменой устаревших кликов (v6.7)."""
+        self._preview_gen += 1
+        gen = self._preview_gen
+        if self._preview_after_id is not None:
+            try:
+                self.after_cancel(self._preview_after_id)
+            except Exception:
+                pass
+            self._preview_after_id = None
+
+        if not doc["exists"]:
+            self._render_preview(doc)
+            return
+
+        q = self.entry_search.get().strip()
+        is_pdf = (doc["ext"] == ".pdf")
+        is_img = (doc["ext"] in IMAGE_PREVIEW_EXTS and _PILImage is not None)
+        rich_exts = (".docx", ".doc", ".pdf", ".rtf", ".odt", ".xlsx", ".xlsm")
+        supports_rich = doc["ext"] in rich_exts
+        has_pdfium = is_pypdfium2_available() and (_PILImage is not None)
+        want_visual_pdf = bool(
+            is_pdf and has_pdfium and (not (doc.get("content_text") or "").strip() or (self._preview_formatted and not q))
+        )
+        if doc["is_indexed"] and (not is_img) and (not want_visual_pdf) and (not (self._preview_formatted and supports_rich)):
+            self._render_preview(doc)
+            self._check_prev_edition_async(doc, gen)
+            return
+
+        self.lbl_preview_info.configure(text=f"Загрузка предпросмотра: {doc['filename']}...")
+        box_w = 560
+        box_h = 640
+        try:
+            bw = int(self.preview_holder.winfo_width())
+            bh = int(self.preview_holder.winfo_height())
+            if bw > 200:
+                box_w = max(360, bw - 24)
+            if bh > 200:
+                box_h = max(380, bh - 24)
+        except Exception:
+            pass
+
+        def _kickoff(g: int = gen, d: dict[str, Any] = dict(doc), query_s: str = q, mw: int = box_w, mh: int = box_h) -> None:
+            if g != self._preview_gen or not self.winfo_exists():
+                return
+            self._preview_after_id = None
+            self._preview_awaiting_gen = g
+            fmt_flag = bool(self._preview_formatted)
+
+            def _worker() -> None:
+                payload: dict[str, Any] = {"gen": g, "doc": d, "prev_ed": None, "kind": "fallback"}
+                try:
+                    payload["prev_ed"] = self.parent_app.db.find_previous_edition(d["source"], d["doc_id"])
+                    if g != self._preview_gen:
+                        return
+                    if is_img and _PILImage is not None:
+                        pil_img = _PILImage.open(d["abs_path"])
+                        orig_w, orig_h = pil_img.size
+                        pil_copy = pil_img.convert("RGBA")
+                        pil_copy.thumbnail((460, 480))
+                        payload.update({"kind": "image", "pil": pil_copy, "orig_w": orig_w, "orig_h": orig_h})
+                    else:
+                        cur_doc = d
+                        if not cur_doc["is_indexed"] or (cur_doc["ext"] == ".doc" and not (cur_doc.get("content_text") or "").strip()):
+                            self.parent_app.db.index_document(
+                                cur_doc["source"], cur_doc["doc_id"],
+                                force=(cur_doc["ext"] == ".doc" and not (cur_doc.get("content_text") or "").strip()),
+                            )
+                            fresh = self.parent_app.db.get_library_document(cur_doc["source"], cur_doc["doc_id"])
+                            if fresh is not None:
+                                cur_doc = fresh
+                                payload["doc"] = fresh
+                        if g != self._preview_gen:
+                            return
+                        raw_t = cur_doc.get("content_text") or ""
+                        want_vpdf = bool(is_pdf and has_pdfium and (not raw_t.strip() or (fmt_flag and not query_s)))
+                        if want_vpdf:
+                            pil_page, total_pages = render_pdf_page_image(
+                                cur_doc["abs_path"], page_index=0, max_width=min(680, mw), max_height=min(820, mh),
+                            )
+                            payload.update({
+                                "kind": "pdf_visual",
+                                "pil": pil_page,
+                                "total_pages": total_pages,
+                                "has_text": bool(raw_t.strip()),
+                                "badge": "PDF-скан" if not raw_t.strip() else "PDF (оригинал)",
+                            })
+                        elif fmt_flag and supports_rich:
+                            rich_model = self._get_cached_rich_blocks(cur_doc)
+                            payload.update({"kind": "rich", "rich_model": rich_model, "query": query_s})
+                            if is_pdf and has_pdfium:
+                                payload["pdf_total_pages"] = get_pdf_page_count(cur_doc["abs_path"])
+                        else:
+                            payload.update({"kind": "text", "query": query_s})
+                            if is_pdf and has_pdfium:
+                                payload["pdf_total_pages"] = get_pdf_page_count(cur_doc["abs_path"])
+                except Exception:
+                    payload["kind"] = "fallback"
+
+                if g == self._preview_gen:
+                    self._preview_queue.put(payload)
+
+            threading.Thread(target=_worker, daemon=True).start()
+            self._ensure_preview_poll()
+
+        self._preview_after_id = self.after(25, _kickoff)
+
+    def _ensure_preview_poll(self) -> None:
+        if self._preview_poll_id is not None or not self.winfo_exists():
+            return
+        self._preview_poll_id = self.after(15, self._poll_async_preview_queue)
+
+    def _poll_async_preview_queue(self) -> None:
+        self._preview_poll_id = None
+        if not self.winfo_exists():
+            return
+        latest_preview: Optional[dict[str, Any]] = None
+        latest_prev_ed: Optional[dict[str, Any]] = None
+        while True:
+            try:
+                item = self._preview_queue.get_nowait()
+            except queue.Empty:
+                break
+            if item.get("gen") != self._preview_gen:
+                continue
+            if item.get("_only_prev_ed"):
+                latest_prev_ed = item
+            else:
+                latest_preview = item
+        if latest_prev_ed is not None:
+            pe = latest_prev_ed.get("prev_ed")
+            d_ex = bool(latest_prev_ed.get("exists"))
+            self.btn_diff_prev.configure(state="normal" if (d_ex and pe is not None) else "disabled")
+        if latest_preview is not None:
+            self._preview_awaiting_gen = -1
+            self._apply_async_preview_result(latest_preview)
+            return
+        if latest_prev_ed is None and self._preview_awaiting_gen == self._preview_gen:
+            self._preview_poll_id = self.after(15, self._poll_async_preview_queue)
+
+    def _check_prev_edition_async(self, doc: dict[str, Any], gen: int) -> None:
+        self._preview_awaiting_gen = gen
+        def _w() -> None:
+            try:
+                pe = self.parent_app.db.find_previous_edition(doc["source"], doc["doc_id"])
+                if gen == self._preview_gen:
+                    self._preview_queue.put({"gen": gen, "_only_prev_ed": True, "prev_ed": pe, "exists": doc["exists"]})
+            except Exception:
+                pass
+        threading.Thread(target=_w, daemon=True).start()
+        self._ensure_preview_poll()
+
+    def _apply_async_preview_result(self, payload: dict[str, Any]) -> None:
+        if not self.winfo_exists() or payload.get("gen") != self._preview_gen:
+            return
+        doc = payload["doc"]
+        self._selected_doc = doc
+        for i_d, old_d in enumerate(self._docs):
+            if old_d["uid"] == doc["uid"]:
+                self._docs[i_d] = doc
+                break
+        self.btn_diff_prev.configure(state="normal" if (doc["exists"] and payload.get("prev_ed") is not None) else "disabled")
+
+        kind = payload.get("kind")
+        if kind == "image" and payload.get("pil") is not None:
+            self._preview_photo_ref = None
+            self._hide_preview_nav_bars()
+            self._sync_fmt_toggle_style()
+            self.btn_fmt_toggle.configure(state="disabled")
+            self.btn_open_a4.configure(state="disabled")
+            pil_copy = payload["pil"]
+            dw, dh = pil_copy.size
+            ctk_img = ctk.CTkImage(light_image=pil_copy, dark_image=pil_copy, size=(dw, dh))
+            self._preview_photo_ref = ctk_img
+            self.preview_text_box.grid_forget()
+            self.preview_img_lbl.configure(image=ctk_img, text="")
+            self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+            self.lbl_preview_info.configure(text=f"Изображение {payload['orig_w']}x{payload['orig_h']} px ({doc['file_size_label']})")
+            self.btn_copy_preview.configure(state="disabled")
+            return
+
+        if kind == "pdf_visual" and payload.get("pil") is not None:
+            self._preview_photo_ref = None
+            self._hide_preview_nav_bars()
+            self._sync_fmt_toggle_style()
+            self.btn_fmt_toggle.configure(state="normal")
+            self.btn_open_a4.configure(state="normal")
+            pil_page = payload["pil"]
+            total_pages = int(payload.get("total_pages") or 1)
+            self._active_visual_pdf_path = doc["abs_path"]
+            self._pdf_total_pages = total_pages
+            self._pdf_page_idx = 0
+            dw, dh = pil_page.size
+            ctk_img = ctk.CTkImage(light_image=pil_page, dark_image=pil_page, size=(dw, dh))
+            self._preview_photo_ref = ctk_img
+            self.preview_text_box.grid_forget()
+            self.preview_img_lbl.configure(image=ctk_img, text="")
+            self.preview_img_lbl.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+            self._show_pdf_nav_bar(visual_active=True, has_text=bool(payload.get("has_text")), total_pages=total_pages)
+            self.lbl_preview_info.configure(text=f"{payload.get('badge', 'PDF')} • Стр. 1 из {total_pages} ({doc['file_size_label']})")
+            self.btn_copy_preview.configure(state="disabled")
+            return
+
+        if payload.get("pdf_total_pages"):
+            self._pdf_total_pages = int(payload["pdf_total_pages"])
+        self._render_preview(doc)
     def _clear_selected_doc(self) -> None:
         self._selected_uid = None
         self._selected_doc = None
@@ -22368,10 +23084,16 @@ class LibraryDialog(ctk.CTkToplevel):
         if self._highlighted_drop_btn is not None:
             try:
                 if self._highlighted_drop_btn.winfo_exists() and self._highlighted_drop_orig is not None:
-                    self._highlighted_drop_btn.configure(
-                        fg_color=self._highlighted_drop_orig[0],
-                        text_color=self._highlighted_drop_orig[1],
-                    )
+                    if isinstance(self._highlighted_drop_btn, tk.Button):
+                        self._highlighted_drop_btn.configure(
+                            bg=self._highlighted_drop_orig[0],
+                            fg=self._highlighted_drop_orig[1],
+                        )
+                    else:
+                        self._highlighted_drop_btn.configure(
+                            fg_color=self._highlighted_drop_orig[0],
+                            text_color=self._highlighted_drop_orig[1],
+                        )
             except tk.TclError:
                 pass
             self._highlighted_drop_btn = None
@@ -22385,8 +23107,12 @@ class LibraryDialog(ctk.CTkToplevel):
         self._clear_drop_highlight()
         if hit_btn is not None:
             try:
-                self._highlighted_drop_orig = (hit_btn.cget("fg_color"), hit_btn.cget("text_color"))
-                hit_btn.configure(fg_color=("#16a34a", "#15803d"), text_color=("#ffffff", "#ffffff"))
+                if isinstance(hit_btn, tk.Button):
+                    self._highlighted_drop_orig = (hit_btn.cget("bg"), hit_btn.cget("fg"))
+                    hit_btn.configure(bg="#15803d" if self.parent_app.appearance_mode == "Dark" else "#16a34a", fg="#ffffff")
+                else:
+                    self._highlighted_drop_orig = (hit_btn.cget("fg_color"), hit_btn.cget("text_color"))
+                    hit_btn.configure(fg_color=("#16a34a", "#15803d"), text_color=("#ffffff", "#ffffff"))
                 self._highlighted_drop_btn = hit_btn
             except tk.TclError:
                 pass
@@ -23637,12 +24363,22 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
                     click_widgets.append(pills_box)
 
                     if t_cnt > 0:
+                        paused_t_cnt = sum(1 for e in ev_list if e["kind"] == "task" and e.get("is_paused"))
+                        frz_t_cnt = sum(1 for e in ev_list if e["kind"] == "task" and e.get("is_frozen"))
+                        post_due_cnt = sum(1 for e in ev_list if e["kind"] == "task" and e.get("is_postponed_due"))
                         if ov_cnt > 0:
                             t_pbg, t_pfg, t_icon = ("#be123c", "#ffffff", "alert")
                         elif burn_cnt > 0:
                             t_pbg, t_pfg, t_icon = ("#d97706", "#ffffff", "bell")
                         elif active_cnt == 0:
                             t_pbg, t_pfg, t_icon = ("#15803d", "#ffffff", "check_circle")
+                        elif paused_t_cnt == t_cnt:
+                            if post_due_cnt > 0:
+                                t_pbg, t_pfg, t_icon = ("#9a6f47", "#ffffff", "calendar")
+                            elif frz_t_cnt == t_cnt:
+                                t_pbg, t_pfg, t_icon = ("#0e7490", "#ffffff", "snowflake")
+                            else:
+                                t_pbg, t_pfg, t_icon = ("#64748b", "#ffffff", "card")
                         else:
                             t_pbg, t_pfg, t_icon = ("#2563eb", "#ffffff", "card")
                         lbl_t = ctk.CTkLabel(
@@ -23887,6 +24623,18 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
                 card_bg = "#162923" if is_dark else "#e7f5ed"
                 card_bd = "#2d5246" if is_dark else "#9ecfb6"
                 strip_c = "#16a34a"
+            elif ev.get("is_frozen"):
+                card_bg = "#0b3542" if is_dark else "#e7f4fc"
+                card_bd = "#22d3ee" if is_dark else "#0891b2"
+                strip_c = "#0284c7"
+            elif ev.get("is_postponed_due"):
+                card_bg = "#33251c" if is_dark else "#efe3d5"
+                card_bd = "#b58b63" if is_dark else "#9a6f47"
+                strip_c = "#9a6f47"
+            elif ev.get("is_postponed"):
+                card_bg = "#1d2432" if is_dark else "#f1f5f9"
+                card_bd = "#414e66" if is_dark else "#b8c4d4"
+                strip_c = "#64748b"
             elif ev["is_overdue"]:
                 card_bg = "#381620" if is_dark else "#fde8ec"
                 card_bd = "#8f2d44" if is_dark else "#e6a0af"
@@ -23970,6 +24718,12 @@ class CalendarOverviewDialog(ctk.CTkToplevel):
             d_left = ev.get("days_left")
             if is_comp:
                 urg_txt, urg_bg, urg_fg = " Выполнено ", ("#1e4633" if is_dark else "#dcfce7"), ("#86efac" if is_dark else "#166534")
+            elif ev.get("is_frozen"):
+                urg_txt, urg_bg, urg_fg = " ❄ Заморожен ", ("#114b5f" if is_dark else "#c2f4f8"), ("#a5f3fc" if is_dark else "#0b647d")
+            elif ev.get("is_postponed_due"):
+                urg_txt, urg_bg, urg_fg = " ⏸ Пора вернуться ", ("#4a3220" if is_dark else "#e4d2bd"), ("#fde68a" if is_dark else "#6b4423")
+            elif ev.get("is_postponed"):
+                urg_txt, urg_bg, urg_fg = " ⏸ Отложен ", ("#263247" if is_dark else "#e2e8f0"), ("#cbd5e1" if is_dark else "#475569")
             elif d_left is not None and d_left < 0:
                 urg_txt, urg_bg, urg_fg = f" Просрочено {abs(d_left)} дн. ", "#dc2626", "#ffffff"
             elif d_left == 0:
@@ -24139,13 +24893,15 @@ class MorningBriefingDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 2))
 
+        _pd_cnt = len(self.data.get("postponed_due_tasks") or ())
+        _pd_sfx = f"   •   К возврату (отлож.): {_pd_cnt}" if _pd_cnt > 0 else ""
         ctk.CTkLabel(
             head,
             text=(
                 f"Просрочено задач: {len(self.data['overdue_tasks'])}   •   "
                 f"Горит (≤ 3 дн.): {len(self.data['burning_tasks'])}   •   "
                 f"Срочных этапов: {len(self.data['urgent_subtasks'])}   •   "
-                f"Ожидание ответа: {len(self.data['waiting_tasks'])}"
+                f"Ожидание ответа: {len(self.data['waiting_tasks'])}{_pd_sfx}"
             ),
             font=ctk.CTkFont(size=12),
             text_color=palette["muted_text"],
@@ -24215,6 +24971,14 @@ class MorningBriefingDialog(ctk.CTkToplevel):
                     item_ic = get_ui_icon("logs", "teal", 13)
                     body_line = it["title"]
                     target_tab = self.parent_app.TAB_CARD
+                elif kind == "postponed_due":
+                    tid = int(it["id"])
+                    d_left = it.get("days_left")
+                    due_lbl = "сегодня" if d_left == 0 else f"дата прошла {abs(int(d_left or 0))} дн. назад"
+                    head_line = f"  Задача #{tid}  •  Отложена до {it.get('deadline_ru') or '—'} ({due_lbl} — пора вернуться)"
+                    item_ic = get_ui_icon("calendar", "amber", 13)
+                    body_line = it["title"]
+                    target_tab = self.parent_app.TAB_CARD
                 else:
                     tid = int(it["id"])
                     d_left = it.get("days_left")
@@ -24251,6 +25015,7 @@ class MorningBriefingDialog(ctk.CTkToplevel):
         _add_section("Просроченные задачи", self.data["overdue_tasks"], "task", "alert", "red", "#fcecef", "#2e171f", "#e6b5be", "#5e2d3e", "#be123c", "#fda4af")
         _add_section("Горящие задачи (≤ 3 дн.)", self.data["burning_tasks"], "task", "bell", "amber", "#fbf3e4", "#2a2216", "#e2c89d", "#54422a", "#b45309", "#fbbf24")
         _add_section("Срочные промежуточные этапы", self.data["urgent_subtasks"], "subtask", "subtasks", "violet", "#f3eefb", "#231c34", "#cab8e6", "#463966", "#6d28d9", "#c4b5fd")
+        _add_section("Подошёл срок возврата к отложенным делам", self.data.get("postponed_due_tasks") or [], "postponed_due", "calendar", "amber", "#efe3d5", "#33251c", "#b58b63", "#6b4f35", "#6b4423", "#e8d0b8")
         _add_section("На контроле «Ожидание ответа»", self.data["waiting_tasks"], "waiting", "logs", "teal", "#eaf5f7", "#14262d", "#a6cfd6", "#2a4d59", "#0e7490", "#67e8f9")
 
         if row_idx == 0:
@@ -27644,6 +28409,9 @@ class LegalPlannerApp(ctk.CTk):
         self._logs_render_gen: int = 0
         self._docs_render_gen: int = 0
         self._subtasks_render_gen: int = 0
+        self._cards_render_gen: int = 0
+        self._last_entity_chips_sig: Optional[tuple[Any, ...]] = None
+        self._last_linked_bar_sig: Optional[tuple[Any, ...]] = None
 
         raw_app_theme = self.db.get_setting("app_theme", "").strip()
         if not raw_app_theme:
@@ -27699,7 +28467,7 @@ class LegalPlannerApp(ctk.CTk):
         self.task_view_mode: str = "Активные"
         self.focus_mode: bool = False
         self._pre_focus_state: Optional[dict[str, str]] = None
-        self.active_date_preset: Optional[int] = 1
+        self.active_date_preset: Optional[int] = None
         self._date_preset_buttons: dict[Optional[int], ctk.CTkButton] = {}
         self._suppress_date_trace: bool = False
         self._suppress_search_trace: bool = False
@@ -27836,16 +28604,17 @@ class LegalPlannerApp(ctk.CTk):
         except Exception:
             pass
 
-        # По умолчанию при открытии программы активен фильтр по дате создания: 1 мес
-        self._apply_created_months_preset(1, refresh=False)
+        # По умолчанию при открытии программы активен период «Все» (v6.7 — все активные задачи видны сразу,
+        # а цифры на KPI-плитках совпадают со списком без скрытия старых задач фильтром «1 мес»)
+        self._apply_created_months_preset(None, refresh=False)
         self._refresh_all()
 
         if not self.displayed_tasks:
             self._start_new_task()
-            total_in_db = self.db.get_dashboard_stats().get("total", 0)
-            if total_in_db > 0:
+            st_init = self.db.get_dashboard_stats()
+            if st_init.get("completed", 0) > 0:
                 self._set_status(
-                    f"Фильтр «1 мес»: задач за последний месяц не найдено (всего в базе: {total_in_db} — выберите 3/6/12 мес или «Все»)."
+                    f"Активных задач нет (выполненных в базе: {st_init['completed']} — выберите раздел «Выполненные» или создайте новую задачу)."
                 )
         else:
             first_id = self.displayed_tasks[0]["id"]
@@ -29553,17 +30322,14 @@ class LegalPlannerApp(ctk.CTk):
         if active_tab in self._dirty_tabs:
             self._on_detail_tab_changed()
 
-    def _make_card_label(self, parent: tk.Misc, text: str) -> ctk.CTkLabel:
-        """Создает компактную подпись поля в карточке с явной поддержкой переключения тем."""
-        lbl = ctk.CTkLabel(
-            parent,
-            text=text,
-            anchor="w",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=SCROLL_BG,
-            bg_color=SCROLL_BG,
-            text_color=LABEL_TEXT_COLOR,
-            height=16,
+    def _make_card_label(self, parent: tk.Misc, text: str) -> tk.Label:
+        """Создает лёгкую нативную подпись поля в карточке для мгновенной пастельной перекраски (v6.7 D1)."""
+        palette = self._get_palette()
+        bg_c = self._active_detail_bg or palette["scroll_bg"]
+        lbl = tk.Label(
+            parent, text=text, anchor="w",
+            font=self._ui_fonts.get("f11b") or ("Segoe UI", 10, "bold"),
+            bg=bg_c, fg=palette["label_fg"], bd=0, highlightthickness=0,
         )
         self._card_labels.append(lbl)
         return lbl
@@ -29586,26 +30352,26 @@ class LegalPlannerApp(ctk.CTk):
         # -----------------------------------------------------------------
         # ROW 0A: Развернутый блок реквизитов (Zero-Scroll)
         # -----------------------------------------------------------------
-        self.card_meta_frame = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.card_meta_frame = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         self.card_meta_frame.grid(row=0, column=0, sticky="ew", padx=4, pady=(2, 2))
         self.card_meta_frame.grid_columnconfigure(0, weight=1, uniform="meta_cols")
         self.card_meta_frame.grid_columnconfigure(1, weight=1, uniform="meta_cols")
         self._card_row_frames.append(self.card_meta_frame)
 
         # Строка 0-1: № (ID) + Наименование (2 строки с переносом) + кнопка «▲ Свернуть»
-        id_title_row = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        id_title_row = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         id_title_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         id_title_row.grid_columnconfigure(0, weight=0)
         id_title_row.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(id_title_row)
 
-        id_title_head = ctk.CTkFrame(id_title_row, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        id_title_head = tk.Frame(id_title_row, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         id_title_head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         id_title_head.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(id_title_head)
 
+        id_title_head.grid_columnconfigure(0, minsize=66)
         lbl_id_h = self._make_card_label(id_title_head, "№ (ID) *")
-        lbl_id_h.configure(width=66)
         lbl_id_h.grid(row=0, column=0, sticky="w", padx=(0, 6))
 
         self._make_card_label(id_title_head, "Наименование задачи *").grid(
@@ -29671,7 +30437,7 @@ class LegalPlannerApp(ctk.CTk):
         self._configure_single_paragraph_textbox("title")
 
         # Строка 2-3: Контрагенты / Объекты + кнопки справочника
-        ent_head = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        ent_head = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         ent_head.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
         ent_head.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(ent_head)
@@ -29737,7 +30503,7 @@ class LegalPlannerApp(ctk.CTk):
         self._configure_single_paragraph_textbox("entity")
 
         # Строка 3 (динамическая, v5.8): компактная лента тегов-чипов выбранных контрагентов/объектов с удалением по «×»
-        self.entity_chips_frame = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.entity_chips_frame = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         self.entity_chips_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.entity_chips_frame.grid_remove()
         self._card_row_frames.append(self.entity_chips_frame)
@@ -29750,7 +30516,7 @@ class LegalPlannerApp(ctk.CTk):
             row=4, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
-        cat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        cat_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         cat_box.grid(row=5, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
         cat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(cat_box)
@@ -29790,7 +30556,7 @@ class LegalPlannerApp(ctk.CTk):
         attach_tooltip(btn_quick_cat, "Добавить новую категорию\nБыстро пополнить справочник категорий и выбрать её для задачи")
         self._card_bg_widgets.append(btn_quick_cat)
 
-        stat_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        stat_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         stat_box.grid(row=5, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
         stat_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(stat_box)
@@ -29838,7 +30604,7 @@ class LegalPlannerApp(ctk.CTk):
             row=6, column=1, sticky="ew", padx=(4, 0), pady=(0, 2)
         )
 
-        prio_box = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        prio_box = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         prio_box.grid(row=7, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         prio_box.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(prio_box)
@@ -29879,7 +30645,7 @@ class LegalPlannerApp(ctk.CTk):
         attach_tooltip(btn_quick_prio, "Добавить новый приоритет\nБыстро пополнить справочник приоритетов и выбрать его для задачи")
         self._card_bg_widgets.append(btn_quick_prio)
 
-        deadline_row = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        deadline_row = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         deadline_row.grid(row=7, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
         deadline_row.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(deadline_row)
@@ -29935,7 +30701,7 @@ class LegalPlannerApp(ctk.CTk):
         self._card_bg_widgets.append(btn_clear_dl)
 
         # Строка 8: Быстрый срок (компактная полоса на всю ширину — row=8, ниже Приоритета и Дедлайна в row=7!)
-        quick_dates = ctk.CTkFrame(self.card_meta_frame, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        quick_dates = tk.Frame(self.card_meta_frame, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         quick_dates.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self._card_row_frames.append(quick_dates)
 
@@ -30102,13 +30868,13 @@ class LegalPlannerApp(ctk.CTk):
         # -----------------------------------------------------------------
         # ROW 1: Блок «Описание / Правовая позиция» (растягивается на всю высоту)
         # -----------------------------------------------------------------
-        self.card_desc_section = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.card_desc_section = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         self.card_desc_section.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 4))
         self.card_desc_section.grid_columnconfigure(0, weight=1)
         self.card_desc_section.grid_rowconfigure(2, weight=1)
         self._card_row_frames.append(self.card_desc_section)
 
-        desc_header = ctk.CTkFrame(self.card_desc_section, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        desc_header = tk.Frame(self.card_desc_section, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         desc_header.grid(row=0, column=0, sticky="ew", pady=(0, 2))
         desc_header.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(desc_header)
@@ -30171,7 +30937,7 @@ class LegalPlannerApp(ctk.CTk):
         # -----------------------------------------------------------------
         # ROW 2: Компактный блок «Связанные дела» (v3.8)
         # -----------------------------------------------------------------
-        self.linked_tasks_bar = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.linked_tasks_bar = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         self.linked_tasks_bar.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 3))
         self.linked_tasks_bar.grid_columnconfigure(1, weight=1)
         self._card_row_frames.append(self.linked_tasks_bar)
@@ -30189,7 +30955,7 @@ class LegalPlannerApp(ctk.CTk):
         lbl_lnk.grid(row=0, column=0, sticky="w", padx=(0, 5))
         self._card_labels.append(lbl_lnk)
 
-        self.linked_chips_frame = ctk.CTkFrame(self.linked_tasks_bar, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        self.linked_chips_frame = tk.Frame(self.linked_tasks_bar, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         self.linked_chips_frame.grid(row=0, column=1, sticky="ew")
         self._card_row_frames.append(self.linked_chips_frame)
 
@@ -30220,7 +30986,7 @@ class LegalPlannerApp(ctk.CTk):
         # -----------------------------------------------------------------
         # ROW 3: Нижние кнопки действий (Сохранить, Дублировать, Печать, Удалить)
         # -----------------------------------------------------------------
-        card_actions = ctk.CTkFrame(tab, fg_color=SCROLL_BG, bg_color=SCROLL_BG)
+        card_actions = tk.Frame(tab, bg=self._get_palette()['scroll_bg'], bd=0, highlightthickness=0)
         card_actions.grid(row=3, column=0, sticky="ew", padx=4, pady=(2, 2))
         card_actions.grid_columnconfigure(0, weight=1)
         self._card_row_frames.append(card_actions)
@@ -31769,6 +32535,7 @@ class LegalPlannerApp(ctk.CTk):
             if task is None:
                 task = self.db.get_task_by_id(self.current_task_id)
 
+        # Вариант D1 (v6.7): живой пастельный фон правой панели в тон выбранной карточке + WM_SETREDRAW
         if task is not None:
             idx = card_index if card_index is not None else self._resolve_task_card_index(int(task["id"]))
             c = self._get_task_card_palette(task, is_selected=False, card_index=idx)
@@ -31778,7 +32545,6 @@ class LegalPlannerApp(ctk.CTk):
             pill_text = f" #{task['id']} "
             pill_bg, pill_fg = ("#1e3a63", "#bfdbfe") if is_dark else ("#cfe2ff", "#1e40af")
         else:
-            # Режим «Новая задача» — спокойная мятно-шалфейная пастель в тон кнопке «+ Новая задача»
             detail_bg = "#152621" if is_dark else "#ebf5f0"
             detail_border = "#2c5043" if is_dark else "#a3d1bc"
             detail_strip = "#34a86e" if is_dark else "#1e824c"
@@ -31791,42 +32557,52 @@ class LegalPlannerApp(ctk.CTk):
         self._active_detail_strip = detail_strip
 
         hdr_sig = (palette["surface_bg"], detail_border, detail_strip, pill_text, pill_bg, pill_fg)
-        if getattr(self, "_last_header_pill_sig", None) != hdr_sig:
-            self._last_header_pill_sig = hdr_sig
-            if hasattr(self, "right_frame") and self.right_frame.winfo_exists():
-                self.right_frame.configure(fg_color=palette["surface_bg"], border_color=detail_border)
-            if hasattr(self, "right_accent_bar") and self.right_accent_bar.winfo_exists():
-                self.right_accent_bar.configure(fg_color=detail_strip, bg_color=palette["surface_bg"])
-            if hasattr(self, "lbl_detail_id_pill") and self.lbl_detail_id_pill.winfo_exists():
-                self.lbl_detail_id_pill.configure(
-                    text=pill_text, fg_color=pill_bg, text_color=pill_fg, bg_color=palette["surface_bg"]
+        pal_sig = (self.active_theme_key, detail_bg, detail_border, palette["surface_bg"])
+        active_tab = self.tabview.get()
+        t_sig = (self.active_theme_key, detail_bg, detail_border, palette["label_fg"], palette["muted_text"])
+        need_any = (
+            getattr(self, "_last_header_pill_sig", None) != hdr_sig
+            or getattr(self, "_last_detail_palette_sig", None) != pal_sig
+            or self._tab_palette_sig.get(active_tab) != t_sig
+        )
+        if not need_any:
+            return
+
+        with suspend_widget_redraw(getattr(self, "right_frame", None)):
+            if getattr(self, "_last_header_pill_sig", None) != hdr_sig:
+                self._last_header_pill_sig = hdr_sig
+                if hasattr(self, "right_frame") and self.right_frame.winfo_exists():
+                    self.right_frame.configure(fg_color=palette["surface_bg"], border_color=detail_border)
+                if hasattr(self, "right_accent_bar") and self.right_accent_bar.winfo_exists():
+                    self.right_accent_bar.configure(fg_color=detail_strip, bg_color=palette["surface_bg"])
+                if hasattr(self, "lbl_detail_id_pill") and self.lbl_detail_id_pill.winfo_exists():
+                    self.lbl_detail_id_pill.configure(
+                        text=pill_text, fg_color=pill_bg, text_color=pill_fg, bg_color=palette["surface_bg"]
+                    )
+
+            if getattr(self, "_last_detail_palette_sig", None) != pal_sig:
+                self._last_detail_palette_sig = pal_sig
+                _skin = get_theme_skin(self.active_theme_key)
+                _tv_acc: Optional[dict[str, str]] = (
+                    None
+                    if self.active_theme_key in ("dark", "light")
+                    else {
+                        "bg": _skin["accent_primary"],
+                        "hover": _skin["accent_hover"],
+                        "border": _skin["accent_border"],
+                        "text": _skin["accent_text"],
+                    }
+                )
+                self.tabview.apply_theme(
+                    theme_mode=self.appearance_mode,
+                    content_bg=detail_bg,
+                    border_color=detail_border,
+                    surface_bg=palette["surface_bg"],
+                    accent_override=_tv_acc,
+                    corner_radius=int(_skin.get("corner_radius", 12)),
                 )
 
-        pal_sig = (self.active_theme_key, detail_bg, detail_border, detail_strip, palette["surface_bg"])
-        if getattr(self, "_last_detail_palette_sig", None) != pal_sig:
-            self._last_detail_palette_sig = pal_sig
-            _skin = get_theme_skin(self.active_theme_key)
-            _tv_acc: Optional[dict[str, str]] = (
-                None
-                if self.active_theme_key in ("dark", "light")
-                else {
-                    "bg": _skin["accent_primary"],
-                    "hover": _skin["accent_hover"],
-                    "border": _skin["accent_border"],
-                    "text": _skin["accent_text"],
-                }
-            )
-            self.tabview.apply_theme(
-                theme_mode=self.appearance_mode,
-                content_bg=detail_bg,
-                border_color=detail_border,
-                surface_bg=palette["surface_bg"],
-                accent_override=_tv_acc,
-                corner_radius=int(_skin.get("corner_radius", 12)),
-            )
-
-        # Обновляем палитру только видимой сейчас вкладки; скрытые вкладки докрасятся мгновенно при переходе на них (v6.2 perf)
-        self._sync_active_detail_tab_palette(self.tabview.get())
+            self._sync_active_detail_tab_palette(active_tab)
 
     def _get_detail_tab_buckets(self) -> dict[str, dict[str, list[Any]]]:
         """Однократно группирует виджеты правой панели по 4 вкладкам для ленивой перекраски."""
@@ -31878,10 +32654,16 @@ class LegalPlannerApp(ctk.CTk):
         if tab_key == self.TAB_CARD:
             for lbl in self._card_labels:
                 if lbl.winfo_exists():
-                    lbl.configure(fg_color=detail_bg, bg_color=detail_bg, text_color=palette["label_fg"])
+                    if isinstance(lbl, tk.Label):
+                        lbl.configure(bg=detail_bg, fg=palette["label_fg"])
+                    else:
+                        lbl.configure(fg_color=detail_bg, bg_color=detail_bg, text_color=palette["label_fg"])
             for frame in self._card_row_frames:
                 if frame.winfo_exists():
-                    frame.configure(fg_color=detail_bg, bg_color=detail_bg)
+                    if isinstance(frame, tk.Frame) and not isinstance(frame, ctk.CTkFrame):
+                        frame.configure(bg=detail_bg)
+                    else:
+                        frame.configure(fg_color=detail_bg, bg_color=detail_bg)
             for widget in self._card_bg_widgets:
                 if widget.winfo_exists():
                     widget.configure(bg_color=detail_bg)
@@ -31926,6 +32708,8 @@ class LegalPlannerApp(ctk.CTk):
         self._last_detail_palette_sig = None
         self._last_header_pill_sig = None
         self._tab_palette_sig.clear()
+        self._last_entity_chips_sig = None
+        self._last_linked_bar_sig = None
         palette = self._get_palette()
         scroll_bg = palette["scroll_bg"]
 
@@ -32360,7 +33144,23 @@ class LegalPlannerApp(ctk.CTk):
                 self.task_view_mode = "Активные"
                 self.seg_view_mode.set("Активные")
 
-            if filter_key in ("completed", "in_progress", "approval", "waiting", "frozen", "postponed"):
+            # KPI-плитки считают задачи по всей базе без ограничения по дате создания:
+            # при клике на плитку автоматически снимаем фильтр периода дат (переводим на «Все»),
+            # чтобы число карточек в списке всегда точно совпадало со счётчиком на плитке (v6.7).
+            if (
+                self.active_date_preset is not None
+                or self.var_created_from.get().strip()
+                or self.var_created_to.get().strip()
+            ):
+                if self._search_after_id is not None:
+                    try:
+                        self.after_cancel(self._search_after_id)
+                    except tk.TclError:
+                        pass
+                    self._search_after_id = None
+                self._apply_created_months_preset(None, refresh=False)
+
+            if filter_key in ("active", "completed", "in_progress", "approval", "waiting", "frozen", "postponed"):
                 if self.focus_mode:
                     self.focus_mode = False
                     self._pre_focus_state = None
@@ -32896,8 +33696,12 @@ class LegalPlannerApp(ctk.CTk):
             strip = "#0891b2"
         elif task["status"] == STATUS_WAITING:
             strip = "#ea580c"
-        elif task["status"] == STATUS_FROZEN:
+        elif task.get("is_frozen") or task["status"] == STATUS_FROZEN:
             strip = "#0284c7"
+        elif task.get("is_postponed_due"):
+            strip = "#9a6f47"
+        elif task.get("is_postponed") or task["status"] == STATUS_POSTPONED:
+            strip = "#64748b"
         else:
             strip = "#64748b"
 
@@ -32971,6 +33775,12 @@ class LegalPlannerApp(ctk.CTk):
             return ("#2d3748", "#e2e8f0") if is_dark else ("#ffffff", "#334155")
 
         if kind == "deadline":
+            if task.get("is_frozen"):
+                return ("#0b3542", "#7dd3fc") if is_dark else ("#c2f4f8", "#0b647d")
+            if task.get("is_postponed_due"):
+                return ("#3d2b1c", "#f5c28b") if is_dark else ("#efe3d5", "#6b4423")
+            if task.get("is_postponed"):
+                return ("#263247", "#cbd5e1") if is_dark else ("#e2e8f0", "#475569")
             if task["is_overdue"]:
                 return ("#5c1420", "#fecdd3") if is_dark else ("#fecaca", "#991b1b")
             if task["is_burning"]:
@@ -33334,16 +34144,33 @@ class LegalPlannerApp(ctk.CTk):
         info["_vis_sig"] = full_sig
         info["_body_sig"] = body_sig
 
-        # Быстрый путь при простом наведении курсора (hover): фон и текст не менялись — обновляем только рамку!
+        is_native_card = isinstance(card, tk.Frame) and not isinstance(card, ctk.CTkFrame)
+        is_dark_m = self.appearance_mode == "Dark"
+
         if prev_body_sig == body_sig:
-            card.configure(border_color=border, border_width=bw)
+            if is_native_card:
+                card.configure(highlightbackground=border, highlightcolor=border, highlightthickness=bw)
+            else:
+                card.configure(border_color=border, border_width=bw)
             return
 
-        card.configure(fg_color=bg, border_color=border, border_width=bw)
-        info["strip"].configure(fg_color=colors["strip"], bg_color=bg)
+        if is_native_card:
+            card.configure(bg=bg, highlightbackground=border, highlightcolor=border, highlightthickness=bw)
+        else:
+            card.configure(fg_color=bg, border_color=border, border_width=bw)
+        st_w = info["strip"]
+        if isinstance(st_w, tk.Frame) and not isinstance(st_w, ctk.CTkFrame):
+            st_w.configure(bg=colors["strip"])
+        else:
+            st_w.configure(fg_color=colors["strip"], bg_color=bg)
         for sub_f in info["bg_frames"]:
             if sub_f.winfo_exists():
                 sub_f.configure(bg=bg)
+        pin_w = info.get("lbl_pin")
+        if pin_w is not None and pin_w.winfo_exists():
+            set_sbg = getattr(pin_w, "lp_set_surface_bg", None)
+            if callable(set_sbg):
+                set_sbg(bg)
         for lbl_key, fg_key in (
             ("lbl_title", "title_fg"),
             ("lbl_meta", "meta_fg"),
@@ -33357,24 +34184,26 @@ class LegalPlannerApp(ctk.CTk):
                 else:
                     lbl.configure(fg_color=bg, bg_color=bg, text_color=colors[fg_key])
         for pill in info["pills"]:
-            if pill.winfo_exists():
+            if pill.winfo_exists() and not isinstance(pill, tk.Label):
                 pill.configure(bg_color=bg)
 
-        # Подсветка бейджа связи на выбранной карточке и её связанных партнёрах
         lbl_link = info.get("lbl_link")
         if lbl_link is not None and lbl_link.winfo_exists() and link_style is not None:
-            if is_selected or is_linked_partner:
-                lbl_link.configure(
-                    fg_color=link_style["active"],
-                    text_color="#ffffff",
-                    image=get_ui_icon("link", "white", 12),
-                    bg_color=bg,
-                )
+            hl_active = bool(is_selected or is_linked_partner)
+            lp_bg = link_style["active"] if hl_active else link_style["pill_bg"]
+            lp_fg = "#ffffff" if hl_active else link_style["pill_fg"]
+            if isinstance(lbl_link, tk.Label):
+                ic_lk = get_tk_icon("link", "white" if hl_active else "teal", 12, is_dark_m)
+                kw_lk: dict[str, Any] = {"bg": lp_bg, "fg": lp_fg}
+                if ic_lk is not None:
+                    kw_lk["image"] = ic_lk
+                    setattr(lbl_link, "_lp_img_ref", ic_lk)
+                lbl_link.configure(**kw_lk)
             else:
                 lbl_link.configure(
-                    fg_color=link_style["pill_bg"],
-                    text_color=link_style["pill_fg"],
-                    image=get_ui_icon("link", "teal", 12),
+                    fg_color=lp_bg,
+                    text_color=lp_fg,
+                    image=get_ui_icon("link", "white" if hl_active else "teal", 12),
                     bg_color=bg,
                 )
 
@@ -33515,383 +34344,324 @@ class LegalPlannerApp(ctk.CTk):
 
         id_pill_bg, id_pill_fg = ("#1e3a63", "#bfdbfe") if is_dark else ("#cfe2ff", "#1e40af")
         file_pill_bg, file_pill_fg = ("#2d3748", "#e2e8f0") if is_dark else ("#ffffff", "#334155")
-        _card_rad = max(5, int(get_theme_skin(self.active_theme_key).get("corner_radius", 12)) - 2)
+        _card_rad = max(6, int(get_theme_skin(self.active_theme_key).get("corner_radius", 12)) - 2)
+        ic_pin_on = get_tk_icon("pin", "amber", 13, is_dark)
+        ic_pin_off = get_tk_icon("pin_off", "muted", 13, is_dark)
+        ic_link_w = get_tk_icon("link", "white", 12, is_dark)
+        ic_link_t = get_tk_icon("link", "teal", 12, is_dark)
+        ic_ns_red = get_tk_icon("logs", "red", 12, is_dark)
+        ic_ns_amb = get_tk_icon("logs", "amber", 12, is_dark)
 
-        for idx, task in enumerate(self.displayed_tasks):
-            tid = int(task["id"])
-            is_sel = (keep_selection_id is not None and tid == keep_selection_id)
-            linked_ids = self._task_links_map.get(tid, [])
-            is_linked_partner = (
-                keep_selection_id is not None
-                and tid != keep_selection_id
-                and keep_selection_id in linked_ids
-            )
-            link_style = self._get_link_group_style(tid) if linked_ids else None
+        self._cards_render_gen += 1
+        cards_gen = self._cards_render_gen
+        tasks_snapshot = list(self.displayed_tasks)
+        total_tasks = len(tasks_snapshot)
+        want_keep_scroll = bool(keep_scroll and saved_offset > 0)
+        first_batch_n = total_tasks if (want_keep_scroll or total_tasks <= 16) else 14
 
-            colors = self._get_task_card_palette(task, is_selected=is_sel, card_index=idx)
-            bg = colors["bg"]
-            card_bd = (
-                colors["border"]
-                if is_sel
-                else (link_style["active"] if (is_linked_partner and link_style) else colors["border"])
-            )
-            card_bw = 2 if (is_sel or is_linked_partner) else 1
+        def _build_cards_chunk(start_idx: int, batch_size: int) -> None:
+            if cards_gen != self._cards_render_gen or not self.scroll_task_cards.winfo_exists():
+                return
+            end_idx = min(total_tasks, start_idx + batch_size)
+            with suspend_widget_redraw(self.scroll_task_cards if start_idx == 0 else None):
+                for idx in range(start_idx, end_idx):
+                    task = tasks_snapshot[idx]
+                    tid = int(task["id"])
+                    is_sel = (keep_selection_id is not None and tid == keep_selection_id)
+                    linked_ids = self._task_links_map.get(tid, [])
+                    is_linked_partner = (
+                        keep_selection_id is not None
+                        and tid != keep_selection_id
+                        and keep_selection_id in linked_ids
+                    )
+                    link_style = self._get_link_group_style(tid) if linked_ids else None
 
-            card = ctk.CTkFrame(
-                self.scroll_task_cards,
-                corner_radius=_card_rad,
-                border_width=card_bw,
-                fg_color=bg,
-                bg_color=scroll_bg,
-                border_color=card_bd,
-                cursor="hand2",
-            )
-            card.grid(row=idx, column=card_col, sticky="ew", padx=(1 if has_rail else 3, 3), pady=(0, 8))
-            card.grid_columnconfigure(1, weight=1)
+                    colors = self._get_task_card_palette(task, is_selected=is_sel, card_index=idx)
+                    bg = colors["bg"]
+                    card_bd = (
+                        colors["border"]
+                        if is_sel
+                        else (link_style["active"] if (is_linked_partner and link_style) else colors["border"])
+                    )
+                    card_bw = 2 if (is_sel or is_linked_partner) else 1
 
-            strip = ctk.CTkFrame(
-                card,
-                width=6,
-                height=16,
-                corner_radius=3,
-                fg_color=colors["strip"],
-                bg_color=bg,
-            )
-            strip.grid(row=0, column=0, rowspan=4, sticky="ns", padx=(6, 8), pady=7)
+                    # Вариант D1 (v6.7): 1 скруглённый CTkFrame на карточку + нативное содержимое внутри
+                    card = ctk.CTkFrame(
+                        self.scroll_task_cards, corner_radius=_card_rad, border_width=card_bw,
+                        fg_color=bg, bg_color=scroll_bg, border_color=card_bd, cursor="hand2",
+                    )
+                    card.grid(row=idx, column=card_col, sticky="ew", padx=(1 if has_rail else 3, 3), pady=(0, 8))
+                    card.grid_columnconfigure(1, weight=1)
 
-            # Строка 0: #ID, Приоритет, Статус, Метка связи 🔗 (слева) + Изменена (справа)
-            top_row = tk.Frame(card, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
-            top_row.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(7, 3))
-            top_row.grid_columnconfigure(1, weight=1)
+                    strip = tk.Frame(card, width=5, bg=colors["strip"], bd=0, highlightthickness=0, cursor="hand2")
+                    strip.grid(row=0, column=0, rowspan=4, sticky="ns", padx=(7, 8), pady=8)
 
-            left_pills = tk.Frame(top_row, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
-            left_pills.grid(row=0, column=0, sticky="w")
+                    top_row = tk.Frame(card, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+                    top_row.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(7, 3))
+                    top_row.grid_columnconfigure(1, weight=1)
 
-            pills_list: list[ctk.CTkLabel] = []
+                    left_pills = tk.Frame(top_row, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+                    left_pills.grid(row=0, column=0, sticky="w")
 
-            is_pinned = bool(task.get("is_pinned"))
-            pin_bg, pin_fg = (
-                (("#78350f", "#fde68a") if is_dark else ("#fef3c7", "#b45309"))
-                if is_pinned
-                else (bg, ("#64748b" if is_dark else "#94a3b8"))
-            )
-            lbl_pin = ctk.CTkLabel(
-                left_pills,
-                text="",
-                image=get_ui_icon("pin", "amber", 13) if is_pinned else get_ui_icon("pin_off", "muted", 13),
-                width=22,
-                fg_color=pin_bg,
-                bg_color=bg,
-                text_color=pin_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_pin.pack(side="left", padx=(0, 4))
-            lbl_pin.bind("<Button-1>", lambda _e, t_id=tid: self._toggle_task_pin_from_card(t_id))
-            attach_tooltip(
-                lbl_pin,
-                "Открепить задачу от верха списка" if is_pinned else "Закрепить задачу наверху реестра",
-            )
+                    pills_list: list[Any] = []
 
-            lbl_id = ctk.CTkLabel(
-                left_pills,
-                text=f" #{tid} ",
-                font=fonts["f11b"],
-                fg_color=id_pill_bg,
-                bg_color=bg,
-                text_color=id_pill_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_id.pack(side="left", padx=(0, 5))
-            pills_list.append(lbl_id)
+                    is_pinned = bool(task.get("is_pinned"))
+                    pin_bg, pin_fg = (
+                        (("#78350f", "#fde68a") if is_dark else ("#fef3c7", "#b45309"))
+                        if is_pinned
+                        else (bg, ("#64748b" if is_dark else "#94a3b8"))
+                    )
+                    lbl_pin = make_pil_rounded_btn(
+                        left_pills, width=26, height=22, radius=6,
+                        icon_kind="pin" if is_pinned else "pin_off",
+                        icon_tone="amber" if is_pinned else "muted", icon_size=14,
+                        bg=pin_bg,
+                        hover_bg=("#3b2c12" if is_dark else "#fde68a") if is_pinned else ("#263247" if is_dark else "#e2e8f0"),
+                        border_color=("#b45309" if is_dark else "#e2c89d") if is_pinned else None,
+                        fg=pin_fg, surface_bg=bg, is_dark=is_dark,
+                        command=lambda t_id=tid: self._toggle_task_pin_from_card(t_id),
+                    )
+                    lbl_pin.pack(side="left", padx=(0, 4))
+                    attach_tooltip(
+                        lbl_pin,
+                        "Открепить задачу от верха списка" if is_pinned else "Закрепить задачу наверху реестра",
+                    )
 
-            prio_label = (
-                "Процессуальный срок"
-                if task["priority"] == PRIORITY_PROCEDURAL
-                else task["priority"]
-            )
-            p_bg, p_fg = self._get_badge_colors("priority", task["priority"], task)
-            lbl_prio = ctk.CTkLabel(
-                left_pills,
-                text=f" {prio_label} ",
-                font=fonts["f11b"],
-                fg_color=p_bg,
-                bg_color=bg,
-                text_color=p_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_prio.pack(side="left", padx=(0, 5))
-            pills_list.append(lbl_prio)
+                    lbl_id = tk.Label(
+                        left_pills, text=f" #{tid} ", font=fonts["f11b"],
+                        bg=id_pill_bg, fg=id_pill_fg, bd=0, highlightthickness=0, padx=3, pady=2, cursor="hand2",
+                    )
+                    lbl_id.pack(side="left", padx=(0, 5))
+                    pills_list.append(lbl_id)
 
-            st_bg, st_fg = self._get_badge_colors("status", task["status"], task)
-            lbl_status = ctk.CTkLabel(
-                left_pills,
-                text=f" {task['status']} ",
-                font=fonts["f11b"],
-                fg_color=st_bg,
-                bg_color=bg,
-                text_color=st_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_status.pack(side="left")
-            pills_list.append(lbl_status)
+                    prio_label = (
+                        "Процессуальный срок"
+                        if task["priority"] == PRIORITY_PROCEDURAL
+                        else task["priority"]
+                    )
+                    p_bg, p_fg = self._get_badge_colors("priority", task["priority"], task)
+                    lbl_prio = tk.Label(
+                        left_pills, text=f" {prio_label} ", font=fonts["f11b"],
+                        bg=p_bg, fg=p_fg, bd=0, highlightthickness=0, padx=3, pady=2, cursor="hand2",
+                    )
+                    lbl_prio.pack(side="left", padx=(0, 5))
+                    pills_list.append(lbl_prio)
 
-            # Кликабельная цветовая метка связи прямо на карточке с векторной Duotone-иконкой
-            lbl_link: Optional[ctk.CTkLabel] = None
-            if linked_ids and link_style is not None:
-                if len(linked_ids) == 1:
-                    link_txt = f" #{linked_ids[0]} "
-                elif len(linked_ids) == 2:
-                    link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} "
-                else:
-                    link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
+                    st_bg, st_fg = self._get_badge_colors("status", task["status"], task)
+                    lbl_status = tk.Label(
+                        left_pills, text=f" {task['status']} ", font=fonts["f11b"],
+                        bg=st_bg, fg=st_fg, bd=0, highlightthickness=0, padx=3, pady=2, cursor="hand2",
+                    )
+                    lbl_status.pack(side="left")
+                    pills_list.append(lbl_status)
 
-                is_link_hl = is_sel or is_linked_partner
-                lp_bg = link_style["active"] if is_link_hl else link_style["pill_bg"]
-                lp_fg = "#ffffff" if is_link_hl else link_style["pill_fg"]
-                lbl_link = ctk.CTkLabel(
-                    left_pills,
-                    text=link_txt,
-                    image=get_ui_icon("link", "white" if is_link_hl else "teal", 12),
-                    compound="left",
-                    padx=5,
-                    font=fonts["f11b"],
-                    fg_color=lp_bg,
-                    bg_color=bg,
-                    text_color=lp_fg,
-                    corner_radius=6,
-                    height=21,
-                    cursor="hand2",
-                )
-                lbl_link.pack(side="left", padx=(5, 0))
-                lbl_link.bind(
-                    "<Button-1>",
-                    lambda _e, target=linked_ids[0]: self._on_card_link_pill_click(target),
-                )
-                attach_tooltip(
-                    lbl_link,
-                    "Связанные дела: " + ", ".join(f"#{x}" for x in linked_ids)
-                    + f"\nНажмите, чтобы перейти к делу #{linked_ids[0]}",
-                )
+                    lbl_link: Optional[Any] = None
+                    if linked_ids and link_style is not None:
+                        if len(linked_ids) == 1:
+                            link_txt = f" #{linked_ids[0]} "
+                        elif len(linked_ids) == 2:
+                            link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} "
+                        else:
+                            link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
+                        is_link_hl = is_sel or is_linked_partner
+                        lp_bg = link_style["active"] if is_link_hl else link_style["pill_bg"]
+                        lp_fg = "#ffffff" if is_link_hl else link_style["pill_fg"]
+                        lk_ic = ic_link_w if is_link_hl else ic_link_t
+                        lk_kw: dict[str, Any] = {
+                            "text": link_txt, "font": fonts["f11b"],
+                            "bg": lp_bg, "fg": lp_fg, "bd": 0, "highlightthickness": 0,
+                            "padx": 5, "pady": 2, "cursor": "hand2",
+                        }
+                        if lk_ic is not None:
+                            lk_kw["image"] = lk_ic
+                            lk_kw["compound"] = "left"
+                        lbl_link = tk.Label(left_pills, **lk_kw)
+                        if lk_ic is not None:
+                            setattr(lbl_link, "_lp_img_ref", lk_ic)
+                        lbl_link.pack(side="left", padx=(5, 0))
+                        lbl_link.bind(
+                            "<Button-1>",
+                            lambda _e, target=linked_ids[0]: self._on_card_link_pill_click(target),
+                        )
+                        attach_tooltip(
+                            lbl_link,
+                            "Связанные дела: " + ", ".join(f"#{x}" for x in linked_ids)
+                            + f"\nНажмите, чтобы перейти к делу #{linked_ids[0]}",
+                        )
 
-            upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
-            lbl_updated = tk.Label(
-                top_row,
-                text=f"Изм.: {upd_label_str}",
-                font=fonts["f11"],
-                bg=bg,
-                fg=colors["meta_fg"],
-                anchor="e",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-            )
-            lbl_updated.grid(row=0, column=1, sticky="e", padx=(8, 0))
+                    upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
+                    lbl_updated = tk.Label(
+                        top_row, text=f"Изм.: {upd_label_str}", font=fonts["f11"],
+                        bg=bg, fg=colors["meta_fg"], anchor="e", bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_updated.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-            # Строка 1: полное наименование задачи (многострочный перенос, без обрезаний)
-            lbl_title = tk.Label(
-                card,
-                text=task["title"],
-                font=fonts["f13b_strike"] if task["is_completed"] else fonts["f13b"],
-                bg=bg,
-                fg=colors["title_fg"],
-                anchor="w",
-                justify="left",
-                wraplength=wrap_px,
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-            )
-            lbl_title.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(1, 3))
+                    lbl_title = tk.Label(
+                        card, text=task["title"],
+                        font=fonts["f13b_strike"] if task["is_completed"] else fonts["f13b"],
+                        bg=bg, fg=colors["title_fg"], anchor="w", justify="left",
+                        wraplength=wrap_px, bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_title.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(1, 3))
 
-            # Строка 2: Категория + Контрагент / Дело / Объект (полный текст с переносом)
-            meta_parts = [f"Категория: {task['category']}"]
-            ent_ref = (task.get("entity_ref") or "").strip()
-            if ent_ref:
-                meta_parts.append(f"Контрагенты / Объекты: {ent_ref}")
-            lbl_meta = tk.Label(
-                card,
-                text="   •   ".join(meta_parts),
-                font=fonts["f11"],
-                bg=bg,
-                fg=colors["meta_fg"],
-                anchor="w",
-                justify="left",
-                wraplength=wrap_px,
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-            )
-            lbl_meta.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(0, 5))
+                    meta_parts = [f"Категория: {task['category']}"]
+                    ent_ref = (task.get("entity_ref") or "").strip()
+                    if ent_ref:
+                        meta_parts.append(f"Контрагенты / Объекты: {ent_ref}")
+                    lbl_meta = tk.Label(
+                        card, text="   •   ".join(meta_parts), font=fonts["f11"],
+                        bg=bg, fg=colors["meta_fg"], anchor="w", justify="left",
+                        wraplength=wrap_px, bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_meta.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(0, 5))
 
-            # Строка 3: Дедлайн, Этапы, Файлы
-            bottom_row = tk.Frame(card, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
-            bottom_row.grid(row=3, column=1, sticky="ew", padx=(0, 10), pady=(0, 7))
+                    bottom_row = tk.Frame(card, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+                    bottom_row.grid(row=3, column=1, sticky="ew", padx=(0, 10), pady=(0, 7))
 
-            dl_text = task.get("deadline_ru") or "не задан"
-            if task["is_overdue"] and task["days_left"] is not None:
-                dl_text = f"Дедлайн: {dl_text} (просрочено {abs(task['days_left'])} дн.)"
-            elif task["is_burning"] and task["days_left"] is not None:
-                if task["days_left"] == 0:
-                    dl_text = f"Дедлайн: {dl_text} (сегодня)"
-                else:
-                    dl_text = f"Дедлайн: {dl_text} (ост. {task['days_left']} дн.)"
+                    dl_raw_ru = task.get("deadline_ru") or ""
+                    if not dl_raw_ru:
+                        dl_text = "Дедлайн: не задан"
+                    elif task.get("is_frozen"):
+                        dl_text = f"Дедлайн: {dl_raw_ru} (заморожен)"
+                    elif task.get("is_postponed_due"):
+                        dl_text = f"Дедлайн: {dl_raw_ru} (пора вернуться)"
+                    elif task.get("is_postponed"):
+                        dl_text = f"Дедлайн: {dl_raw_ru} (отложен)"
+                    elif task["is_overdue"] and task["days_left"] is not None:
+                        dl_text = f"Дедлайн: {dl_raw_ru} (просрочено {abs(task['days_left'])} дн.)"
+                    elif task["is_burning"] and task["days_left"] is not None:
+                        if task["days_left"] == 0:
+                            dl_text = f"Дедлайн: {dl_raw_ru} (сегодня)"
+                        else:
+                            dl_text = f"Дедлайн: {dl_raw_ru} (ост. {task['days_left']} дн.)"
+                    else:
+                        dl_text = f"Дедлайн: {dl_raw_ru}"
+
+                    dl_bg, dl_fg = self._get_badge_colors("deadline", dl_text, task)
+                    lbl_dl = tk.Label(
+                        bottom_row, text=f" {dl_text} ",
+                        font=fonts["f11b"] if (task["is_overdue"] or task["is_burning"]) else fonts["f11"],
+                        bg=dl_bg, fg=dl_fg, bd=0, highlightthickness=0, padx=3, pady=2, cursor="hand2",
+                    )
+                    lbl_dl.pack(side="left", padx=(0, 6))
+                    pills_list.append(lbl_dl)
+
+                    sub_bg, sub_fg = self._get_badge_colors("subtasks", "", task)
+                    lbl_sub = tk.Label(
+                        bottom_row, text=f" Этапы: {task.get('subtasks_label', '—')} ",
+                        font=fonts["f11b"], bg=sub_bg, fg=sub_fg, bd=0, highlightthickness=0,
+                        padx=3, pady=2, cursor="hand2",
+                    )
+                    lbl_sub.pack(side="left", padx=(0, 6))
+                    pills_list.append(lbl_sub)
+
+                    if task.get("has_overdue_subtask") or task.get("has_burning_subtask"):
+                        ns_ru = task.get("next_subtask_deadline_ru") or ""
+                        ns_days = task.get("next_subtask_days_left")
+                        if task.get("has_overdue_subtask") and ns_days is not None:
+                            ns_txt = f" Этап: {ns_ru} (-{abs(ns_days)}д)"
+                            ns_bg, ns_fg, ns_ic = (("#7f1d1d", "#fecdd3", ic_ns_red) if is_dark else ("#fee2e2", "#991b1b", ic_ns_red))
+                        else:
+                            d_lbl = "сег." if ns_days == 0 else f"+{ns_days}д"
+                            ns_txt = f" Этап: {ns_ru} ({d_lbl})"
+                            ns_bg, ns_fg, ns_ic = (("#78350f", "#fde68a", ic_ns_amb) if is_dark else ("#fef3c7", "#92400e", ic_ns_amb))
+                        ns_kw: dict[str, Any] = {
+                            "text": ns_txt, "font": fonts["f11b"],
+                            "bg": ns_bg, "fg": ns_fg, "bd": 0, "highlightthickness": 0,
+                            "padx": 5, "pady": 2, "cursor": "hand2",
+                        }
+                        if ns_ic is not None:
+                            ns_kw["image"] = ns_ic
+                            ns_kw["compound"] = "left"
+                        lbl_ns = tk.Label(bottom_row, **ns_kw)
+                        if ns_ic is not None:
+                            setattr(lbl_ns, "_lp_img_ref", ns_ic)
+                        lbl_ns.pack(side="left", padx=(0, 6))
+                        pills_list.append(lbl_ns)
+
+                    att_cnt = int(task.get("attachments_count") or 0)
+                    lbl_files: Optional[Any] = None
+                    if att_cnt > 0:
+                        lbl_files = tk.Label(
+                            bottom_row, text=f" Файлов: {att_cnt} ", font=fonts["f11"],
+                            bg=file_pill_bg, fg=file_pill_fg, bd=0, highlightthickness=0,
+                            padx=3, pady=2, cursor="hand2",
+                        )
+                        lbl_files.pack(side="left")
+                        pills_list.append(lbl_files)
+
+                    lbl_created = tk.Label(
+                        bottom_row, text=f"Созд.: {task.get('created_date_ru') or '—'}",
+                        font=fonts["f10"], bg=bg, fg=colors["meta_fg"], anchor="e",
+                        bd=0, highlightthickness=0, cursor="hand2",
+                    )
+                    lbl_created.pack(side="right", padx=(8, 0))
+
+                    clickable_widgets = [
+                        card, strip, top_row, left_pills, bottom_row,
+                        lbl_title, lbl_meta, lbl_updated, lbl_created, *pills_list,
+                    ]
+                    for w in clickable_widgets:
+                        w.bind("<Button-1>", lambda _e, t_id=tid: self._on_task_card_click(t_id), add="+")
+
+                    def _on_enter(_e: tk.Event, t_id: int = tid) -> None:
+                        if is_wheel_scrolling_active():
+                            return
+                        if t_id != self.current_task_id:
+                            self._apply_single_card_visuals(t_id, is_selected=False, hovered=True)
+
+                    def _on_leave(_e: tk.Event, t_id: int = tid, c_ref: tk.Frame = card) -> None:
+                        if is_wheel_scrolling_active():
+                            return
+                        if t_id == self.current_task_id or not c_ref.winfo_exists():
+                            return
+                        try:
+                            px, py = c_ref.winfo_pointerxy()
+                            rx, ry = c_ref.winfo_rootx(), c_ref.winfo_rooty()
+                            if rx <= px <= rx + c_ref.winfo_width() and ry <= py <= ry + c_ref.winfo_height():
+                                return
+                        except tk.TclError:
+                            pass
+                        self._apply_single_card_visuals(t_id, is_selected=False, hovered=False)
+
+                    card.bind("<Enter>", _on_enter, add="+")
+                    card.bind("<Leave>", _on_leave, add="+")
+
+                    self._task_card_widgets[tid] = {
+                        "card": card,
+                        "strip": strip,
+                        "card_index": idx,
+                        "bg_frames": [top_row, left_pills, bottom_row],
+                        "lbl_title": lbl_title,
+                        "lbl_meta": lbl_meta,
+                        "lbl_updated": lbl_updated,
+                        "lbl_created": lbl_created,
+                        "lbl_subtasks": lbl_sub,
+                        "lbl_pin": lbl_pin,
+                        "lbl_files": lbl_files,
+                        "lbl_link": lbl_link,
+                        "pills": pills_list,
+                    }
+
+            if start_idx == 0:
+                self._cards_dirty = False
+                if self.current_task_id is not None and not self.is_creating_new and self.current_task_id in self._displayed_tasks_by_id:
+                    self._sync_detail_panel_palette(task=self._displayed_tasks_by_id[self.current_task_id])
+            self.scroll_task_cards.sync_layout(reset_scroll=(start_idx == 0 and not want_keep_scroll))
+            if end_idx < total_tasks:
+                self.after(1, lambda nxt=end_idx: _build_cards_chunk(nxt, 16))
             else:
-                dl_text = f"Дедлайн: {dl_text}"
+                if has_rail:
+                    self._schedule_link_rail_redraw(delay_ms=20)
+                    self.after(120, self._redraw_link_rail)
+                if want_keep_scroll:
+                    for delay_ms in (20, 120):
+                        self.after(
+                            delay_ms,
+                            lambda off=saved_offset, gen=restore_gen: self._restore_cards_scroll(off, gen),
+                        )
 
-            dl_bg, dl_fg = self._get_badge_colors("deadline", dl_text, task)
-            lbl_dl = ctk.CTkLabel(
-                bottom_row,
-                text=f" {dl_text} ",
-                font=fonts["f11b"] if (task["is_overdue"] or task["is_burning"]) else fonts["f11"],
-                fg_color=dl_bg,
-                bg_color=bg,
-                text_color=dl_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_dl.pack(side="left", padx=(0, 6))
-            pills_list.append(lbl_dl)
-
-            sub_bg, sub_fg = self._get_badge_colors("subtasks", "", task)
-            lbl_sub = ctk.CTkLabel(
-                bottom_row,
-                text=f" Этапы: {task.get('subtasks_label', '—')} ",
-                font=fonts["f11b"],
-                fg_color=sub_bg,
-                bg_color=bg,
-                text_color=sub_fg,
-                corner_radius=6,
-                height=21,
-                cursor="hand2",
-            )
-            lbl_sub.pack(side="left", padx=(0, 6))
-            pills_list.append(lbl_sub)
-
-            if task.get("has_overdue_subtask") or task.get("has_burning_subtask"):
-                ns_ru = task.get("next_subtask_deadline_ru") or ""
-                ns_days = task.get("next_subtask_days_left")
-                if task.get("has_overdue_subtask") and ns_days is not None:
-                    ns_txt = f" Этап: {ns_ru} (-{abs(ns_days)}д)"
-                    ns_bg, ns_fg, ns_tone = (("#7f1d1d", "#fecdd3", "red") if is_dark else ("#fee2e2", "#991b1b", "red"))
-                else:
-                    d_lbl = "сег." if ns_days == 0 else f"+{ns_days}д"
-                    ns_txt = f" Этап: {ns_ru} ({d_lbl})"
-                    ns_bg, ns_fg, ns_tone = (("#78350f", "#fde68a", "amber") if is_dark else ("#fef3c7", "#92400e", "amber"))
-                lbl_ns = ctk.CTkLabel(
-                    bottom_row,
-                    text=ns_txt,
-                    image=get_ui_icon("logs", ns_tone, 12),
-                    compound="left",
-                    padx=5,
-                    font=fonts["f11b"],
-                    fg_color=ns_bg,
-                    bg_color=bg,
-                    text_color=ns_fg,
-                    corner_radius=6,
-                    height=21,
-                    cursor="hand2",
-                )
-                lbl_ns.pack(side="left", padx=(0, 6))
-                pills_list.append(lbl_ns)
-
-            att_cnt = int(task.get("attachments_count") or 0)
-            lbl_files: Optional[ctk.CTkLabel] = None
-            if att_cnt > 0:
-                lbl_files = ctk.CTkLabel(
-                    bottom_row,
-                    text=f" Файлов: {att_cnt} ",
-                    font=fonts["f11"],
-                    fg_color=file_pill_bg,
-                    bg_color=bg,
-                    text_color=file_pill_fg,
-                    corner_radius=6,
-                    height=21,
-                    cursor="hand2",
-                )
-                lbl_files.pack(side="left")
-                pills_list.append(lbl_files)
-
-            lbl_created = tk.Label(
-                bottom_row,
-                text=f"Созд.: {task.get('created_date_ru') or '—'}",
-                font=fonts["f10"],
-                bg=bg,
-                fg=colors["meta_fg"],
-                anchor="e",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-            )
-            lbl_created.pack(side="right", padx=(8, 0))
-
-            clickable_widgets = [
-                card, strip, top_row, left_pills, bottom_row,
-                lbl_title, lbl_meta, lbl_updated, lbl_created, *pills_list,
-            ]
-            for w in clickable_widgets:
-                w.bind("<Button-1>", lambda _e, t_id=tid: self._on_task_card_click(t_id), add="+")
-
-            def _on_enter(_e: tk.Event, t_id: int = tid) -> None:
-                if is_wheel_scrolling_active():
-                    return
-                if t_id != self.current_task_id:
-                    self._apply_single_card_visuals(t_id, is_selected=False, hovered=True)
-
-            def _on_leave(_e: tk.Event, t_id: int = tid, c_ref: ctk.CTkFrame = card) -> None:
-                if is_wheel_scrolling_active():
-                    return
-                if t_id == self.current_task_id or not c_ref.winfo_exists():
-                    return
-                try:
-                    px, py = c_ref.winfo_pointerxy()
-                    rx, ry = c_ref.winfo_rootx(), c_ref.winfo_rooty()
-                    if rx <= px <= rx + c_ref.winfo_width() and ry <= py <= ry + c_ref.winfo_height():
-                        return
-                except tk.TclError:
-                    pass
-                self._apply_single_card_visuals(t_id, is_selected=False, hovered=False)
-
-            card.bind("<Enter>", _on_enter, add="+")
-            card.bind("<Leave>", _on_leave, add="+")
-
-            self._task_card_widgets[tid] = {
-                "card": card,
-                "strip": strip,
-                "card_index": idx,
-                "bg_frames": [top_row, left_pills, bottom_row],
-                "lbl_title": lbl_title,
-                "lbl_meta": lbl_meta,
-                "lbl_updated": lbl_updated,
-                "lbl_created": lbl_created,
-                "lbl_subtasks": lbl_sub,
-                "lbl_files": lbl_files,
-                "lbl_link": lbl_link,
-                "pills": pills_list,
-            }
-
-        self._cards_dirty = False
-        if self.current_task_id is not None and not self.is_creating_new and self.current_task_id in self._displayed_tasks_by_id:
-            self._sync_detail_panel_palette(task=self._displayed_tasks_by_id[self.current_task_id])
-        self.scroll_task_cards.sync_layout(reset_scroll=not (keep_scroll and saved_offset > 0))
-        if has_rail:
-            self._schedule_link_rail_redraw(delay_ms=25)
-            self.after(140, self._redraw_link_rail)
-        if keep_scroll and saved_offset > 0:
-            for delay_ms in (20, 120):
-                self.after(
-                    delay_ms,
-                    lambda off=saved_offset, gen=restore_gen: self._restore_cards_scroll(off, gen),
-                )
-
+        _build_cards_chunk(0, first_batch_n)
     def _render_tree_rows(
         self,
         keep_selection_id: Optional[int] = None,
@@ -34072,8 +34842,8 @@ class LegalPlannerApp(ctk.CTk):
         if hasattr(self, "btn_pin_detail"):
             self.btn_pin_detail.configure(state="normal")
             self._update_detail_pin_style(bool(task.get("is_pinned")))
-        self._render_linked_tasks_bar(task_id)
         self._sync_detail_panel_palette(task=task)
+        self._render_linked_tasks_bar(task_id)
 
         if self.card_meta_collapsed:
             self._refresh_card_collapsed_summary()
@@ -34524,11 +35294,19 @@ class LegalPlannerApp(ctk.CTk):
             f"Этап переставлен на позицию №{target_index + 1} (задача #{task_id})."
         )
 
+    @staticmethod
+    def _style_subtask_row_border(rf: Any, bw: int, color: str) -> None:
+        if isinstance(rf, tk.Frame) and not isinstance(rf, ctk.CTkFrame):
+            rf.configure(highlightthickness=bw, highlightbackground=color, highlightcolor=color)
+        else:
+            rf.configure(border_width=bw, border_color=color)
+
     def _reset_subtask_drag_visuals(self) -> None:
         palette = self._get_palette()
+        bd_col = self._active_detail_border or palette["item_border"]
         for _sid, rf in self._subtask_rows:
             if rf.winfo_exists():
-                rf.configure(border_width=1, border_color=self._active_detail_border or palette["item_border"])
+                self._style_subtask_row_border(rf, 1, bd_col)
 
     def _stop_drag_autoscroll(self) -> None:
         self._drag_autoscroll_speed = 0.0
@@ -34592,7 +35370,7 @@ class LegalPlannerApp(ctk.CTk):
         if 0 <= start_idx < len(self._subtask_rows):
             rf = self._subtask_rows[start_idx][1]
             if rf.winfo_exists():
-                rf.configure(border_width=2, border_color="#2563eb")
+                self._style_subtask_row_border(rf, 2, "#2563eb")
 
     def _refresh_drag_target(self, y_root: int) -> None:
         """Определяет целевую позицию под курсором и подсвечивает рамки (только при смене цели)."""
@@ -34617,11 +35395,11 @@ class LegalPlannerApp(ctk.CTk):
             if not rf.winfo_exists():
                 continue
             if i == target_idx and target_idx != self._drag_start_index:
-                rf.configure(border_width=2, border_color="#16a34a")
+                self._style_subtask_row_border(rf, 2, "#16a34a")
             elif i == self._drag_start_index:
-                rf.configure(border_width=2, border_color="#2563eb")
+                self._style_subtask_row_border(rf, 2, "#2563eb")
             else:
-                rf.configure(border_width=1, border_color=self._active_detail_border or palette["item_border"])
+                self._style_subtask_row_border(rf, 1, self._active_detail_border or palette["item_border"])
 
         if target_idx != self._drag_start_index:
             self._set_status(
@@ -34724,300 +35502,237 @@ class LegalPlannerApp(ctk.CTk):
                 smooth_wheel_scroll(scroll_canvas, ev)
             return "break"
 
-        for idx, sub in enumerate(subtasks):
-            sub_id = int(sub["id"])
-            comment_markup = (sub.get("comment") or "").strip()
-            has_comment = bool(strip_rich_markup(comment_markup).strip())
+        self._subtasks_render_gen += 1
+        sub_gen = self._subtasks_render_gen
+        fonts = self._ui_fonts
+        item_bg = palette["item_bg"]
+        is_dark_m = self.appearance_mode == "Dark"
+        chk_sel_bg = "#1e293b" if is_dark_m else "#ffffff"
+        handle_bg, handle_fg = ("#263247", "#cbd5e1") if is_dark_m else ("#e2e8f0", "#334155")
+        btn_dis_bg, btn_dis_bd = ("#1a2230", "#2a3548") if is_dark_m else ("#f1f5f9", "#cbd5e1")
+        btn_n_bg, btn_n_hov, btn_n_bd, btn_n_fg = (
+            ("#263247", "#334155", "#475569", "#f8fafc")
+            if is_dark_m
+            else ("#f8fafc", "#dbeafe", "#94a3b8", "#0f172a")
+        )
+        comm_bg_b, comm_hov_b, comm_bd_b, comm_fg_b = (
+            ("#3b2c12", "#4d3816", "#b45309", "#fbbf24")
+            if is_dark_m
+            else ("#fef3c7", "#fde68a", "#d97706", "#92400e")
+        )
+        del_hov = "#7f1d1d" if is_dark_m else "#fee2e2"
+        done_fg = "#4ade80" if is_dark_m else "#15803d"
 
-            row_frame = ctk.CTkFrame(
-                self.scroll_subtasks,
-                fg_color=palette["item_bg"],
-                bg_color=scroll_bg,
-                border_width=1,
-                border_color=item_border,
-                corner_radius=7,
-            )
-            row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 7), padx=2)
-            row_frame.grid_columnconfigure(0, weight=1)
-            self._subtask_rows.append((sub_id, row_frame))
+        ic_up_on = get_tk_icon("chev_up", "slate", 12, is_dark_m)
+        ic_up_off = get_tk_icon("chev_up", "muted", 12, is_dark_m)
+        ic_dn_on = get_tk_icon("chev_down", "slate", 12, is_dark_m)
+        ic_dn_off = get_tk_icon("chev_down", "muted", 12, is_dark_m)
+        ic_cm_on = get_tk_icon("comment", "amber", 12, is_dark_m)
+        ic_cm_off = get_tk_icon("comment", "slate", 12, is_dark_m)
+        ic_ed = get_tk_icon("edit", "slate", 12, is_dark_m)
+        ic_del = get_tk_icon("trash", "red", 13, is_dark_m)
+        ic_dl_red = get_tk_icon("logs", "red", 12, is_dark_m)
+        ic_dl_amb = get_tk_icon("logs", "amber", 12, is_dark_m)
+        ic_dl_cal = get_tk_icon("calendar", "blue", 12, is_dark_m)
 
-            # Строка 0: компактная шапка этапа (номер/перетаскивание, чекбокс, статус и кнопки действий)
-            fonts = self._ui_fonts
-            item_bg = palette["item_bg"]
-            top_bar = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
-            top_bar.grid(row=0, column=0, sticky="ew", padx=7, pady=(6, 3))
-            top_bar.grid_columnconfigure(2, weight=1)
+        first_n = total_cnt if (keep_scroll or total_cnt <= 14) else 12
 
-            drag_handle = ctk.CTkLabel(
-                top_bar,
-                text=f"⋮ {idx + 1}",
-                width=36,
-                height=24,
-                corner_radius=5,
-                fg_color=("#e2e8f0", "#263247"),
-                bg_color=item_bg,
-                text_color=("#334155", "#cbd5e1"),
-                font=fonts["f11b"],
-                cursor="fleur" if total_cnt > 1 else "arrow",
-            )
-            drag_handle.grid(row=0, column=0, sticky="w", padx=(0, 6))
-            drag_handle.bind("<MouseWheel>", _forward_wheel, add="+")
-            if total_cnt > 1:
-                drag_handle.bind(
-                    "<ButtonPress-1>",
-                    lambda e, sid=sub_id, i=idx: self._on_subtask_drag_start(e, sid, i),
-                    add="+",
-                )
-                drag_handle.bind("<B1-Motion>", self._on_subtask_drag_motion, add="+")
-                drag_handle.bind("<ButtonRelease-1>", self._on_subtask_drag_release, add="+")
+        def _render_sub_chunk(start_idx: int, batch_n: int) -> None:
+            if sub_gen != self._subtasks_render_gen or not self.scroll_subtasks.winfo_exists():
+                return
+            end_idx = min(total_cnt, start_idx + batch_n)
+            with suspend_widget_redraw(self.scroll_subtasks if start_idx == 0 else None):
+                for idx in range(start_idx, end_idx):
+                    sub = subtasks[idx]
+                    sub_id = int(sub["id"])
+                    comment_markup = (sub.get("comment") or "").strip()
+                    has_comment = bool(strip_rich_markup(comment_markup).strip())
 
-            var = tk.BooleanVar(value=bool(sub["is_done"]))
-            text_color = (
-                palette["muted_text"]
-                if sub["is_done"]
-                else palette["label_fg"]
-            )
+                    row_frame = ctk.CTkFrame(
+                        self.scroll_subtasks, fg_color=item_bg, bg_color=scroll_bg,
+                        border_width=1, border_color=item_border, corner_radius=8,
+                    )
+                    row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 7), padx=2)
+                    row_frame.grid_columnconfigure(0, weight=1)
+                    self._subtask_rows.append((sub_id, row_frame))
 
-            cb = ctk.CTkCheckBox(
-                top_bar,
-                text="Выполнен" if sub["is_done"] else "В работе",
-                checkbox_width=19,
-                checkbox_height=19,
-                border_width=2,
-                border_color=("#64748b", "#64748b"),
-                fg_color=("#16a34a", "#16a34a") if sub["is_done"] else ("#2563eb", "#2563eb"),
-                hover_color=("#15803d", "#22c55e") if sub["is_done"] else ("#1d4ed8", "#3b82f6"),
-                checkmark_color="#ffffff",
-                font=fonts["f11b"] if sub["is_done"] else fonts["f11"],
-                text_color=("#15803d", "#4ade80") if sub["is_done"] else palette["muted_text"],
-                variable=var,
-                bg_color=item_bg,
-                command=lambda sid=sub_id, v=var: self._toggle_subtask(sid, v.get()),
-            )
-            cb.grid(row=0, column=1, sticky="w")
+                    top_bar = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
+                    top_bar.grid(row=0, column=0, sticky="ew", padx=7, pady=(6, 3))
+                    top_bar.grid_columnconfigure(2, weight=1)
 
-            sub_dl_ru = sub.get("deadline_ru") or ""
-            is_dark_m = self.appearance_mode == "Dark"
-            sdl_icon = None
-            if sub_dl_ru:
-                if sub.get("is_overdue"):
-                    sdl_bg, sdl_fg = ("#7f1d1d", "#fecdd3") if is_dark_m else ("#fee2e2", "#991b1b")
-                    sdl_lbl = f" {sub_dl_ru} (-{abs(int(sub['days_left']))}д)"
-                    sdl_icon = get_ui_icon("logs", "red", 12)
-                elif sub.get("is_burning"):
-                    sdl_bg, sdl_fg = ("#78350f", "#fde68a") if is_dark_m else ("#fef3c7", "#92400e")
-                    d_tag = "сег." if sub["days_left"] == 0 else f"+{sub['days_left']}д"
-                    sdl_lbl = f" {sub_dl_ru} ({d_tag})"
-                    sdl_icon = get_ui_icon("logs", "amber", 12)
-                else:
-                    sdl_bg, sdl_fg = ("#1e3a5f", "#93c5fd") if is_dark_m else ("#e8f1fc", "#1e40af")
-                    sdl_lbl = f" {sub_dl_ru}"
-                    sdl_icon = get_ui_icon("calendar", "blue", 12)
+                    drag_handle = tk.Label(
+                        top_bar, text=f"⋮ {idx + 1}", bg=handle_bg, fg=handle_fg,
+                        font=fonts["f11b"], bd=0, padx=6, pady=2,
+                        cursor="fleur" if total_cnt > 1 else "arrow",
+                    )
+                    drag_handle.grid(row=0, column=0, sticky="w", padx=(0, 6))
+                    drag_handle.bind("<MouseWheel>", _forward_wheel, add="+")
+                    if total_cnt > 1:
+                        drag_handle.bind("<ButtonPress-1>", lambda e, sid=sub_id, i=idx: self._on_subtask_drag_start(e, sid, i), add="+")
+                        drag_handle.bind("<B1-Motion>", self._on_subtask_drag_motion, add="+")
+                        drag_handle.bind("<ButtonRelease-1>", self._on_subtask_drag_release, add="+")
+
+                    var = tk.BooleanVar(value=bool(sub["is_done"]))
+                    text_color = palette["muted_text"] if sub["is_done"] else palette["label_fg"]
+
+                    cb = make_pil_rounded_checkbox(
+                        top_bar, variable=var, text="Выполнен" if sub["is_done"] else "В работе",
+                        surface_bg=item_bg, fg=done_fg if sub["is_done"] else palette["muted_text"],
+                        accent_hex="#16a34a" if sub["is_done"] else "#2563eb",
+                        font=fonts["f11b"] if sub["is_done"] else fonts["f11"],
+                        is_dark=is_dark_m, size=19,
+                        command=lambda sid=sub_id, v=var: self._toggle_subtask(sid, v.get()),
+                    )
+                    cb.grid(row=0, column=1, sticky="w")
+                    cb.bind("<MouseWheel>", _forward_wheel, add="+")
+
+                    sub_dl_ru = sub.get("deadline_ru") or ""
+                    sdl_icon = None
+                    if sub_dl_ru:
+                        if sub.get("is_overdue"):
+                            sdl_bg, sdl_fg = ("#7f1d1d", "#fecdd3") if is_dark_m else ("#fee2e2", "#991b1b")
+                            sdl_lbl = f" {sub_dl_ru} (-{abs(int(sub['days_left']))}д)"
+                            sdl_icon = ic_dl_red
+                        elif sub.get("is_burning"):
+                            sdl_bg, sdl_fg = ("#78350f", "#fde68a") if is_dark_m else ("#fef3c7", "#92400e")
+                            d_tag = "сег." if sub["days_left"] == 0 else f"+{sub['days_left']}д"
+                            sdl_lbl = f" {sub_dl_ru} ({d_tag})"
+                            sdl_icon = ic_dl_amb
+                        else:
+                            sdl_bg, sdl_fg = ("#1e3a5f", "#93c5fd") if is_dark_m else ("#e8f1fc", "#1e40af")
+                            sdl_lbl = f" {sub_dl_ru}"
+                            sdl_icon = ic_dl_cal
+                    else:
+                        sdl_bg, sdl_fg = ("#1a2230", "#64748b") if is_dark_m else ("#f1f5f9", "#64748b")
+                        sdl_lbl = " + срок "
+
+                    sdl_kw: dict[str, Any] = {
+                        "text": sdl_lbl, "font": fonts["f10b"] if sub_dl_ru else fonts["f10"],
+                        "bg": sdl_bg, "fg": sdl_fg, "bd": 0, "padx": 5, "pady": 2, "cursor": "hand2",
+                    }
+                    if sdl_icon is not None:
+                        sdl_kw["image"] = sdl_icon
+                        sdl_kw["compound"] = "left"
+                    lbl_sub_dl = tk.Label(top_bar, **sdl_kw)
+                    if sdl_icon is not None:
+                        setattr(lbl_sub_dl, "_lp_img_ref", sdl_icon)
+                    lbl_sub_dl.grid(row=0, column=2, sticky="w", padx=(8, 4))
+                    lbl_sub_dl.bind("<Button-1>", lambda _e, sid=sub_id, cur=sub_dl_ru: self._pick_existing_subtask_deadline(sid, cur))
+                    lbl_sub_dl.bind("<MouseWheel>", _forward_wheel, add="+")
+
+                    actions_box = tk.Frame(top_bar, bg=item_bg, bd=0, highlightthickness=0)
+                    actions_box.grid(row=0, column=3, sticky="e")
+
+                    is_first = idx == 0
+                    is_last = idx == total_cnt - 1
+
+                    btn_up = make_pil_rounded_btn(
+                        actions_box, width=28, height=25, radius=6,
+                        icon_kind="chev_up", icon_tone="muted" if is_first else "slate", icon_size=13,
+                        bg=btn_dis_bg if is_first else btn_n_bg, hover_bg=btn_n_hov,
+                        border_color=btn_dis_bd if is_first else btn_n_bd, fg=btn_n_fg,
+                        surface_bg=item_bg, is_dark=is_dark_m,
+                        state="disabled" if is_first else "normal",
+                        command=lambda sid=sub_id: self._move_subtask(sid, -1),
+                    )
+                    btn_up.pack(side="left", padx=(0, 3))
+                    attach_tooltip(btn_up, "Переместить этап выше")
+
+                    btn_down = make_pil_rounded_btn(
+                        actions_box, width=28, height=25, radius=6,
+                        icon_kind="chev_down", icon_tone="muted" if is_last else "slate", icon_size=13,
+                        bg=btn_dis_bg if is_last else btn_n_bg, hover_bg=btn_n_hov,
+                        border_color=btn_dis_bd if is_last else btn_n_bd, fg=btn_n_fg,
+                        surface_bg=item_bg, is_dark=is_dark_m,
+                        state="disabled" if is_last else "normal",
+                        command=lambda sid=sub_id: self._move_subtask(sid, +1),
+                    )
+                    btn_down.pack(side="left", padx=(0, 5))
+                    attach_tooltip(btn_down, "Переместить этап ниже")
+
+                    btn_comm = make_pil_rounded_btn(
+                        actions_box, width=78, height=25, radius=6,
+                        text="Комм.", icon_kind="comment", icon_tone="amber" if has_comment else "slate", icon_size=13,
+                        bg=comm_bg_b if has_comment else btn_n_bg,
+                        hover_bg=comm_hov_b if has_comment else btn_n_hov,
+                        border_color=comm_bd_b if has_comment else btn_n_bd,
+                        fg=comm_fg_b if has_comment else btn_n_fg,
+                        surface_bg=item_bg, is_dark=is_dark_m, font_size=11, bold=has_comment,
+                        command=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
+                    )
+                    btn_comm.pack(side="left", padx=(0, 4))
+                    attach_tooltip(btn_comm, "Комментарий к выполнению этапа\nДобавить или изменить примечание о ходе исполнения шага")
+
+                    btn_view = make_pil_rounded_btn(
+                        actions_box, width=64, height=25, radius=6,
+                        text="Ред.", icon_kind="edit", icon_tone="slate", icon_size=13,
+                        bg=btn_n_bg, hover_bg=btn_n_hov, border_color=btn_n_bd, fg=btn_n_fg,
+                        surface_bg=item_bg, is_dark=is_dark_m, font_size=11, bold=False,
+                        command=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
+                    )
+                    btn_view.pack(side="left", padx=(0, 4))
+                    attach_tooltip(btn_view, "Редактировать этап\nИзменить текст, форматирование, промежуточный срок и позицию этапа")
+
+                    btn_del = make_pil_rounded_btn(
+                        actions_box, width=28, height=25, radius=6,
+                        icon_kind="trash", icon_tone="red", icon_size=14,
+                        bg="#3b1720" if is_dark_m else "#fef2f2", hover_bg=del_hov,
+                        border_color="#7f1d1d" if is_dark_m else "#fecaca", fg="#ef4444",
+                        surface_bg=item_bg, is_dark=is_dark_m,
+                        command=lambda sid=sub_id: self._delete_subtask(sid),
+                    )
+                    btn_del.pack(side="left")
+                    attach_tooltip(btn_del, "Удалить этап из чек-листа")
+
+                    rt_display = RichTextDisplay(
+                        row_frame, markup=sub["title"], theme_mode=self.appearance_mode,
+                        bg_color=item_bg, fg_color=text_color, is_done=bool(sub["is_done"]),
+                        on_click=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
+                        scroll_canvas=scroll_canvas, font_px=12,
+                    )
+                    rt_display.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 4 if has_comment else 7))
+                    self._subtask_displays.append(rt_display)
+
+                    if has_comment:
+                        comm_frame = tk.Frame(
+                            row_frame, bg=palette["comment_bg"], bd=0, highlightthickness=1,
+                            highlightbackground=palette["comment_border"], highlightcolor=palette["comment_border"],
+                        )
+                        comm_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+                        comm_frame.grid_columnconfigure(1, weight=1)
+
+                        accent_strip = tk.Frame(comm_frame, width=4, bg=palette["comment_border"], bd=0, highlightthickness=0)
+                        accent_strip.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(5, 6), pady=5)
+
+                        lbl_comm_hdr = tk.Label(
+                            comm_frame, text="Комментарий к выполнению:", font=fonts["f10b"],
+                            bg=palette["comment_bg"], fg=palette["comment_title"], anchor="w",
+                            bd=0, highlightthickness=0, cursor="hand2",
+                        )
+                        lbl_comm_hdr.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(4, 1))
+                        lbl_comm_hdr.bind("<Button-1>", lambda _e, s=dict(sub), i=idx: self._open_subtask_comment(s, i), add="+")
+                        lbl_comm_hdr.bind("<MouseWheel>", _forward_wheel, add="+")
+
+                        rt_comm = RichTextDisplay(
+                            comm_frame, markup=comment_markup, theme_mode=self.appearance_mode,
+                            bg_color=palette["comment_bg"], fg_color=palette["comment_fg"], is_done=False,
+                            on_click=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
+                            scroll_canvas=scroll_canvas, font_px=12,
+                        )
+                        rt_comm.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 5))
+                        self._subtask_displays.append(rt_comm)
+
+            self._update_subtask_wraplengths(force=False)
+            self.scroll_subtasks.sync_layout(reset_scroll=(start_idx == 0 and not keep_scroll))
+            if end_idx < total_cnt:
+                self.after(1, lambda nxt=end_idx: _render_sub_chunk(nxt, 12))
             else:
-                sdl_bg, sdl_fg = ("#1a2230", "#64748b") if is_dark_m else ("#f1f5f9", "#64748b")
-                sdl_lbl = " + срок "
+                self.after(25, lambda ks=keep_scroll: (self._update_subtask_wraplengths(force=False), self.scroll_subtasks.sync_layout(reset_scroll=not ks)))
+                if keep_scroll and saved_offset > 0:
+                    for delay_ms in (20, 80, 160):
+                        self.after(delay_ms, lambda off=saved_offset, gen=restore_gen: self._restore_subtask_scroll(off, gen))
 
-            sdl_kw: dict[str, Any] = {
-                "text": sdl_lbl,
-                "font": fonts["f10b"] if sub_dl_ru else fonts["f10"],
-                "fg_color": sdl_bg,
-                "bg_color": item_bg,
-                "text_color": sdl_fg,
-                "corner_radius": 5,
-                "height": 21,
-                "cursor": "hand2",
-            }
-            if sdl_icon is not None:
-                sdl_kw["image"] = sdl_icon
-                sdl_kw["compound"] = "left"
-                sdl_kw["padx"] = 5
-            lbl_sub_dl = ctk.CTkLabel(top_bar, **sdl_kw)
-            lbl_sub_dl.grid(row=0, column=2, sticky="w", padx=(8, 4))
-            lbl_sub_dl.bind("<Button-1>", lambda _e, sid=sub_id, cur=sub_dl_ru: self._pick_existing_subtask_deadline(sid, cur))
-            lbl_sub_dl.bind("<MouseWheel>", _forward_wheel, add="+")
-
-            actions_box = tk.Frame(top_bar, bg=item_bg, bd=0, highlightthickness=0)
-            actions_box.grid(row=0, column=3, sticky="e")
-
-            is_first = idx == 0
-            is_last = idx == total_cnt - 1
-
-            btn_up = ctk.CTkButton(
-                actions_box,
-                text="",
-                image=get_ui_icon("chev_up", "muted" if is_first else "slate", 12),
-                width=24,
-                height=24,
-                border_width=1,
-                border_color=("#cbd5e1", "#2a3548") if is_first else ("#94a3b8", "#475569"),
-                fg_color=("#f1f5f9", "#1a2230") if is_first else ("#f8fafc", "#263247"),
-                hover_color=("#dbeafe", "#334155"),
-                bg_color=item_bg,
-                state="disabled" if is_first else "normal",
-                command=lambda sid=sub_id: self._move_subtask(sid, -1),
-            )
-            btn_up.pack(side="left", padx=(0, 2))
-            attach_tooltip(btn_up, "Переместить этап выше")
-
-            btn_down = ctk.CTkButton(
-                actions_box,
-                text="",
-                image=get_ui_icon("chev_down", "muted" if is_last else "slate", 12),
-                width=24,
-                height=24,
-                border_width=1,
-                border_color=("#cbd5e1", "#2a3548") if is_last else ("#94a3b8", "#475569"),
-                fg_color=("#f1f5f9", "#1a2230") if is_last else ("#f8fafc", "#263247"),
-                hover_color=("#dbeafe", "#334155"),
-                bg_color=item_bg,
-                state="disabled" if is_last else "normal",
-                command=lambda sid=sub_id: self._move_subtask(sid, +1),
-            )
-            btn_down.pack(side="left", padx=(0, 4))
-            attach_tooltip(btn_down, "Переместить этап ниже")
-
-            btn_comm = ctk.CTkButton(
-                actions_box,
-                text="Комм.",
-                image=get_ui_icon("comment", "amber" if has_comment else "slate", 12),
-                compound="left",
-                width=70,
-                height=24,
-                border_width=1,
-                border_color=("#d97706", "#b45309") if has_comment else ("#94a3b8", "#475569"),
-                font=fonts["f11b"] if has_comment else fonts["f11"],
-                fg_color=("#fef3c7", "#3b2c12") if has_comment else ("#f8fafc", "#263247"),
-                hover_color=("#fde68a", "#4d3816") if has_comment else ("#dbeafe", "#334155"),
-                text_color=("#92400e", "#fbbf24") if has_comment else ("#0f172a", "#f8fafc"),
-                bg_color=item_bg,
-                command=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
-            )
-            btn_comm.pack(side="left", padx=(0, 4))
-            attach_tooltip(btn_comm, "Комментарий к выполнению этапа\nДобавить или изменить примечание о ходе исполнения шага")
-
-            btn_view = ctk.CTkButton(
-                actions_box,
-                text="Ред.",
-                image=get_ui_icon("edit", "slate", 12),
-                compound="left",
-                width=58,
-                height=24,
-                border_width=1,
-                border_color=("#94a3b8", "#475569"),
-                font=fonts["f11"],
-                fg_color=("#f8fafc", "#263247"),
-                hover_color=("#dbeafe", "#334155"),
-                text_color=("#0f172a", "#f8fafc"),
-                bg_color=item_bg,
-                command=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
-            )
-            btn_view.pack(side="left", padx=(0, 4))
-            attach_tooltip(btn_view, "Редактировать этап\nИзменить текст, форматирование, промежуточный срок и позицию этапа")
-
-            btn_del = ctk.CTkButton(
-                actions_box,
-                text="",
-                image=get_ui_icon("trash", "red", 13),
-                width=26,
-                height=24,
-                fg_color="transparent",
-                bg_color=palette["item_bg"],
-                hover_color=("#fee2e2", "#7f1d1d"),
-                command=lambda sid=sub_id: self._delete_subtask(sid),
-            )
-            btn_del.pack(side="left")
-            attach_tooltip(btn_del, "Удалить этап из чек-листа")
-
-            # Строка 1: текст этапа во всю ширину карточки
-            rt_display = RichTextDisplay(
-                row_frame,
-                markup=sub["title"],
-                theme_mode=self.appearance_mode,
-                bg_color=palette["item_bg"],
-                fg_color=text_color,
-                is_done=bool(sub["is_done"]),
-                on_click=lambda s=dict(sub), i=idx, tot=total_cnt: self._open_subtask_detail(s, i, tot),
-                scroll_canvas=scroll_canvas,
-                font_px=12,
-            )
-            rt_display.grid(
-                row=1,
-                column=0,
-                sticky="ew",
-                padx=10,
-                pady=(2, 4 if has_comment else 7),
-            )
-            self._subtask_displays.append(rt_display)
-
-            # Строка 2: блок пользовательского комментария к выполнению этапа (если заполнен)
-            if has_comment:
-                comm_frame = ctk.CTkFrame(
-                    row_frame,
-                    height=10,
-                    fg_color=palette["comment_bg"],
-                    bg_color=palette["item_bg"],
-                    border_width=1,
-                    border_color=palette["comment_border"],
-                    corner_radius=6,
-                )
-                comm_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
-                comm_frame.grid_columnconfigure(1, weight=1)
-
-                accent_strip = ctk.CTkFrame(
-                    comm_frame,
-                    width=4,
-                    height=10,
-                    corner_radius=2,
-                    fg_color=palette["comment_border"],
-                    bg_color=palette["comment_bg"],
-                )
-                accent_strip.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(5, 6), pady=5)
-
-                lbl_comm_hdr = tk.Label(
-                    comm_frame,
-                    text="Комментарий к выполнению:",
-                    font=fonts["f10b"],
-                    bg=palette["comment_bg"],
-                    fg=palette["comment_title"],
-                    anchor="w",
-                    bd=0,
-                    highlightthickness=0,
-                    cursor="hand2",
-                )
-                lbl_comm_hdr.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(4, 1))
-                lbl_comm_hdr.bind(
-                    "<Button-1>",
-                    lambda _e, s=dict(sub), i=idx: self._open_subtask_comment(s, i),
-                    add="+",
-                )
-                lbl_comm_hdr.bind("<MouseWheel>", _forward_wheel, add="+")
-
-                rt_comm = RichTextDisplay(
-                    comm_frame,
-                    markup=comment_markup,
-                    theme_mode=self.appearance_mode,
-                    bg_color=palette["comment_bg"],
-                    fg_color=palette["comment_fg"],
-                    is_done=False,
-                    on_click=lambda s=dict(sub), i=idx: self._open_subtask_comment(s, i),
-                    scroll_canvas=scroll_canvas,
-                    font_px=12,
-                )
-                rt_comm.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 5))
-                self._subtask_displays.append(rt_comm)
-
-        self._update_subtask_wraplengths(force=False)
-        self.scroll_subtasks.sync_layout(reset_scroll=not keep_scroll)
-        self.after(30, lambda ks=keep_scroll: (self._update_subtask_wraplengths(force=False), self.scroll_subtasks.sync_layout(reset_scroll=not ks)))
-
-        if keep_scroll and saved_offset > 0:
-            # Высоты длинных текстов устаканиваются за 2 прохода, поэтому позицию возвращаем плавно
-            for delay_ms in (20, 80, 180):
-                self.after(
-                    delay_ms,
-                    lambda off=saved_offset, gen=restore_gen: self._restore_subtask_scroll(off, gen),
-                )
-
+        _render_sub_chunk(0, first_n)
     def _update_subtasks_progress_widgets(self, done_cnt: int, total_cnt: int) -> None:
         ratio = (done_cnt / total_cnt) if total_cnt > 0 else 0.0
         pct = int(round(ratio * 100))
@@ -35102,11 +35817,10 @@ class LegalPlannerApp(ctk.CTk):
             lbl_sub = card_info.get("lbl_subtasks")
             if lbl_sub is not None and lbl_sub.winfo_exists():
                 sub_bg, sub_fg = self._get_badge_colors("subtasks", "", fresh)
-                lbl_sub.configure(
-                    text=f" Этапы: {fresh.get('subtasks_label', '—')} ",
-                    fg_color=sub_bg,
-                    text_color=sub_fg,
-                )
+                if isinstance(lbl_sub, tk.Label):
+                    lbl_sub.configure(text=f" Этапы: {fresh.get('subtasks_label', '—')} ", bg=sub_bg, fg=sub_fg)
+                else:
+                    lbl_sub.configure(text=f" Этапы: {fresh.get('subtasks_label', '—')} ", fg_color=sub_bg, text_color=sub_fg)
             lbl_files = card_info.get("lbl_files")
             if lbl_files is not None and lbl_files.winfo_exists() and new_att_cnt > 0:
                 lbl_files.configure(text=f" Файлов: {new_att_cnt} ")
@@ -35347,9 +36061,13 @@ class LegalPlannerApp(ctk.CTk):
         render_gen = self._docs_render_gen
         is_dark_m = self.appearance_mode == "Dark"
         miss_fg = "#f87171" if is_dark_m else "#dc2626"
-        ic_mail = get_ui_icon("mail", "blue", 14)
-        ic_folder = get_ui_icon("folder", "white", 13)
-        ic_trash = get_ui_icon("trash", "white", 14)
+        chk_sel_bg = "#1e293b" if is_dark_m else "#ffffff"
+        mail_bg, mail_hov, mail_bd = ("#172438", "#1e314d", "#304a6e") if is_dark_m else ("#e8f1fc", "#d5e6fa", "#9ebce4")
+        open_bg, open_hov = ("#1d4ed8", "#1e40af") if is_dark_m else ("#2563eb", "#1d4ed8")
+        del_bg, del_hov = ("#b91c1c", "#991b1b") if is_dark_m else ("#dc2626", "#b91c1c")
+        ic_mail = get_tk_icon("mail", "blue", 14, is_dark_m)
+        ic_folder = get_tk_icon("folder", "white", 13, is_dark_m)
+        ic_trash = get_tk_icon("trash", "white", 14, is_dark_m)
 
         self._doc_mail_vars.clear()
         self._update_docs_mail_btn_label()
@@ -35359,123 +36077,84 @@ class LegalPlannerApp(ctk.CTk):
         def _render_att_chunk(start_idx: int) -> None:
             if render_gen != self._docs_render_gen or not self.scroll_docs.winfo_exists():
                 return
-            end_idx = min(len(attachments), start_idx + 12)
-            for idx in range(start_idx, end_idx):
-                att = attachments[idx]
-                row_frame = ctk.CTkFrame(
-                    self.scroll_docs,
-                    fg_color=item_bg,
-                    bg_color=scroll_bg,
-                    border_width=1,
-                    border_color=item_border,
-                    corner_radius=6,
-                )
-                row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
-                row_frame.grid_columnconfigure(1, weight=1)
+            end_idx = min(len(attachments), start_idx + 14)
+            with suspend_widget_redraw(self.scroll_docs if start_idx == 0 else None):
+                for idx in range(start_idx, end_idx):
+                    att = attachments[idx]
+                    row_frame = ctk.CTkFrame(
+                        self.scroll_docs, fg_color=item_bg, bg_color=scroll_bg,
+                        border_width=1, border_color=item_border, corner_radius=8,
+                    )
+                    row_frame.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
+                    row_frame.grid_columnconfigure(1, weight=1)
 
-                chk_v = self._doc_mail_vars[int(att["id"])]
-                chk_att = ctk.CTkCheckBox(
-                    row_frame,
-                    text="",
-                    width=20,
-                    checkbox_width=17,
-                    checkbox_height=17,
-                    variable=chk_v,
-                    state="normal" if att["exists"] else "disabled",
-                    bg_color=item_bg,
-                    border_width=2,
-                    border_color=("#64748b", "#64748b"),
-                    fg_color=("#0e7490", "#0284c7"),
-                    command=self._update_docs_mail_btn_label,
-                )
-                chk_att.grid(row=0, column=0, padx=(7, 2), pady=6)
-                attach_tooltip(chk_att, "Отметить документ для пакетной отправки по электронной почте")
+                    chk_v = self._doc_mail_vars[int(att["id"])]
+                    chk_att = make_pil_rounded_checkbox(
+                        row_frame, variable=chk_v, surface_bg=item_bg,
+                        accent_hex="#0284c7" if is_dark_m else "#0e7490",
+                        is_dark=is_dark_m, size=20,
+                        state="normal" if att["exists"] else "disabled",
+                        command=self._update_docs_mail_btn_label,
+                    )
+                    chk_att.grid(row=0, column=0, padx=(8, 4), pady=6)
+                    attach_tooltip(chk_att, "Отметить документ для пакетной отправки по электронной почте")
 
-                info_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
-                info_box.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=6)
-                info_box.grid_columnconfigure(0, weight=1)
+                    info_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
+                    info_box.grid(row=0, column=1, sticky="ew", padx=(2, 6), pady=6)
+                    info_box.grid_columnconfigure(0, weight=1)
 
-                name_text = att["filename"] if att["exists"] else f"{att['filename']} [файл отсутствует]"
-                name_fg = palette["label_fg"] if att["exists"] else miss_fg
+                    name_text = att["filename"] if att["exists"] else f"{att['filename']} [файл отсутствует]"
+                    name_fg = palette["label_fg"] if att["exists"] else miss_fg
 
-                tk.Label(
-                    info_box,
-                    text=name_text,
-                    font=fonts["f12b"],
-                    bg=item_bg,
-                    fg=name_fg,
-                    anchor="w",
-                    wraplength=205,
-                    justify="left",
-                    bd=0,
-                    highlightthickness=0,
-                ).grid(row=0, column=0, sticky="w")
+                    tk.Label(
+                        info_box, text=name_text, font=fonts["f12b"], bg=item_bg, fg=name_fg,
+                        anchor="w", wraplength=205, justify="left", bd=0, highlightthickness=0,
+                    ).grid(row=0, column=0, sticky="w")
 
-                tk.Label(
-                    info_box,
-                    text=f"Добавлен: {att['added_at']}",
-                    font=fonts["f11"],
-                    bg=item_bg,
-                    fg=palette["muted_text"],
-                    anchor="w",
-                    bd=0,
-                    highlightthickness=0,
-                ).grid(row=1, column=0, sticky="w")
+                    tk.Label(
+                        info_box, text=f"Добавлен: {att['added_at']}", font=fonts["f11"], bg=item_bg,
+                        fg=palette["muted_text"], anchor="w", bd=0, highlightthickness=0,
+                    ).grid(row=1, column=0, sticky="w")
 
-                actions_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
-                actions_box.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=6)
+                    actions_box = tk.Frame(row_frame, bg=item_bg, bd=0, highlightthickness=0)
+                    actions_box.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=6)
 
-                btn_att_mail = ctk.CTkButton(
-                    actions_box,
-                    text="",
-                    image=ic_mail,
-                    width=30,
-                    height=28,
-                    bg_color=item_bg,
-                    border_width=1,
-                    border_color=("#9ebce4", "#304a6e"),
-                    fg_color=("#e8f1fc", "#172438"),
-                    hover_color=("#d5e6fa", "#1e314d"),
-                    state="normal" if att["exists"] else "disabled",
-                    command=lambda a=dict(att): self._open_email_for_single_attachment(a),
-                )
-                btn_att_mail.pack(side="left", padx=(0, 4))
-                attach_tooltip(btn_att_mail, f"Отправить файл «{att['filename']}» по электронной почте")
+                    btn_att_mail = make_pil_rounded_btn(
+                        actions_box, width=32, height=28, radius=7,
+                        icon_kind="mail", icon_tone="blue", icon_size=15,
+                        bg=mail_bg, hover_bg=mail_hov, border_color=mail_bd, fg="#2563eb",
+                        surface_bg=item_bg, is_dark=is_dark_m,
+                        state="normal" if att["exists"] else "disabled",
+                        command=lambda a=dict(att): self._open_email_for_single_attachment(a),
+                    )
+                    btn_att_mail.pack(side="left", padx=(0, 5))
+                    attach_tooltip(btn_att_mail, f"Отправить файл «{att['filename']}» по электронной почте")
 
-                btn_att_open = ctk.CTkButton(
-                    actions_box,
-                    text="Открыть",
-                    image=ic_folder,
-                    compound="left",
-                    width=84,
-                    height=28,
-                    bg_color=item_bg,
-                    font=fonts["f12"],
-                    command=lambda p=att["abs_path"]: open_path_in_os(p),
-                )
-                btn_att_open.pack(side="left", padx=(0, 4))
-                attach_tooltip(btn_att_open, f"Открыть файл «{att['filename']}» в программе по умолчанию")
+                    btn_att_open = make_pil_rounded_btn(
+                        actions_box, width=92, height=28, radius=7,
+                        text="Открыть", icon_kind="folder", icon_tone="white", icon_size=14,
+                        bg=open_bg, hover_bg=open_hov, border_color=None, fg="#ffffff",
+                        surface_bg=item_bg, is_dark=is_dark_m, font_size=12, bold=True,
+                        command=lambda p=att["abs_path"]: open_path_in_os(p),
+                    )
+                    btn_att_open.pack(side="left", padx=(0, 5))
+                    attach_tooltip(btn_att_open, f"Открыть файл «{att['filename']}» в программе по умолчанию")
 
-                btn_att_del = ctk.CTkButton(
-                    actions_box,
-                    text="",
-                    image=ic_trash,
-                    width=30,
-                    height=28,
-                    bg_color=item_bg,
-                    fg_color=("#dc2626", "#b91c1c"),
-                    hover_color=("#b91c1c", "#991b1b"),
-                    command=lambda aid=att["id"], fn=att["filename"]: self._delete_attachment(aid, fn),
-                )
-                btn_att_del.pack(side="left")
-                attach_tooltip(btn_att_del, f"Удалить документ «{att['filename']}» из задачи")
+                    btn_att_del = make_pil_rounded_btn(
+                        actions_box, width=32, height=28, radius=7,
+                        icon_kind="trash", icon_tone="white", icon_size=15,
+                        bg=del_bg, hover_bg=del_hov, border_color=None, fg="#ffffff",
+                        surface_bg=item_bg, is_dark=is_dark_m,
+                        command=lambda aid=att["id"], fn=att["filename"]: self._delete_attachment(aid, fn),
+                    )
+                    btn_att_del.pack(side="left")
+                    attach_tooltip(btn_att_del, f"Удалить документ «{att['filename']}» из задачи")
 
             self.scroll_docs.sync_layout(reset_scroll=(start_idx == 0))
             if end_idx < len(attachments):
                 self.after(1, lambda nxt=end_idx: _render_att_chunk(nxt))
 
         _render_att_chunk(0)
-
     def _update_docs_mail_btn_label(self) -> None:
         if not hasattr(self, "btn_email_docs_tab") or not self.btn_email_docs_tab.winfo_exists():
             return
@@ -35656,91 +36335,72 @@ class LegalPlannerApp(ctk.CTk):
 
         self._logs_render_gen += 1
         render_gen = self._logs_render_gen
-        ts_fg = "#60a5fa" if self.appearance_mode == "Dark" else "#2563eb"
-        ic_edit = get_ui_icon("edit", "slate", 12)
-        ic_trash = get_ui_icon("trash", "muted", 12)
+        is_dark_m = self.appearance_mode == "Dark"
+        ts_fg = "#60a5fa" if is_dark_m else "#2563eb"
+        ed_bg, ed_hov, ed_bd, ed_fg = (
+            ("#263247", "#334155", "#475569", "#f8fafc")
+            if is_dark_m
+            else ("#f8fafc", "#dbeafe", "#94a3b8", "#0f172a")
+        )
+        del_hov = "#7f1d1d" if is_dark_m else "#fee2e2"
+        ic_edit = get_tk_icon("edit", "slate", 12, is_dark_m)
+        ic_trash = get_tk_icon("trash", "muted", 12, is_dark_m)
 
         def _render_logs_chunk(start_idx: int) -> None:
             if render_gen != self._logs_render_gen or not self.scroll_logs.winfo_exists():
                 return
-            end_idx = min(len(logs), start_idx + 12)
-            for idx in range(start_idx, end_idx):
-                entry = logs[idx]
-                card = ctk.CTkFrame(
-                    self.scroll_logs,
-                    fg_color=log_bg,
-                    bg_color=scroll_bg,
-                    border_width=1,
-                    border_color=item_border,
-                    corner_radius=6,
-                )
-                card.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
-                card.grid_columnconfigure(0, weight=1)
+            end_idx = min(len(logs), start_idx + 14)
+            with suspend_widget_redraw(self.scroll_logs if start_idx == 0 else None):
+                for idx in range(start_idx, end_idx):
+                    entry = logs[idx]
+                    card = ctk.CTkFrame(
+                        self.scroll_logs, fg_color=log_bg, bg_color=scroll_bg,
+                        border_width=1, border_color=item_border, corner_radius=8,
+                    )
+                    card.grid(row=idx, column=0, sticky="ew", pady=(0, 6), padx=2)
+                    card.grid_columnconfigure(0, weight=1)
 
-                top_row = tk.Frame(card, bg=log_bg, bd=0, highlightthickness=0)
-                top_row.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
-                top_row.grid_columnconfigure(0, weight=1)
+                    top_row = tk.Frame(card, bg=log_bg, bd=0, highlightthickness=0)
+                    top_row.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
+                    top_row.grid_columnconfigure(0, weight=1)
 
-                tk.Label(
-                    top_row,
-                    text=entry["created_at"],
-                    font=fonts["f11b"],
-                    bg=log_bg,
-                    fg=ts_fg,
-                    anchor="w",
-                    bd=0,
-                    highlightthickness=0,
-                ).grid(row=0, column=0, sticky="w")
+                    tk.Label(
+                        top_row, text=entry["created_at"], font=fonts["f11b"],
+                        bg=log_bg, fg=ts_fg, anchor="w", bd=0, highlightthickness=0,
+                    ).grid(row=0, column=0, sticky="w")
 
-                log_btns = tk.Frame(top_row, bg=log_bg, bd=0, highlightthickness=0)
-                log_btns.grid(row=0, column=1, sticky="e")
+                    log_btns = tk.Frame(top_row, bg=log_bg, bd=0, highlightthickness=0)
+                    log_btns.grid(row=0, column=1, sticky="e")
 
-                btn_log_ed = ctk.CTkButton(
-                    log_btns,
-                    text="Ред.",
-                    image=ic_edit,
-                    compound="left",
-                    width=56,
-                    height=22,
-                    border_width=1,
-                    border_color=("#94a3b8", "#475569"),
-                    font=fonts["f10"],
-                    fg_color=("#f8fafc", "#263247"),
-                    hover_color=("#dbeafe", "#334155"),
-                    text_color=("#0f172a", "#f8fafc"),
-                    bg_color=log_bg,
-                    command=lambda ent=dict(entry): self._open_log_detail(ent),
-                )
-                btn_log_ed.pack(side="left", padx=(0, 4))
-                attach_tooltip(btn_log_ed, "Редактировать запись журнала\nОткрыть модальный редактор с форматированием")
+                    btn_log_ed = make_pil_rounded_btn(
+                        log_btns, width=62, height=24, radius=6,
+                        text="Ред.", icon_kind="edit", icon_tone="slate", icon_size=12,
+                        bg=ed_bg, hover_bg=ed_hov, border_color=ed_bd, fg=ed_fg,
+                        surface_bg=log_bg, is_dark=is_dark_m, font_size=10, bold=False,
+                        command=lambda ent=dict(entry): self._open_log_detail(ent),
+                    )
+                    btn_log_ed.pack(side="left", padx=(0, 4))
+                    attach_tooltip(btn_log_ed, "Редактировать запись журнала\nОткрыть модальный редактор с форматированием")
 
-                btn_log_del = ctk.CTkButton(
-                    log_btns,
-                    text="",
-                    image=ic_trash,
-                    width=24,
-                    height=22,
-                    fg_color="transparent",
-                    bg_color=log_bg,
-                    hover_color=("#fee2e2", "#7f1d1d"),
-                    command=lambda lid=entry["id"]: self._delete_log_entry(lid),
-                )
-                btn_log_del.pack(side="left")
-                attach_tooltip(btn_log_del, "Удалить запись из журнала")
+                    btn_log_del = make_pil_rounded_btn(
+                        log_btns, width=26, height=24, radius=6,
+                        icon_kind="trash", icon_tone="red", icon_size=13,
+                        bg="#3b1720" if is_dark_m else "#fef2f2", hover_bg=del_hov,
+                        border_color="#7f1d1d" if is_dark_m else "#fecaca", fg="#ef4444",
+                        surface_bg=log_bg, is_dark=is_dark_m,
+                        command=lambda lid=entry["id"]: self._delete_log_entry(lid),
+                    )
+                    btn_log_del.pack(side="left")
+                    attach_tooltip(btn_log_del, "Удалить запись из журнала")
 
-                rt_log = RichTextDisplay(
-                    card,
-                    markup=entry["note"],
-                    theme_mode=self.appearance_mode,
-                    bg_color=log_bg,
-                    fg_color=palette["label_fg"],
-                    is_done=False,
-                    on_click=lambda ent=dict(entry): self._open_log_detail(ent),
-                    scroll_canvas=scroll_canvas,
-                    font_px=12,
-                )
-                rt_log.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
-                self._log_displays.append(rt_log)
+                    rt_log = RichTextDisplay(
+                        card, markup=entry["note"], theme_mode=self.appearance_mode,
+                        bg_color=log_bg, fg_color=palette["label_fg"], is_done=False,
+                        on_click=lambda ent=dict(entry): self._open_log_detail(ent),
+                        scroll_canvas=scroll_canvas, font_px=12,
+                    )
+                    rt_log.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+                    self._log_displays.append(rt_log)
 
             self._update_log_wraplengths(force=False)
             self.scroll_logs.sync_layout(reset_scroll=(start_idx == 0))
@@ -35748,7 +36408,6 @@ class LegalPlannerApp(ctk.CTk):
                 self.after(1, lambda nxt=end_idx: _render_logs_chunk(nxt))
 
         _render_logs_chunk(0)
-
     def _add_log_entry(self) -> str:
         if self.current_task_id is None:
             return "break"
@@ -35837,22 +36496,57 @@ class LegalPlannerApp(ctk.CTk):
         if not file_path:
             return
         try:
-            if file_path.lower().endswith(".csv"):
-                saved_path = self.db.export_to_csv(file_path, tasks=self.displayed_tasks)
+            # Для управленческого отчёта Excel (.xlsx): если пользователь не фильтровал по конкретному статусу
+            # и не находится в разделе «Выполненные» / «Концентрация», включаем также выполненные задачи
+            # (с сохранением фильтров по категории, приоритету, периоду дат и поиску), чтобы KPI «Выполнено»,
+            # таблица статусов и диаграмма отражали полную управленческую картину!
+            export_tasks = list(self.displayed_tasks)
+            export_summary = self._build_filter_summary()
+            is_csv = file_path.lower().endswith(".csv")
+            if (
+                not is_csv
+                and self.task_view_mode == "Активные"
+                and not self.focus_mode
+                and self.active_dashboard_filter in ("all", "active")
+                and self.var_filter_status.get() == "Все"
+            ):
+                all_matching = self.db.get_tasks(
+                    search_query=self.var_search.get().strip(),
+                    category=self.var_filter_cat.get(),
+                    status="Все",
+                    priority=self.var_filter_prio.get(),
+                    hide_completed=False,
+                    dashboard_filter="all",
+                    created_from=self.var_created_from.get().strip(),
+                    created_to=self.var_created_to.get().strip(),
+                )
+                act_part = [t for t in all_matching if not t.get("is_completed")]
+                done_part = [t for t in all_matching if t.get("is_completed")]
+                self._sort_tasks_in_place(act_part)
+                self._sort_tasks_in_place(done_part)
+                export_tasks = act_part + done_part
+                base_flt = export_summary
+                if base_flt.startswith("Раздел: Активные"):
+                    export_summary = base_flt.replace("Раздел: Активные", "Все задачи (активные + выполненные)", 1)
+                elif base_flt == "Всего" or base_flt.startswith("Всего, "):
+                    export_summary = base_flt.replace("Всего", "Все задачи (активные + выполненные)", 1)
+
+            if is_csv:
+                saved_path = self.db.export_to_csv(file_path, tasks=export_tasks)
                 fmt_label = "CSV"
             else:
                 if not file_path.lower().endswith(".xlsx"):
                     file_path += ".xlsx"
                 saved_path = self.db.export_to_xlsx(
                     file_path,
-                    tasks=self.displayed_tasks,
-                    filter_summary=self._build_filter_summary(),
+                    tasks=export_tasks,
+                    filter_summary=export_summary,
                 )
                 fmt_label = "Excel (.xlsx)"
             self._set_status(f"Экспорт {fmt_label} завершен: {saved_path}")
             if messagebox.askyesno(
                 "Экспорт завершен",
-                f"Выгружено задач: {len(self.displayed_tasks)}\n"
+                f"Выгружено задач: {len(export_tasks)}\n"
                 f"Формат: {fmt_label}\n"
                 f"Файл: {saved_path}\n\nОткрыть файл сейчас?",
             ):
@@ -36107,10 +36801,16 @@ class LegalPlannerApp(ctk.CTk):
     def _render_linked_tasks_bar(self, task_id: Optional[int]) -> None:
         if not hasattr(self, "linked_chips_frame") or not self.linked_chips_frame.winfo_exists():
             return
-        for ch in self.linked_chips_frame.winfo_children():
-            ch.destroy()
         bg = self._active_detail_bg or self._get_palette()["scroll_bg"]
         is_dark = self.appearance_mode == "Dark"
+        link_ids = tuple(self._task_links_map.get(int(task_id), ())) if task_id is not None else ()
+        sig = (self.appearance_mode, bg, task_id is None, link_ids)
+        if getattr(self, "_last_linked_bar_sig", None) == sig:
+            return
+        self._last_linked_bar_sig = sig
+
+        for ch in self.linked_chips_frame.winfo_children():
+            ch.destroy()
         muted_fg = "#8b98ae" if is_dark else "#64748b"
         f10 = self._ui_fonts.get("f10") or ("Segoe UI", 10)
         f10b = self._ui_fonts.get("f10b") or ("Segoe UI", 10, "bold")
@@ -36121,7 +36821,7 @@ class LegalPlannerApp(ctk.CTk):
             ).pack(side="left")
             return
 
-        if not self._task_links_map.get(int(task_id)):
+        if not link_ids:
             tk.Label(
                 self.linked_chips_frame, text="Нет связанных дел",
                 font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0
@@ -36140,35 +36840,42 @@ class LegalPlannerApp(ctk.CTk):
         chip_bg = l_style["pill_bg"]
         chip_bd = l_style["active"]
         chip_fg = l_style["pill_fg"]
+        x_fg = "#fda4af" if is_dark else "#be123c"
+        ic_x = get_tk_icon("close", "red", 11, is_dark)
 
         for lt in links[:5]:
             lt_id = int(lt["id"])
             short_t = lt["title"] if len(lt["title"]) <= 22 else (lt["title"][:20].rstrip() + "…")
-            chip = ctk.CTkFrame(
-                self.linked_chips_frame, corner_radius=6, border_width=1,
-                fg_color=chip_bg, bg_color=bg, border_color=chip_bd
+            chip = tk.Frame(
+                self.linked_chips_frame, bg=chip_bg, bd=0,
+                highlightthickness=1, highlightbackground=chip_bd, highlightcolor=chip_bd,
             )
             chip.pack(side="left", padx=(0, 4))
 
-            lbl = ctk.CTkLabel(
+            lbl = tk.Label(
                 chip, text=f"#{lt_id} {short_t}", font=f10b,
-                fg_color=chip_bg, text_color=chip_fg, cursor="hand2"
+                bg=chip_bg, fg=chip_fg, bd=0, padx=5, pady=1, cursor="hand2"
             )
-            lbl.pack(side="left", padx=(6, 2), pady=1)
+            lbl.pack(side="left")
             lbl.bind("<Button-1>", lambda _e, target=lt_id: self._navigate_to_task(target, target_tab=self.TAB_CARD))
 
-            btn_x = ctk.CTkLabel(
-                chip, text="", image=get_ui_icon("close", "red", 11),
-                fg_color=chip_bg, cursor="hand2"
-            )
-            btn_x.pack(side="left", padx=(2, 5), pady=1)
+            bx_kw: dict[str, Any] = {"bg": chip_bg, "fg": x_fg, "bd": 0, "padx": 3, "pady": 1, "cursor": "hand2"}
+            if ic_x is not None:
+                bx_kw["image"] = ic_x
+            else:
+                bx_kw["text"] = "×"
+                bx_kw["font"] = f10b
+            btn_x = tk.Label(chip, **bx_kw)
+            if ic_x is not None:
+                setattr(btn_x, "_lp_img_ref", ic_x)
+            btn_x.pack(side="left")
             btn_x.bind("<Button-1>", lambda _e, a=task_id, b=lt_id: self._unlink_tasks(a, b))
             attach_tooltip(btn_x, f"Удалить связь с задачей #{lt_id}")
 
         if len(links) > 5:
-            ctk.CTkLabel(
+            tk.Label(
                 self.linked_chips_frame, text=f"+{len(links) - 5}", font=f10b,
-                fg_color=bg, bg_color=bg, text_color=chip_fg
+                bg=bg, fg=chip_fg, bd=0, padx=3
             ).pack(side="left", padx=(2, 0))
 
     def _unlink_tasks(self, task_id_a: int, task_id_b: int) -> None:
@@ -36343,13 +37050,18 @@ class LegalPlannerApp(ctk.CTk):
         QuickAddDirectoryItemDialog(self, dir_type=dir_type, on_created=_on_added)
 
     def _render_entity_chips(self) -> None:
-        """Отрисовывает компактную ленту чипов выбранных контрагентов/объектов с удалением в 1 клик (v5.8)."""
+        """Отрисовывает компактную ленту чипов выбранных контрагентов/объектов на нативных виджетах (v6.7 perf)."""
         frame = getattr(self, "entity_chips_frame", None)
         if frame is None or not frame.winfo_exists():
             return
+        items = parse_entity_refs(self._get_card_field_text("entity"))
+        sig = (self.appearance_mode, tuple(items))
+        if getattr(self, "_last_entity_chips_sig", None) == sig:
+            return
+        self._last_entity_chips_sig = sig
+
         for ch in frame.winfo_children():
             ch.destroy()
-        items = parse_entity_refs(self._get_card_field_text("entity"))
         if len(items) < 2:
             frame.grid_remove()
             return
@@ -36360,58 +37072,31 @@ class LegalPlannerApp(ctk.CTk):
         chip_fg = "#67e8f9" if is_dark else "#0e7490"
         x_fg = "#fda4af" if is_dark else "#be123c"
 
-        f10b = self._ui_fonts.get("f10b") or ctk.CTkFont(size=10, weight="bold")
-        f11b = self._ui_fonts.get("f11b") or ctk.CTkFont(size=11, weight="bold")
+        f10b = self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold")
+        f11b = self._ui_fonts.get("f11b") or ("Segoe UI", 10, "bold")
         frame.grid()
         max_show = 4
-        for idx, tok in enumerate(items[:max_show]):
+        for tok in items[:max_show]:
             disp = tok if len(tok) <= 26 else (tok[:23].rstrip() + "...")
-            chip = ctk.CTkFrame(
-                frame,
-                corner_radius=6,
-                border_width=1,
-                fg_color=chip_bg,
-                border_color=chip_bd,
-                height=22,
+            chip = tk.Frame(
+                frame, bg=chip_bg, bd=0, highlightthickness=1,
+                highlightbackground=chip_bd, highlightcolor=chip_bd,
             )
             chip.pack(side="left", padx=(0, 4), pady=(1, 1))
-            lbl = ctk.CTkLabel(
-                chip,
-                text=disp,
-                font=f10b,
-                text_color=chip_fg,
-                fg_color="transparent",
-                height=18,
-            )
-            lbl.pack(side="left", padx=(6, 2), pady=1)
+            lbl = tk.Label(chip, text=disp, font=f10b, fg=chip_fg, bg=chip_bg, bd=0, padx=5, pady=1)
+            lbl.pack(side="left")
             if len(tok) > 26:
                 attach_tooltip(lbl, tok)
-            btn_x = ctk.CTkLabel(
-                chip,
-                text="×",
-                font=f11b,
-                text_color=x_fg,
-                fg_color="transparent",
-                width=14,
-                height=18,
-                cursor="hand2",
-            )
-            btn_x.pack(side="left", padx=(0, 4), pady=1)
+            btn_x = tk.Label(chip, text="×", font=f11b, fg=x_fg, bg=chip_bg, bd=0, padx=3, pady=0, cursor="hand2")
+            btn_x.pack(side="left")
             btn_x.bind("<Button-1>", lambda _e, t=tok: self._remove_entity_chip(t))
             attach_tooltip(btn_x, f"Убрать «{tok}» из карточки")
 
         if len(items) > max_show:
             rest = len(items) - max_show
-            more_lbl = ctk.CTkLabel(
-                frame,
-                text=f"+{rest} ещё",
-                font=f10b,
-                text_color=chip_fg,
-                fg_color=chip_bg,
-                corner_radius=6,
-                height=20,
-                padx=6,
-                cursor="hand2",
+            more_lbl = tk.Label(
+                frame, text=f"+{rest} ещё", font=f10b, fg=chip_fg, bg=chip_bg,
+                bd=0, highlightthickness=1, highlightbackground=chip_bd, padx=6, pady=1, cursor="hand2",
             )
             more_lbl.pack(side="left", padx=(0, 2), pady=(1, 1))
             more_lbl.bind("<Button-1>", lambda _e: self._open_counterparty_picker())
@@ -36593,7 +37278,7 @@ class LegalPlannerApp(ctk.CTk):
         self._reload_directories_ui()
         self.task_view_mode = "Активные"
         self.seg_view_mode.set("Активные")
-        self._apply_created_months_preset(1, refresh=False)
+        self._apply_created_months_preset(None, refresh=False)
         self.active_dashboard_filter = "all"
         stored_reg = self.db.get_setting("registry_view_mode", "").strip().lower()
         if stored_reg in ("cards", "table"):
@@ -36612,9 +37297,6 @@ class LegalPlannerApp(ctk.CTk):
         self._apply_theme_styles()
         self._refresh_all()
 
-        # Если после смены/восстановления БД за 1 мес задач нет, но в базе есть более ранние — показываем все
-        if not self.displayed_tasks and self.db.get_dashboard_stats().get("total", 0) > 0:
-            self._apply_created_months_preset(None, refresh=True)
 
         if self.displayed_tasks:
             first_id = self.displayed_tasks[0]["id"]

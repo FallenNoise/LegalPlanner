@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=6.6"
+if not defined APP_VERSION set "APP_VERSION=6.7"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="6.7" goto :write_v67_msg
 if "%APP_VERSION%"=="6.6" goto :write_v66_msg
 if "%APP_VERSION%"=="6.5" goto :write_v65_msg
 if "%APP_VERSION%"=="6.4" goto :write_v64_msg
@@ -121,6 +122,19 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v67_msg
+echo Release v6.7: Smart Hybrid UI, async Library preview, S2 Paused Deadlines (Заморожена / Отложена) and overhauled 8-KPI Excel report> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v6.7:>> "%COMMIT_MSG_FILE%"
+echo - perf(ui,d1): add Win32 WM_SETREDRAW (suspend_widget_redraw), 2x/4x supersampled cached PIL rounded buttons (make_pil_rounded_btn) and checkboxes (make_pil_rounded_checkbox), keeping 1 rounded CTkFrame per card and native tk internals across tasks, subtasks, attachments, logs and Library>> "%COMMIT_MSG_FILE%"
+echo - perf(ui,detail): restore pastel right-panel color syncing to selected task card by converting 15 invisible card layout containers and labels to native tk widgets (-27 canvases) wrapped in atomic WM_SETREDRAW>> "%COMMIT_MSG_FILE%"
+echo - perf(library): convert shelf catalog to native buttons, cache 5 OptionMenu values in _select_doc(), and move heavy indexing, Pillow/PDF rendering and rich-block parsing to cancellable background threads via thread-safe queue.Queue>> "%COMMIT_MSG_FILE%"
+echo - feat(statuses,s2): freeze deadlines and subtasks for "Заморожена" (exclude from Burning/Overdue/Briefing, icy badge) and defer "Отложена" until deadline date X with gentle "Пора вернуться" reminder in Morning Briefing, Calendar and HTML/Excel reports>> "%COMMIT_MSG_FILE%"
+echo - fix(excel,reports): overhaul Excel (.xlsx) management report — 8-KPI 2x4 vivid dashboard ("Всего" + "В работе" + S2 statuses), auto-include completed tasks in full exports, fix category "В работе" formula, add S2 row colors/statuses on Sheets 2-3, fix left-to-right BarChart axes, suppress overlapping/zero chart labels, size charts flush under tables (15.7cm) and move Doughnut legend to bottom>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,kpi): default created-date period to "Все" on startup/DB reload and auto-clear date filter when clicking any KPI tile so task count always matches KPI counters 1:1>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 6.7, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v66_msg
