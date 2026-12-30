@@ -26191,10 +26191,10 @@ class MorningBriefingDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             foot,
-            text="Итоги",
-            image=get_ui_icon("sparkles", "amber", 13),
+            text="Статистика",
+            image=get_ui_icon("active", "blue", 13),
             compound="left",
-            width=88,
+            width=106,
             height=30,
             border_width=1,
             border_color=("#e2c89d", "#54422a"),
@@ -26312,15 +26312,46 @@ def _render_wrapped_chart_pil(
 
 class PeriodSummaryDialog(ctk.CTkToplevel):
     """
-    Новогоднее / управленческое окно «Итоги года / Итоги периода» (LegalPlanner Wrapped — v7.0).
-    Шапка работает на пуле постоянных Canvas-объектов (0 delete('all') и 0 create_text на тиках — <0.5 мс/кадр).
+    Универсальное окно «Статистика работы / Итоги периода» (v7.1):
+      - Адаптивное оформление: строгий деловой вид в рабочих темах и живой новогодний вид
+        (снег, гирлянда, салют на пуле Canvas-объектов <0.5 мс/кадр) в новогодних темах или по флажку «Праздничный вид»;
+      - Гибкий выбор периода: Месяц / Квартал / Год / Всё время + выбор любого года из БД + произвольный диапазон дат «с/по»;
+      - Срезы по Категории и Общей задаче (массиву) + клик по категории, контрагенту или связке сразу фильтрует главный реестр;
+      - Деловой HTML-отчёт (A4) по умолчанию или праздничная новогодняя открытка (при активном праздничном виде).
     """
 
-    def __init__(self, parent: "LegalPlannerApp", initial_period: str = "year") -> None:
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        initial_period: str = "year",
+        festive_override: Optional[bool] = None,
+    ) -> None:
         super().__init__(parent)
         self.parent_app = parent
-        self._period_key = initial_period if initial_period in ("year", "prev_year", "quarter", "month", "all") else "year"
-        self._stats: dict[str, Any] = parent.db.get_period_wrapped_stats(self._period_key)
+        self._period_key = (
+            initial_period
+            if initial_period in ("year", "prev_year", "quarter", "month", "all", "custom")
+            else "year"
+        )
+        is_ny_theme = str(getattr(parent, "active_theme_key", "") or "") in ("new_year_light", "new_year_dark")
+        self._festive_view: bool = bool(festive_override) if festive_override is not None else is_ny_theme
+
+        self._available_years: list[int] = parent.db.get_available_stats_years()
+        self._selected_year: int = (
+            date.today().year - 1 if self._period_key == "prev_year" else date.today().year
+        )
+        if self._selected_year not in self._available_years and self._available_years:
+            self._available_years.insert(0, self._selected_year)
+        if self._period_key == "prev_year":
+            self._period_key = "year"
+
+        self._custom_from: str = ""
+        self._custom_to: str = ""
+        self._category_filter: str = ""
+        self._group_id_filter: Optional[int] = None
+        self._group_label_to_id: dict[str, Optional[int]] = {"Все связки": None}
+
+        self._stats: dict[str, Any] = self._query_stats()
         self._period_btns: dict[str, ctk.CTkButton] = {}
         self._anim_after_id: Optional[str] = None
         self._anim_tick: int = 0
@@ -26337,9 +26368,9 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         self._hero_txt_note_id: Optional[int] = None
         self._chart_img_ref: Any = None
 
-        self.title("Итоги года / Итоги периода — LegalPlanner Wrapped")
-        self.geometry("780x670")
-        self.minsize(690, 580)
+        self.title("Статистика работы — Юридический планер")
+        self.geometry("820x710")
+        self.minsize(720, 610)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
@@ -26352,17 +26383,30 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         self.update_idletasks()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"780x670+{max(20, px + (pw - 780) // 2)}+{max(20, py + (ph - 670) // 2)}")
+        self.geometry(f"820x710+{max(20, px + (pw - 820) // 2)}+{max(20, py + (ph - 710) // 2)}")
         self.after(25, lambda: _safe_focus_dialog(self))
-        self._start_hero_animation(initial_burst=True)
+        self._apply_hero_mode(initial_burst=self._festive_view)
 
-    def _close(self) -> None:
+    def _query_stats(self) -> dict[str, Any]:
+        return self.parent_app.db.get_period_wrapped_stats(
+            period_key=self._period_key,
+            year_override=self._selected_year if self._period_key == "year" else None,
+            date_from=self._custom_from if self._period_key == "custom" else None,
+            date_to=self._custom_to if self._period_key == "custom" else None,
+            category_filter=self._category_filter,
+            group_id_filter=self._group_id_filter,
+        )
+
+    def _stop_hero_timer(self) -> None:
         if self._anim_after_id is not None:
             try:
                 self.after_cancel(self._anim_after_id)
             except tk.TclError:
                 pass
             self._anim_after_id = None
+
+    def _close(self) -> None:
+        self._stop_hero_timer()
         try:
             self.grab_release()
         except tk.TclError:
@@ -26372,100 +26416,265 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
 
     def _build_ui(self) -> None:
         palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
         self.configure(fg_color=palette["app_bg"])
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
-        hero_wrap = ctk.CTkFrame(
+        # 0. Адаптивная шапка (деловая или праздничная)
+        self._hero_wrap = ctk.CTkFrame(
             self, corner_radius=12, border_width=1,
             fg_color="#0b2239", border_color=("#0e7490", "#38bdf8"),
         )
-        hero_wrap.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
-        hero_wrap.grid_columnconfigure(0, weight=1)
+        self._hero_wrap.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        self._hero_wrap.grid_columnconfigure(0, weight=1)
 
-        self._hero_canvas = tk.Canvas(hero_wrap, height=90, bg="#0b2239", bd=0, highlightthickness=0)
+        self._hero_canvas = tk.Canvas(self._hero_wrap, height=86, bg="#0b2239", bd=0, highlightthickness=0)
         self._hero_canvas.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
-        self._hero_canvas.bind("<Button-1>", lambda _e: self._launch_celebration())
+        self._hero_canvas.bind("<Button-1>", lambda _e: self._launch_celebration() if self._festive_view else None)
         self._hero_canvas.bind("<Configure>", lambda _e: self._relayout_hero_garland(), add="+")
 
+        # 1. Строка 1: пресеты периода + выбор года + произвольный диапазон дат «с / по»
         pbar = ctk.CTkFrame(self, fg_color="transparent")
-        pbar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
-        pbar.grid_columnconfigure(10, weight=1)
+        pbar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 5))
+        pbar.grid_columnconfigure(5, weight=1)
 
-        y_now = int(self._stats.get("year_num") or date.today().year)
-        period_specs: list[tuple[str, str]] = [
-            ("year", f"🎄 {y_now} год"),
-            ("quarter", "Квартал"),
-            ("month", "Месяц"),
-            ("all", "Всё время"),
-        ]
-        if self._stats.get("has_prev_year_data"):
-            period_specs.insert(1, ("prev_year", f"{y_now - 1} год"))
-
-        for col_i, (pk, plbl) in enumerate(period_specs):
+        for col_i, (pk, plbl, pw_px) in enumerate(
+            (("month", "Месяц", 70), ("quarter", "Квартал", 78), ("year", "Год", 56), ("all", "Всё время", 86))
+        ):
             btn_p = ctk.CTkButton(
-                pbar, text=plbl, width=102 if pk == "year" else 86, height=28,
+                pbar, text=plbl, width=pw_px, height=28,
                 corner_radius=8, border_width=1, font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda k=pk: self._switch_period(k),
             )
-            btn_p.grid(row=0, column=col_i, padx=(0, 5))
+            btn_p.grid(row=0, column=col_i, padx=(0, 4))
             self._period_btns[pk] = btn_p
 
+        self._var_year = tk.StringVar(value=str(self._selected_year))
+        self._opt_year = ctk.CTkOptionMenu(
+            pbar, variable=self._var_year,
+            values=[str(y) for y in self._available_years],
+            width=78, height=28, corner_radius=8,
+            fg_color=palette["opt_fg"], button_color=palette["opt_btn"],
+            button_hover_color=palette["opt_btn_hover"], text_color=palette["opt_text"],
+            dropdown_fg_color=palette["opt_dropdown_fg"],
+            dropdown_hover_color=palette["opt_dropdown_hover"],
+            dropdown_text_color=palette["opt_dropdown_text"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_year_selected,
+        )
+        self._opt_year.grid(row=0, column=4, padx=(2, 8))
+        attach_tooltip(self._opt_year, "Выбрать конкретный календарный год")
+
+        # Произвольный диапазон дат «с ДД.ММ.ГГГГ по ДД.ММ.ГГГГ»
+        rng_box = ctk.CTkFrame(pbar, fg_color="transparent")
+        rng_box.grid(row=0, column=6, sticky="e")
+
+        ctk.CTkLabel(
+            rng_box, text="с", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+        ).pack(side="left", padx=(0, 4))
+        self.entry_from = ctk.CTkEntry(
+            rng_box, width=96, height=28, corner_radius=7,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="ДД.ММ.ГГГГ", font=ctk.CTkFont(size=11),
+        )
+        self.entry_from.pack(side="left", padx=(0, 4))
+        self.parent_app._bind_context_menu(self.entry_from)
+        self.entry_from.bind("<Return>", lambda _e: self._apply_custom_range())
+
+        ctk.CTkLabel(
+            rng_box, text="по", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+        ).pack(side="left", padx=(0, 4))
+        self.entry_to = ctk.CTkEntry(
+            rng_box, width=96, height=28, corner_radius=7,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="ДД.ММ.ГГГГ", font=ctk.CTkFont(size=11),
+        )
+        self.entry_to.pack(side="left", padx=(0, 5))
+        self.parent_app._bind_context_menu(self.entry_to)
+        self.entry_to.bind("<Return>", lambda _e: self._apply_custom_range())
+
+        self.btn_apply_range = ctk.CTkButton(
+            rng_box, text="Применить", width=84, height=28, corner_radius=7,
+            border_width=1, border_color=("#9ebce4", "#304a6e"),
+            fg_color=("#e8f1fc", "#172438"), hover_color=("#d5e6fa", "#1e314d"),
+            text_color=("#1e40af", "#93c5fd"), font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._apply_custom_range,
+        )
+        self.btn_apply_range.pack(side="left")
+        attach_tooltip(self.btn_apply_range, "Показать статистику за указанный диапазон дат")
+
+        # 2. Строка 2: фильтры-срезы (Категория + Общая задача) и отображение периода
+        sbar = ctk.CTkFrame(self, fg_color="transparent")
+        sbar.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+        sbar.grid_columnconfigure(5, weight=1)
+
+        ctk.CTkLabel(
+            sbar, text="Категория:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+        ).grid(row=0, column=0, padx=(0, 5))
+
+        cat_vals = ["Все категории"] + list(self.parent_app.db.get_directory_names("category"))
+        self._var_cat = tk.StringVar(value="Все категории")
+        self._opt_cat = ctk.CTkOptionMenu(
+            sbar, variable=self._var_cat, values=cat_vals,
+            width=192, height=26, corner_radius=7,
+            fg_color=palette["opt_fg"], button_color=palette["opt_btn"],
+            button_hover_color=palette["opt_btn_hover"], text_color=palette["opt_text"],
+            dropdown_fg_color=palette["opt_dropdown_fg"],
+            dropdown_hover_color=palette["opt_dropdown_hover"],
+            dropdown_text_color=palette["opt_dropdown_text"],
+            font=ctk.CTkFont(size=11),
+            command=self._on_slice_changed,
+        )
+        self._opt_cat.grid(row=0, column=1, padx=(0, 10))
+
+        ctk.CTkLabel(
+            sbar, text="Общая задача:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"],
+        ).grid(row=0, column=2, padx=(0, 5))
+
+        grp_vals = ["Все связки"]
+        self._group_label_to_id = {"Все связки": None}
+        for g in self.parent_app.db.get_link_groups():
+            gt = g["title"] or f"Общая задача #{g['id']}"
+            glbl = f"{gt[:26].rstrip() + '…' if len(gt) > 28 else gt} ({g['tasks_count']})"
+            while glbl in self._group_label_to_id:
+                glbl += " "
+            self._group_label_to_id[glbl] = int(g["id"])
+            grp_vals.append(glbl)
+
+        self._var_grp = tk.StringVar(value="Все связки")
+        self._opt_grp = ctk.CTkOptionMenu(
+            sbar, variable=self._var_grp, values=grp_vals,
+            width=196, height=26, corner_radius=7,
+            fg_color=palette["opt_fg"], button_color=palette["opt_btn"],
+            button_hover_color=palette["opt_btn_hover"], text_color=palette["opt_text"],
+            dropdown_fg_color=palette["opt_dropdown_fg"],
+            dropdown_hover_color=palette["opt_dropdown_hover"],
+            dropdown_text_color=palette["opt_dropdown_text"],
+            font=ctk.CTkFont(size=11),
+            command=self._on_slice_changed,
+        )
+        self._opt_grp.grid(row=0, column=3, padx=(0, 8))
+
         self._lbl_range = ctk.CTkLabel(
-            pbar, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            sbar, text="", font=ctk.CTkFont(size=11, weight="bold"),
             text_color=palette["muted_text"], anchor="e",
         )
-        self._lbl_range.grid(row=0, column=10, sticky="e")
+        self._lbl_range.grid(row=0, column=5, sticky="e")
 
+        # 3. Прокручиваемое тело с 6 KPI, графиком и кликабельной аналитикой
         self._body = SmoothScrollableFrame(
             self, corner_radius=10, border_width=1,
             fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
         )
-        self._body.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self._body.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 8))
         self._body.grid_columnconfigure(0, weight=1)
 
+        # 4. Нижняя панель: переключатель праздничного вида + действия
         foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 10))
-        foot.grid_columnconfigure(1, weight=1)
+        foot.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(2, weight=1)
 
-        ctk.CTkButton(
+        self._var_festive = tk.BooleanVar(value=self._festive_view)
+        self._chk_festive = ctk.CTkCheckBox(
+            foot, text="🎄 Праздничный вид", variable=self._var_festive,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            checkbox_width=18, checkbox_height=18,
+            command=self._on_toggle_festive,
+        )
+        self._chk_festive.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        attach_tooltip(
+            self._chk_festive,
+            "Переключить оформление статистики и HTML-экспорта между строгим деловым и новогодним (со снегом и салютом)",
+        )
+
+        self._btn_firework = ctk.CTkButton(
             foot, text="Салют", image=get_ui_icon("sparkles", "amber", 14), compound="left",
-            width=92, height=32, corner_radius=8, border_width=1,
+            width=84, height=30, corner_radius=8, border_width=1,
             border_color=("#e2c89d", "#54422a"),
             fg_color=("#fbf3e4", "#2a2216"), hover_color=("#f5e5c7", "#3a2f20"),
-            text_color=("#92400e", "#fde68a"), font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#92400e", "#fde68a"), font=ctk.CTkFont(size=11, weight="bold"),
             command=self._launch_celebration,
-        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        )
+        self._btn_firework.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        if not self._festive_view:
+            self._btn_firework.grid_remove()
 
         ctk.CTkButton(
-            foot, text="Копировать сводку", image=get_ui_icon("copy", "teal", 14), compound="left",
-            width=158, height=32, corner_radius=8, border_width=1,
+            foot, text="Копировать", image=get_ui_icon("copy", "teal", 14), compound="left",
+            width=118, height=32, corner_radius=8, border_width=1,
             border_color=("#9acbd2", "#2b505d"),
             fg_color=("#e5f4f6", "#15282f"), hover_color=("#d0ebef", "#1d3740"),
             text_color=("#0e7490", "#67e8f9"), font=ctk.CTkFont(size=12, weight="bold"),
             command=self._copy_text_summary,
-        ).grid(row=0, column=2, sticky="e", padx=(0, 6))
+        ).grid(row=0, column=3, sticky="e", padx=(0, 6))
 
-        ctk.CTkButton(
-            foot, text="HTML-открытка (A4)", image=get_ui_icon("print", "white", 14), compound="left",
-            width=174, height=32, corner_radius=8,
+        self._btn_export_html = ctk.CTkButton(
+            foot, text="Отчёт HTML (A4)", image=get_ui_icon("print", "white", 14), compound="left",
+            width=160, height=32, corner_radius=8,
             fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#2563eb"),
             text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
             command=self._export_html_card,
-        ).grid(row=0, column=3, sticky="e", padx=(0, 6))
+        )
+        self._btn_export_html.grid(row=0, column=4, sticky="e", padx=(0, 6))
 
         ctk.CTkButton(
-            foot, text="Закрыть", width=88, height=32, corner_radius=8,
+            foot, text="Закрыть", width=86, height=32, corner_radius=8,
             fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
             text_color=("#0f172a", "#f8fafc"), font=ctk.CTkFont(size=12),
             command=self._close,
-        ).grid(row=0, column=4, sticky="e")
+        ).grid(row=0, column=5, sticky="e")
+
+    def _on_year_selected(self, year_str: str) -> None:
+        try:
+            self._selected_year = int(year_str)
+        except ValueError:
+            return
+        self._period_key = "year"
+        self._reload_stats()
+
+    def _apply_custom_range(self) -> None:
+        raw_f = self.entry_from.get().strip()
+        raw_t = self.entry_to.get().strip()
+        if not raw_f and not raw_t:
+            self._switch_period("year")
+            return
+        d_f = self.parent_app.db._parse_any_ts_to_date(raw_f) if raw_f else None
+        d_t = self.parent_app.db._parse_any_ts_to_date(raw_t) if raw_t else None
+        if (raw_f and d_f is None) or (raw_t and d_t is None):
+            messagebox.showwarning(
+                "Неверный формат даты",
+                "Укажите даты в формате ДД.ММ.ГГГГ (например, 01.10.2026).",
+                parent=self,
+            )
+            return
+        self._custom_from = d_f.strftime("%d.%m.%Y") if d_f else ""
+        self._custom_to = d_t.strftime("%d.%m.%Y") if d_t else ""
+        self._period_key = "custom"
+        self._reload_stats()
+
+    def _on_slice_changed(self, _val: Any = None) -> None:
+        cat_sel = self._var_cat.get().strip()
+        self._category_filter = "" if cat_sel in ("", "Все категории") else cat_sel
+        self._group_id_filter = self._group_label_to_id.get(self._var_grp.get(), None)
+        self._reload_stats()
 
     def _switch_period(self, period_key: str) -> None:
         self._period_key = period_key
-        self._stats = self.parent_app.db.get_period_wrapped_stats(period_key)
+        self._reload_stats()
+
+    def _reload_stats(self) -> None:
+        self._stats = self._query_stats()
         self._render_stats()
         self._update_hero_texts()
+
+    def _on_toggle_festive(self) -> None:
+        self._festive_view = bool(self._var_festive.get())
+        self._apply_hero_mode(initial_burst=self._festive_view)
 
     def _sync_period_btn_styles(self) -> None:
         for pk, btn in self._period_btns.items():
@@ -26482,11 +26691,43 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
                     fg_color=("#ffffff", "#1c2432"), hover_color=("#dbeafe", "#263247"),
                     border_color=("#94a3b8", "#334155"), text_color=("#0f172a", "#e2e8f0"),
                 )
+        if hasattr(self, "btn_apply_range") and self.btn_apply_range.winfo_exists():
+            is_cust = (self._period_key == "custom")
+            self.btn_apply_range.configure(
+                fg_color=("#0e7490", "#0284c7") if is_cust else ("#e8f1fc", "#172438"),
+                text_color="#ffffff" if is_cust else ("#1e40af", "#93c5fd"),
+                border_color=("#0b5e75", "#38bdf8") if is_cust else ("#9ebce4", "#304a6e"),
+            )
+
+    def _jump_filter_category(self, category_name: str) -> None:
+        self._close()
+        app = self.parent_app
+        app.var_filter_cat.set(category_name)
+        app._refresh_task_list()
+        app._set_status(f"Реестр отфильтрован из статистики по категории: «{category_name}».")
+
+    def _jump_filter_counterparty(self, cp_name: str) -> None:
+        self._close()
+        app = self.parent_app
+        app.var_search.set(cp_name)
+        app._refresh_task_list()
+        app._set_status(f"Поиск по контрагенту / объекту из статистики: «{cp_name}».")
+
+    def _jump_filter_group(self, group_id: int, group_title: str) -> None:
+        self._close()
+        self.parent_app._set_link_group_filter(group_id, group_title)
 
     def _render_stats(self) -> None:
         self._sync_period_btn_styles()
         st = self._stats
-        self._lbl_range.configure(text=f"Период: {st['date_range_label']}")
+        self._lbl_range.configure(text=st["date_range_label"])
+
+        # Синхронизируем поля дат для наглядности (если пользователь не вводил свой custom)
+        if self._period_key != "custom" and st.get("date_from_ru") and st.get("date_to_ru"):
+            self.entry_from.delete(0, "end")
+            self.entry_from.insert(0, st["date_from_ru"])
+            self.entry_to.delete(0, "end")
+            self.entry_to.insert(0, st["date_to_ru"])
 
         for ch in self._body.winfo_children():
             ch.destroy()
@@ -26504,6 +26745,11 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         for ci in range(3):
             kpi_wrap.grid_columnconfigure(ci, weight=1, uniform="wrap_kpi")
 
+        docs_sub = (
+            f"Вложений: {st['attachments_added']} • Библиотека: {st['library_docs_added']}"
+            if not st["slice_label"]
+            else f"Вложений по выбранному срезу: {st['attachments_added']}"
+        )
         kpi_specs = [
             ("ВЫПОЛНЕНО ДЕЛ", str(st["tasks_completed"]), f"Создано: {st['tasks_created']} • Проц. сроков: {st['procedural_completed']}",
              ("#ecfdf5", "#122b20"), ("#16a34a", "#4ade80"), ("#15803d", "#86efac")),
@@ -26511,7 +26757,7 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
              ("#eff6ff", "#152540"), ("#2563eb", "#60a5fa"), ("#1d4ed8", "#93c5fd")),
             ("ЗАПИСЕЙ В ЖУРНАЛЕ", str(st["logs_count"]), "Зафиксировано действий и решений",
              ("#f5f3ff", "#24193b"), ("#7c3aed", "#a78bfa"), ("#6d28d9", "#ddd6fe")),
-            ("ДОКУМЕНТОВ И ФАЙЛОВ", str(st["docs_total"]), f"Вложений: {st['attachments_added']} • Библиотека: {st['library_docs_added']}",
+            ("ДОКУМЕНТОВ И ФАЙЛОВ", str(st["docs_total"]), docs_sub,
              ("#fffbeb", "#2e220f"), ("#d97706", "#fbbf24"), ("#b45309", "#fde68a")),
             ("ОБЩИЕ ЗАДАЧИ", str(st["groups_total"]), f"Завершено: {st['groups_completed']} • Активных: {st['groups_active']}",
              ("#ecfeff", "#112b33"), ("#0e7490", "#22d3ee"), ("#0b586e", "#67e8f9")),
@@ -26538,7 +26784,7 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         peak = st["peak_bucket"]
         peak_str = (
             f"★ Пик: {peak['full_label']} (закр.: {peak['completed']}, созд.: {peak['created']}, журнал: {peak['logs']})"
-            if peak is not None else "Активность за период пока не зафиксирована"
+            if peak is not None else "Активность за период не зафиксирована"
         )
         ch_hdr = tk.Frame(chart_card, bg=card_bg, bd=0, highlightthickness=0)
         ch_hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 3))
@@ -26546,7 +26792,7 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         tk.Label(ch_hdr, text="Динамика активности", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w").grid(row=0, column=0, sticky="w")
         tk.Label(ch_hdr, text=peak_str, font=f10, bg=card_bg, fg="#b45309" if not is_dark else "#fde68a", anchor="e").grid(row=0, column=1, sticky="e")
 
-        self._chart_img_ref = _render_wrapped_chart_pil(st["buckets"], peak, width=696, height=132, is_dark=is_dark)
+        self._chart_img_ref = _render_wrapped_chart_pil(st["buckets"], peak, width=736, height=132, is_dark=is_dark)
         if self._chart_img_ref is not None:
             tk.Label(chart_card, image=self._chart_img_ref, bg=card_bg, bd=0, highlightthickness=0).grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
 
@@ -26555,14 +26801,18 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         cols.grid_columnconfigure(0, weight=1, uniform="wr_c")
         cols.grid_columnconfigure(1, weight=1, uniform="wr_c")
 
+        link_fg = "#1d4ed8" if not is_dark else "#93c5fd"
         c_left = tk.Frame(cols, bg=card_bg, bd=0, highlightthickness=1, highlightbackground=card_bd)
         c_left.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
         c_left.grid_columnconfigure(0, weight=1)
-        tk.Label(c_left, text="Топ категорий дел", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(7, 4))
+        tk.Label(c_left, text="Топ категорий дел (клик — фильтр)", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(7, 4))
         if st["top_categories"]:
             for idx_c, (cname, ctot, cdn) in enumerate(st["top_categories"], start=1):
                 c_sh = cname if len(cname) <= 28 else cname[:26].rstrip() + "…"
-                tk.Label(c_left, text=f"{idx_c}. {c_sh} — {ctot} (вып.: {cdn})", font=f10, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=2).grid(row=idx_c, column=0, sticky="ew")
+                lbl_c = tk.Label(c_left, text=f"{idx_c}. {c_sh} — {ctot} (вып.: {cdn})", font=f10, bg=card_bg, fg=link_fg, anchor="w", padx=10, pady=2, cursor="hand2")
+                lbl_c.grid(row=idx_c, column=0, sticky="ew")
+                lbl_c.bind("<Button-1>", lambda _e, cn=cname: self._jump_filter_category(cn))
+                attach_tooltip(lbl_c, f"Показать в главном реестре дела категории «{cname}»")
         else:
             tk.Label(c_left, text="Нет данных за выбранный период", font=f10, bg=card_bg, fg=palette["muted_text"], anchor="w", padx=10, pady=4).grid(row=1, column=0, sticky="ew")
         tk.Frame(c_left, height=6, bg=card_bg).grid(row=9, column=0)
@@ -26570,11 +26820,14 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         c_right = tk.Frame(cols, bg=card_bg, bd=0, highlightthickness=1, highlightbackground=card_bd)
         c_right.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
         c_right.grid_columnconfigure(0, weight=1)
-        tk.Label(c_right, text="Топ контрагентов / объектов", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(7, 4))
+        tk.Label(c_right, text="Топ контрагентов / объектов (клик — поиск)", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(7, 4))
         if st["top_counterparties"]:
             for idx_p, (pname, pcnt) in enumerate(st["top_counterparties"], start=1):
                 p_sh = pname if len(pname) <= 32 else pname[:30].rstrip() + "…"
-                tk.Label(c_right, text=f"{idx_p}. {p_sh} — {pcnt}", font=f10, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=2).grid(row=idx_p, column=0, sticky="ew")
+                lbl_p = tk.Label(c_right, text=f"{idx_p}. {p_sh} — {pcnt}", font=f10, bg=card_bg, fg=link_fg, anchor="w", padx=10, pady=2, cursor="hand2")
+                lbl_p.grid(row=idx_p, column=0, sticky="ew")
+                lbl_p.bind("<Button-1>", lambda _e, pn=pname: self._jump_filter_counterparty(pn))
+                attach_tooltip(lbl_p, f"Найти в главном реестре все дела с «{pname}»")
         else:
             tk.Label(c_right, text="Контрагенты не указаны", font=f10, bg=card_bg, fg=palette["muted_text"], anchor="w", padx=10, pady=4).grid(row=1, column=0, sticky="ew")
         tk.Frame(c_right, height=6, bg=card_bg).grid(row=9, column=0)
@@ -26583,7 +26836,7 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             g_card = tk.Frame(self._body, bg=card_bg, bd=0, highlightthickness=1, highlightbackground=card_bd)
             g_card.grid(row=3, column=0, sticky="ew", padx=4, pady=(0, 6))
             g_card.grid_columnconfigure(0, weight=1)
-            tk.Label(g_card, text="Крупнейшие общие задачи (массивы)", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(6, 4))
+            tk.Label(g_card, text="Крупнейшие общие задачи (клик — фильтр)", font=f11b, bg=card_bg, fg=palette["label_fg"], anchor="w", padx=10, pady=0).grid(row=0, column=0, sticky="ew", pady=(6, 4))
             g_row = tk.Frame(g_card, bg=card_bg, bd=0, highlightthickness=0)
             g_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 8))
             pal_l = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
@@ -26591,27 +26844,29 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
                 gp = pal_l[int(g_it["color_idx"]) % len(pal_l)]
                 gt = g_it["title"] or f"Общая задача #{g_it['id']}"
                 gt_sh = gt if len(gt) <= 26 else gt[:24].rstrip() + "…"
-                tk.Label(
+                lbl_g = tk.Label(
                     g_row, text=f" 🔗 {gt_sh} ({g_it['tasks_count']}) ", font=f10,
                     bg=gp["pill_bg"], fg=gp["pill_fg"], bd=0,
                     highlightthickness=1, highlightbackground=gp["active"],
-                    padx=5, pady=2,
-                ).pack(side="left", padx=(0, 6))
+                    padx=5, pady=2, cursor="hand2",
+                )
+                lbl_g.pack(side="left", padx=(0, 6))
+                lbl_g.bind("<Button-1>", lambda _e, gid_c=int(g_it["id"]), gtl=gt: self._jump_filter_group(gid_c, gtl))
+                attach_tooltip(lbl_g, f"Показать в главном реестре дела общей задачи «{gt}»")
 
         self._body.sync_layout(reset_scroll=True)
 
-    # --- Пул постоянных Canvas-объектов для праздничной шапки (< 0.5 мс на кадр!) ---
+    # --- Адаптивная шапка: строгий деловой вид (0 CPU) ИЛИ праздничный пул (<0.5 мс/кадр) ---
 
     def _ensure_hero_pool(self) -> None:
         cv = self._hero_canvas
         if self._hero_pool_built or not cv.winfo_exists():
             return
         self._hero_pool_built = True
-        w = max(620, int(cv.winfo_width() or 740))
+        w = max(660, int(cv.winfo_width() or 780))
         self._hero_last_w = w
         cv.delete("all")
 
-        # 1. Нить и 15 лампочек гирлянды (создаются 1 раз)
         bulb_cols = ("#ef4444", "#fbbf24", "#22c55e", "#38bdf8", "#c084fc")
         n_bulbs = 16
         pts_wire: list[float] = []
@@ -26625,9 +26880,8 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             bid = cv.create_oval(bx - 3, by - 3, bx + 3, by + 3, fill=bulb_cols[i % len(bulb_cols)], outline="")
             self._hero_bulb_ids.append((bid, bx, by))
 
-        # 2. Пул из 24 снежинок (создаются 1 раз)
         self._hero_flakes = [
-            [random.uniform(10, w - 10), random.uniform(8, 86), random.uniform(1.4, 2.8), random.uniform(0.55, 1.35)]
+            [random.uniform(10, w - 10), random.uniform(8, 82), random.uniform(1.4, 2.8), random.uniform(0.55, 1.35)]
             for _ in range(24)
         ]
         self._hero_flake_ids = [
@@ -26635,34 +26889,79 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             for fx, fy, fr, _fv in self._hero_flakes
         ]
 
-        # 3. Пул из 42 искр салюта (скрыты, пока не активны — 0 create_oval на тиках!)
         self._hero_spark_pool = [
             cv.create_oval(-10, -10, -6, -6, fill="#fde047", outline="", state="hidden")
             for _ in range(42)
         ]
 
-        # 4. Три постоянные текстовые надписи (создаются 1 раз — обновляются только при смене периода!)
-        self._hero_txt_title_id = cv.create_text(
-            18, 28, anchor="w", text="", fill="#ffffff", font=("Segoe UI", 14, "bold"),
-        )
-        self._hero_txt_badge_id = cv.create_text(
-            18, 53, anchor="w", text="", fill="#fde68a", font=("Segoe UI", 11, "bold"),
-        )
-        self._hero_txt_note_id = cv.create_text(
-            18, 74, anchor="w", text="", fill="#bae6fd", font=("Segoe UI", 9),
-        )
-        self._update_hero_texts()
+        self._hero_txt_title_id = cv.create_text(18, 25, anchor="w", text="", fill="#ffffff", font=("Segoe UI", 14, "bold"))
+        self._hero_txt_badge_id = cv.create_text(18, 50, anchor="w", text="", fill="#fde68a", font=("Segoe UI", 11, "bold"))
+        self._hero_txt_note_id = cv.create_text(18, 71, anchor="w", text="", fill="#bae6fd", font=("Segoe UI", 9))
+
+    def _apply_hero_mode(self, initial_burst: bool = False) -> None:
+        self._ensure_hero_pool()
+        cv = self._hero_canvas
+        if not cv.winfo_exists():
+            return
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        if self._festive_view:
+            bg_h = "#0b2239"
+            bd_h = ("#0e7490", "#38bdf8")
+            self._hero_wrap.configure(fg_color=bg_h, border_color=bd_h)
+            cv.configure(bg=bg_h, cursor="hand2")
+            if self._hero_wire_id is not None:
+                cv.itemconfigure(self._hero_wire_id, state="normal")
+            for bid, _bx, _by in self._hero_bulb_ids:
+                cv.itemconfigure(bid, state="normal")
+            for fid in self._hero_flake_ids:
+                cv.itemconfigure(fid, state="normal")
+            if hasattr(self, "_btn_firework") and self._btn_firework.winfo_exists():
+                self._btn_firework.grid()
+            if hasattr(self, "_btn_export_html") and self._btn_export_html.winfo_exists():
+                self._btn_export_html.configure(text="HTML-открытка (A4)")
+            self._update_hero_texts()
+            if initial_burst and getattr(self.parent_app, "festive_animations_enabled", True):
+                self._spawn_hero_sparks(2)
+            self._draw_hero_frame()
+            if getattr(self.parent_app, "festive_animations_enabled", True):
+                self._schedule_hero_tick()
+        else:
+            self._stop_hero_timer()
+            self._hero_sparks.clear()
+            bg_h = "#162133" if is_dark else "#1e3a5f"
+            bd_h = ("#1e40af", "#3b82f6")
+            self._hero_wrap.configure(fg_color=bg_h, border_color=bd_h)
+            cv.configure(bg=bg_h, cursor="")
+            if self._hero_wire_id is not None:
+                cv.itemconfigure(self._hero_wire_id, state="hidden")
+            for bid, _bx, _by in self._hero_bulb_ids:
+                cv.itemconfigure(bid, state="hidden")
+            for fid in self._hero_flake_ids:
+                cv.itemconfigure(fid, state="hidden")
+            for sid in self._hero_spark_pool:
+                cv.itemconfigure(sid, state="hidden")
+            if hasattr(self, "_btn_firework") and self._btn_firework.winfo_exists():
+                self._btn_firework.grid_remove()
+            if hasattr(self, "_btn_export_html") and self._btn_export_html.winfo_exists():
+                self._btn_export_html.configure(text="Отчёт HTML (A4)")
+            self._update_hero_texts()
 
     def _update_hero_texts(self) -> None:
         if not self._hero_pool_built or not self._hero_canvas.winfo_exists():
             return
         st = self._stats
         cv = self._hero_canvas
-        note_sh = st["badge_note"] if len(st["badge_note"]) <= 84 else st["badge_note"][:81].rstrip() + "…"
+        prefix = "★ " if self._festive_view else ""
+        suffix = f"  •  LegalPlanner v{APP_VERSION}"
+        title_txt = f"{prefix}{st['period_label']}{suffix}"
+        badge_line = f"◆ {st['badge_title']}" + (f"  •  {st['slice_label']}" if st.get("slice_label") else "")
+        if len(badge_line) > 84:
+            badge_line = badge_line[:81].rstrip() + "…"
+        note_sh = st["badge_note"] if len(st["badge_note"]) <= 92 else st["badge_note"][:89].rstrip() + "…"
         if self._hero_txt_title_id is not None:
-            cv.itemconfigure(self._hero_txt_title_id, text=f"★ {st['period_label']}  •  LegalPlanner Wrapped v{APP_VERSION}")
+            cv.itemconfigure(self._hero_txt_title_id, text=title_txt)
         if self._hero_txt_badge_id is not None:
-            cv.itemconfigure(self._hero_txt_badge_id, text=f"◆ {st['badge_title']}")
+            cv.itemconfigure(self._hero_txt_badge_id, text=badge_line)
         if self._hero_txt_note_id is not None:
             cv.itemconfigure(self._hero_txt_note_id, text=note_sh)
 
@@ -26688,21 +26987,13 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             updated_bulbs.append((bid, bx, by))
         self._hero_bulb_ids = updated_bulbs
 
-    def _start_hero_animation(self, initial_burst: bool = False) -> None:
-        self._ensure_hero_pool()
-        if initial_burst and getattr(self.parent_app, "festive_animations_enabled", True):
-            self._spawn_hero_sparks(2)
-        self._draw_hero_frame()
-        if getattr(self.parent_app, "festive_animations_enabled", True):
-            self._schedule_hero_tick()
-
     def _spawn_hero_sparks(self, bursts: int = 2) -> None:
         cv = self._hero_canvas
-        w = max(620, int(cv.winfo_width() or 740))
+        w = max(660, int(cv.winfo_width() or 780))
         colors = ("#fde047", "#fb7185", "#38bdf8", "#4ade80", "#f472b6", "#fb923c")
         for _ in range(bursts):
             cx = random.uniform(w * 0.62, w * 0.94)
-            cy = random.uniform(22, 62)
+            cy = random.uniform(22, 60)
             col = random.choice(colors)
             for k in range(14):
                 ang = (2.0 * math.pi * k) / 14.0 + random.uniform(-0.1, 0.1)
@@ -26713,6 +27004,8 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             self._hero_sparks = self._hero_sparks[-max_sp:]
 
     def _launch_celebration(self) -> None:
+        if not self._festive_view:
+            return
         self._ensure_hero_pool()
         self._spawn_hero_sparks(3)
         self._draw_hero_frame()
@@ -26723,19 +27016,14 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             pass
 
     def _schedule_hero_tick(self) -> None:
-        if not self.winfo_exists():
+        if not self.winfo_exists() or not self._festive_view:
             return
-        if self._anim_after_id is not None:
-            try:
-                self.after_cancel(self._anim_after_id)
-            except tk.TclError:
-                pass
-            self._anim_after_id = None
+        self._stop_hero_timer()
         self._anim_after_id = self.after(55, self._hero_anim_step)
 
     def _hero_anim_step(self) -> None:
         self._anim_after_id = None
-        if not self.winfo_exists() or not self._hero_canvas.winfo_exists():
+        if not self._festive_view or not self.winfo_exists() or not self._hero_canvas.winfo_exists():
             return
         try:
             if self.wm_state() != "normal":
@@ -26744,11 +27032,11 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
         except tk.TclError:
             return
         self._anim_tick += 1
-        w = max(620, int(self._hero_canvas.winfo_width() or 740))
+        w = max(660, int(self._hero_canvas.winfo_width() or 780))
         for fl in self._hero_flakes:
             fl[1] += fl[3]
             fl[0] += math.sin(self._anim_tick * 0.08 + fl[1] * 0.06) * 0.6
-            if fl[1] > 94:
+            if fl[1] > 90:
                 fl[1] = 2.0
                 fl[0] = random.uniform(8, w - 8)
         alive_sparks: list[list[Any]] = []
@@ -26765,7 +27053,8 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
             self._schedule_hero_tick()
 
     def _draw_hero_frame(self) -> None:
-        """Обновляет только координаты и цвета объектов пула без delete/create (сверхбыстро)."""
+        if not self._festive_view:
+            return
         if not self._hero_pool_built:
             self._ensure_hero_pool()
         cv = self._hero_canvas
@@ -26795,44 +27084,56 @@ class PeriodSummaryDialog(ctk.CTkToplevel):
 
     def _copy_text_summary(self) -> None:
         st = self._stats
-        lines = [
-            f"=== {st['period_label']} ({st['date_range_label']}) ===",
-            f"Титул периода: {st['badge_title']} — {st['badge_note']}",
+        lines = [f"=== {st['period_label']} ({st['date_range_label']}) ==="]
+        if st.get("slice_label"):
+            lines.append(f"Срез: {st['slice_label']}")
+        lines.extend([
+            f"Итог: {st['badge_title']} — {st['badge_note']}",
             f"• Выполнено дел: {st['tasks_completed']} (создано новых: {st['tasks_created']}, процессуальных сроков закрыто: {st['procedural_completed']})",
             f"• Закрыто промежуточных этапов: {st['subtasks_done']} из {st['subtasks_total']}",
             f"• Записей в журнале хода работы: {st['logs_count']}",
-            f"• Добавлено документов и файлов: {st['docs_total']} (вложений: {st['attachments_added']}, Библиотека: {st['library_docs_added']})",
+            f"• Документов и файлов: {st['docs_total']} (вложений: {st['attachments_added']}, Библиотека: {st['library_docs_added']})",
             f"• Общие задачи (массивы): {st['groups_total']} (завершено: {st['groups_completed']}, активных: {st['groups_active']})",
             f"• Активных рабочих дней: {st['active_days_count']} (лучшая серия: {st['best_streak_days']} дн.)",
-        ]
+        ])
         if st["peak_bucket"]:
             pk = st["peak_bucket"]
-            lines.append(f"• Пик продуктивности: {pk['full_label']} (выполнено: {pk['completed']}, журнал: {pk['logs']})")
+            lines.append(f"• Пик активности: {pk['full_label']} (выполнено: {pk['completed']}, журнал: {pk['logs']})")
         if st["top_categories"]:
             lines.append("• Топ категорий: " + ", ".join(f"{c[0]} ({c[1]})" for c in st["top_categories"]))
         if st["top_counterparties"]:
             lines.append("• Топ контрагентов: " + ", ".join(f"{c[0]} ({c[1]})" for c in st["top_counterparties"]))
         set_system_clipboard_text("\n".join(lines), self)
-        self.parent_app._set_status("Текстовая сводка «Итоги периода» скопирована в буфер обмена.")
+        self.parent_app._set_status("Текстовая сводка статистики скопирована в буфер обмена.")
 
     def _export_html_card(self) -> None:
-        default_name = f"LegalPlanner_Wrapped_{self._period_key}_{date.today().strftime('%Y%m%d')}.html"
+        prefix_fn = "LegalPlanner_Wrapped" if self._festive_view else "LegalPlanner_Stats"
+        default_name = f"{prefix_fn}_{self._period_key}_{date.today().strftime('%Y%m%d')}.html"
         file_path = filedialog.asksaveasfilename(
             parent=self,
-            title="Сохранить открытку «Итоги периода» (HTML / A4)",
+            title="Сохранить отчёт статистики (HTML / A4)",
             initialdir=self.parent_app.db.base_dir,
             initialfile=default_name,
             defaultextension=".html",
-            filetypes=[("Веб-открытка HTML (печать / PDF A4)", "*.html")],
+            filetypes=[("Отчёт HTML (печать / PDF A4)", "*.html")],
         )
         if not file_path:
             return
         try:
-            self.parent_app.db.export_wrapped_to_html(file_path, period_key=self._period_key)
+            self.parent_app.db.export_wrapped_to_html(
+                file_path,
+                period_key=self._period_key,
+                year_override=self._selected_year if self._period_key == "year" else None,
+                date_from=self._custom_from if self._period_key == "custom" else None,
+                date_to=self._custom_to if self._period_key == "custom" else None,
+                category_filter=self._category_filter,
+                group_id_filter=self._group_id_filter,
+                festive_mode=self._festive_view,
+            )
             open_path_in_os(file_path)
-            self.parent_app._set_status(f"Открытка «Итоги периода» сохранена: {os.path.basename(file_path)}")
+            self.parent_app._set_status(f"Отчёт статистики сохранён: {os.path.basename(file_path)}")
         except Exception as exc:
-            messagebox.showerror("Экспорт итогов", f"Не удалось сохранить HTML-открытку:\n{exc}", parent=self)
+            messagebox.showerror("Экспорт статистики", f"Не удалось сохранить HTML-отчёт:\n{exc}", parent=self)
 
 
 # =============================================================================
@@ -30815,12 +31116,12 @@ class LegalPlannerApp(ctk.CTk):
             hover_color=("#fde68a", "#523d10"),
             text_color=("#92400e", "#fef08a"),
             font=ctk.CTkFont(size=11, weight="bold"),
-            command=lambda: self._open_period_summary("year"),
+            command=lambda: self._open_period_summary("year", festive_override=True),
         )
         self._header_wrapped_btn.pack(side="left", padx=(8, 0))
         attach_tooltip(
             self._header_wrapped_btn,
-            "Итоги года / Итоги периода (LegalPlanner Wrapped v7.0)\nКрасивая статистика работы, график по месяцам и экспорт в HTML-открытку (A4)",
+            "Праздничные итоги года (LegalPlanner Wrapped v7.1)\nОткрыть «Статистику работы» в новогоднем оформлении с экспортом открытки (A4)",
         )
 
         # Правая панель действий: гармоничные пастельно-тональные кнопки в едином цветовом коде с карточками реестра
@@ -31566,27 +31867,27 @@ class LegalPlannerApp(ctk.CTk):
                 else f"Показать задачи, созданные за последние {q_months} мес.",
             )
 
-        # Кнопка «Итоги» (LegalPlanner Wrapped v7.0 — доступна круглый год во всех 24 темах)
+        # Универсальная кнопка «Статистика» (v7.1 — круглогодичная аналитика во всех 24 темах)
         self.btn_wrapped = ctk.CTkButton(
             quick_created_box,
-            text="Итоги",
-            image=get_ui_icon("sparkles", "amber", 14),
+            text="Статистика",
+            image=get_ui_icon("active", "indigo", 14),
             compound="left",
-            width=76,
+            width=102,
             height=26,
             corner_radius=10,
             border_width=1,
-            border_color=("#e2c89d", "#54422a"),
+            border_color=("#b7b0e2", "#3b3563"),
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=("#fbf3e4", "#2a2216"),
-            hover_color=("#f5e5c7", "#3a2f20"),
-            text_color=("#92400e", "#fde68a"),
+            fg_color=("#eeecfa", "#1c1a30"),
+            hover_color=("#e0dcf6", "#252240"),
+            text_color=("#4338ca", "#c4b5fd"),
             command=lambda: self._open_period_summary("year"),
         )
-        self.btn_wrapped.pack(side="left", padx=(10, 0))
+        self.btn_wrapped.pack(side="left", padx=(8, 0))
         attach_tooltip(
             self.btn_wrapped,
-            "Итоги года / Итоги периода (LegalPlanner Wrapped v7.0)\nЛичная статистика за год, квартал, месяц или всё время + печатная HTML-открытка",
+            "Статистика работы (v7.1)\nАналитика за любой год, квартал, месяц или диапазон дат, срезы по категориям и общим задачам, деловой и праздничный HTML-отчёт (A4)",
         )
 
         # Кнопки Глобальный поиск (Ctrl+K) и Корзина с векторными Duotone-иконками
@@ -39336,8 +39637,8 @@ class LegalPlannerApp(ctk.CTk):
     def _open_morning_briefing(self) -> None:
         MorningBriefingDialog(self)
 
-    def _open_period_summary(self, initial_period: str = "year") -> None:
-        PeriodSummaryDialog(self, initial_period=initial_period)
+    def _open_period_summary(self, initial_period: str = "year", festive_override: Optional[bool] = None) -> None:
+        PeriodSummaryDialog(self, initial_period=initial_period, festive_override=festive_override)
 
     def _maybe_show_startup_briefing(self) -> None:
         if not self.winfo_exists() or getattr(self, "_pin_locked", False):
