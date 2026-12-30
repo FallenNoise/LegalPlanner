@@ -4951,22 +4951,49 @@ def get_theme_skin(theme_key: str, today: Optional[date] = None) -> dict[str, An
 
 # 6-цветная акцентная палитра для графического выделения связанных дел в реестре
 # Формат: active (яркий цвет активной связи/скобки), soft (спокойная линия), pill_bg/pill_fg (бейдж 🔗 #ID)
+LINK_GROUP_COLOR_NAMES: tuple[str, ...] = (
+    "Бирюзовый", "Фиолетовый", "Малиновый", "Индиго",
+    "Янтарный", "Изумрудный", "Лазурный", "Мандариновый",
+    "Фуксия", "Оливковый", "Рубиновый", "Кобальтовый",
+    "Морская волна", "Сливовый", "Бронзовый", "Графитовый",
+)
+
 LINK_GROUP_PALETTES: dict[str, tuple[dict[str, str], ...]] = {
     "Light": (
-        {"active": "#0e7490", "soft": "#54a8ba", "pill_bg": "#d2f1f6", "pill_fg": "#0b586e"},  # 1. Бирюзовый
-        {"active": "#7c3aed", "soft": "#a383e8", "pill_bg": "#ebe3fe", "pill_fg": "#5b21b6"},  # 2. Фиолетовый
-        {"active": "#e11d48", "soft": "#e87891", "pill_bg": "#ffe1e8", "pill_fg": "#9f1239"},  # 3. Малиновый
-        {"active": "#4338ca", "soft": "#7f86db", "pill_bg": "#e0e5ff", "pill_fg": "#312e81"},  # 4. Индиго
-        {"active": "#d97706", "soft": "#e0a552", "pill_bg": "#fef0c7", "pill_fg": "#92400e"},  # 5. Янтарный
-        {"active": "#059669", "soft": "#57be9c", "pill_bg": "#d1fae5", "pill_fg": "#065f46"},  # 6. Изумрудный
+        {'active': '#0e7490', 'soft': '#54a8ba', 'pill_bg': '#d2f1f6', 'pill_fg': '#0b586e'},  # 1. Бирюзовый
+        {'active': '#7c3aed', 'soft': '#a383e8', 'pill_bg': '#ebe3fe', 'pill_fg': '#5b21b6'},  # 2. Фиолетовый
+        {'active': '#e11d48', 'soft': '#e87891', 'pill_bg': '#ffe1e8', 'pill_fg': '#9f1239'},  # 3. Малиновый
+        {'active': '#4338ca', 'soft': '#7f86db', 'pill_bg': '#e0e5ff', 'pill_fg': '#312e81'},  # 4. Индиго
+        {'active': '#d97706', 'soft': '#e0a552', 'pill_bg': '#fef0c7', 'pill_fg': '#92400e'},  # 5. Янтарный
+        {'active': '#059669', 'soft': '#57be9c', 'pill_bg': '#d1fae5', 'pill_fg': '#065f46'},  # 6. Изумрудный
+        {'active': '#0284c7', 'soft': '#60b5e5', 'pill_bg': '#dbeffe', 'pill_fg': '#075985'},  # 7. Лазурный
+        {'active': '#ea580c', 'soft': '#f09966', 'pill_bg': '#ffedd5', 'pill_fg': '#9a3412'},  # 8. Мандариновый
+        {'active': '#c026d3', 'soft': '#d67de0', 'pill_bg': '#fae8ff', 'pill_fg': '#86198f'},  # 9. Фуксия
+        {'active': '#4d7c0f', 'soft': '#8eb555', 'pill_bg': '#ecfccb', 'pill_fg': '#365314'},  # 10. Оливковый
+        {'active': '#dc2626', 'soft': '#e87a7a', 'pill_bg': '#fee2e2', 'pill_fg': '#991b1b'},  # 11. Рубиновый
+        {'active': '#1d4ed8', 'soft': '#6e91e8', 'pill_bg': '#dbeafe', 'pill_fg': '#1e3a8a'},  # 12. Кобальтовый
+        {'active': '#0d9488', 'soft': '#59bfb5', 'pill_bg': '#ccfbf1', 'pill_fg': '#115e59'},  # 13. Морская волна
+        {'active': '#9333ea', 'soft': '#ba7fed', 'pill_bg': '#f3e8ff', 'pill_fg': '#6b21a8'},  # 14. Сливовый
+        {'active': '#a16207', 'soft': '#cca152', 'pill_bg': '#fef9c3', 'pill_fg': '#713f12'},  # 15. Бронзовый
+        {'active': '#475569', 'soft': '#8b98ab', 'pill_bg': '#e2e8f0', 'pill_fg': '#1e293b'},  # 16. Графитовый
     ),
     "Dark": (
-        {"active": "#22d3ee", "soft": "#348496", "pill_bg": "#12343d", "pill_fg": "#67e8f9"},  # 1. Бирюзовый
-        {"active": "#a78bfa", "soft": "#6c569e", "pill_bg": "#2b1e4a", "pill_fg": "#ddd6fe"},  # 2. Фиолетовый
-        {"active": "#fb7185", "soft": "#994657", "pill_bg": "#451924", "pill_fg": "#fecdd3"},  # 3. Малиновый
-        {"active": "#818cf8", "soft": "#545da6", "pill_bg": "#1f2554", "pill_fg": "#c7d2fe"},  # 4. Индиго
-        {"active": "#fbbf24", "soft": "#9e7730", "pill_bg": "#422c0c", "pill_fg": "#fde68a"},  # 5. Янтарный
-        {"active": "#34d399", "soft": "#338c6e", "pill_bg": "#10382a", "pill_fg": "#a7f3d0"},  # 6. Изумрудный
+        {'active': '#22d3ee', 'soft': '#348496', 'pill_bg': '#12343d', 'pill_fg': '#67e8f9'},  # 1. Бирюзовый
+        {'active': '#a78bfa', 'soft': '#6c569e', 'pill_bg': '#2b1e4a', 'pill_fg': '#ddd6fe'},  # 2. Фиолетовый
+        {'active': '#fb7185', 'soft': '#994657', 'pill_bg': '#451924', 'pill_fg': '#fecdd3'},  # 3. Малиновый
+        {'active': '#818cf8', 'soft': '#545da6', 'pill_bg': '#1f2554', 'pill_fg': '#c7d2fe'},  # 4. Индиго
+        {'active': '#fbbf24', 'soft': '#9e7730', 'pill_bg': '#422c0c', 'pill_fg': '#fde68a'},  # 5. Янтарный
+        {'active': '#34d399', 'soft': '#338c6e', 'pill_bg': '#10382a', 'pill_fg': '#a7f3d0'},  # 6. Изумрудный
+        {'active': '#38bdf8', 'soft': '#2c7aa3', 'pill_bg': '#0c2d42', 'pill_fg': '#bae6fd'},  # 7. Лазурный
+        {'active': '#fb923c', 'soft': '#a35b2a', 'pill_bg': '#431f0a', 'pill_fg': '#fed7aa'},  # 8. Мандариновый
+        {'active': '#e879f9', 'soft': '#9145a3', 'pill_bg': '#3b1547', 'pill_fg': '#f5d0fe'},  # 9. Фуксия
+        {'active': '#a3e635', 'soft': '#668f2c', 'pill_bg': '#21360a', 'pill_fg': '#d9f99d'},  # 10. Оливковый
+        {'active': '#f87171', 'soft': '#9e4141', 'pill_bg': '#451616', 'pill_fg': '#fecaca'},  # 11. Рубиновый
+        {'active': '#60a5fa', 'soft': '#3c69a8', 'pill_bg': '#172b4d', 'pill_fg': '#bfdbfe'},  # 12. Кобальтовый
+        {'active': '#2dd4bf', 'soft': '#29857a', 'pill_bg': '#0d3834', 'pill_fg': '#99f6e4'},  # 13. Морская волна
+        {'active': '#c084fc', 'soft': '#794ea6', 'pill_bg': '#311a4a', 'pill_fg': '#e9d5ff'},  # 14. Сливовый
+        {'active': '#eab308', 'soft': '#96741e', 'pill_bg': '#3b2c08', 'pill_fg': '#fef08a'},  # 15. Бронзовый
+        {'active': '#94a3b8', 'soft': '#5c6b80', 'pill_bg': '#242f3f', 'pill_fg': '#e2e8f0'},  # 16. Графитовый
     ),
 }
 
@@ -7970,6 +7997,93 @@ def get_pil_rounded_checkbox_photo(
         out_img = img.resize((sz, sz), resample).convert("RGB")
         photo = _PILImageTk.PhotoImage(out_img)
         _PIL_CHK_SPRITE_CACHE[ckey] = photo
+        return photo
+    except Exception:
+        return None
+
+
+_PIL_SWATCH_SPRITE_CACHE: dict[tuple[Any, ...], Any] = {}
+
+
+def get_pil_color_swatch_photo(
+    fill_hex: str,
+    selected: bool = False,
+    hovered: bool = False,
+    surface_bg: str = "#ffffff",
+    is_dark: bool = False,
+    size: int = 30,
+) -> Any:
+    """
+    Рендерит и кеширует выразительный 4×-сглаженный круглённый цветовой маркер (swatch) для выбора цвета связки (v6.9):
+      - в выбранном состоянии: чёткое внешнее кольцо-акцент + светлый/тёмный ореол + крупная жирная белая галочка;
+      - в обычном состоянии: аккуратный скруглённый квадрат с плавным кольцом при наведении.
+    """
+    if _PILImage is None or _PILImageDraw is None or _PILImageTk is None:
+        return None
+    sz = max(24, int(size))
+    ckey = (fill_hex, bool(selected), bool(hovered), surface_bg, bool(is_dark), sz)
+    if ckey in _PIL_SWATCH_SPRITE_CACHE:
+        return _PIL_SWATCH_SPRITE_CACHE[ckey]
+    if len(_PIL_SWATCH_SPRITE_CACHE) > 240:
+        _PIL_SWATCH_SPRITE_CACHE.clear()
+    try:
+        sc = 4
+        S = sz * sc
+        surf_rgba = _hex_to_rgba(surface_bg if surface_bg.startswith("#") else "#ffffff", 255)
+        fill_rgba = _hex_to_rgba(fill_hex if fill_hex.startswith("#") else "#0e7490", 255)
+        ring_rgba = _hex_to_rgba("#f8fafc" if is_dark else "#0f172a", 255)
+        img = _PILImage.new("RGBA", (S, S), surf_rgba)
+        d = _PILImageDraw.Draw(img)
+
+        if selected:
+            # Внешнее контрастное акцентное кольцо + чистый зазор-ореол вокруг цветного квадрата
+            p_out = int(1.0 * sc)
+            d.rounded_rectangle(
+                [p_out, p_out, S - 1 - p_out, S - 1 - p_out],
+                radius=int(9.5 * sc),
+                outline=fill_rgba,
+                width=int(2.4 * sc),
+            )
+            p_in = int(5.0 * sc)
+            d.rounded_rectangle(
+                [p_in, p_in, S - 1 - p_in, S - 1 - p_in],
+                radius=int(6.0 * sc),
+                fill=fill_rgba,
+            )
+            # Автовыбор цвета галочки (белая на насыщенных, тёмная на ярких жёлто-лаймовых в Dark-теме)
+            _luma = (0.299 * fill_rgba[0] + 0.587 * fill_rgba[1] + 0.114 * fill_rgba[2]) / 255.0
+            chk_rgba = (15, 23, 42, 255) if _luma > 0.68 else (255, 255, 255, 255)
+            p1 = (int(S * 0.31), int(S * 0.52))
+            p2 = (int(S * 0.45), int(S * 0.66))
+            p3 = (int(S * 0.70), int(S * 0.36))
+            w_chk = max(4, int(2.7 * sc))
+            d.line([p1, p2, p3], fill=chk_rgba, width=w_chk, joint="curve")
+            r_cap = w_chk // 2
+            for cx, cy in (p1, p2, p3):
+                d.ellipse([cx - r_cap, cy - r_cap, cx + r_cap, cy + r_cap], fill=chk_rgba)
+        else:
+            if hovered:
+                p_h = int(1.5 * sc)
+                d.rounded_rectangle(
+                    [p_h, p_h, S - 1 - p_h, S - 1 - p_h],
+                    radius=int(9.0 * sc),
+                    outline=ring_rgba if is_dark else fill_rgba,
+                    width=int(1.6 * sc),
+                )
+            p_in = int(4.5 * sc) if hovered else int(5.5 * sc)
+            bd_soft = _hex_to_rgba("#94a3b8" if is_dark else "#cbd5e1", 200)
+            d.rounded_rectangle(
+                [p_in, p_in, S - 1 - p_in, S - 1 - p_in],
+                radius=int(6.5 * sc),
+                fill=fill_rgba,
+                outline=bd_soft,
+                width=int(1.0 * sc),
+            )
+
+        resample = getattr(getattr(_PILImage, "Resampling", _PILImage), "LANCZOS")
+        out_img = img.resize((sz, sz), resample).convert("RGB")
+        photo = _PILImageTk.PhotoImage(out_img)
+        _PIL_SWATCH_SPRITE_CACHE[ckey] = photo
         return photo
     except Exception:
         return None
@@ -17714,33 +17828,648 @@ class DuplicateTaskDialog(ctk.CTkToplevel):
 # Диалог добавления связанного дела (блок «Связанные дела» — v3.8)
 # =============================================================================
 
-class LinkTaskDialog(ctk.CTkToplevel):
-    """Быстрый выбор существующей задачи для двусторонней связи с текущим делом."""
+class LinkGroupEditDialog(ctk.CTkToplevel):
+    """
+    Окно создания и редактирования «Общей задачи / Массива» (многие-ко-многим, v6.9):
+      - Заголовок общей задачи, Основание / комментарий, выбор цвета из 6-цветной палитры;
+      - Живой поиск и список ВСЕХ карточек с крупными PIL-чекбоксами для набора/редактирования состава.
+    """
+
+    def __init__(
+        self,
+        parent: "LegalPlannerApp",
+        group_id: Optional[int] = None,
+        preselect_task_ids: Optional[list[int]] = None,
+        on_saved: Optional[Callable[[Optional[int]], None]] = None,
+        owner: Optional[tk.Misc] = None,
+    ) -> None:
+        _own = owner if owner is not None else parent
+        super().__init__(_own)
+        self._owner = _own
+        self.parent_app = parent
+        self.group_id: Optional[int] = int(group_id) if group_id is not None else None
+        self.on_saved = on_saved
+
+        g_full = parent.db.get_task_groups_full()
+        existing = g_full["groups"].get(self.group_id) if self.group_id is not None else None
+        self._init_title = str(existing["title"]) if existing else ""
+        self._init_basis = str(existing["basis"]) if existing else ""
+        self._color_idx = int(existing["color_idx"]) % len(LINK_GROUP_PALETTES["Light"]) if existing else (len(g_full["groups_list"]) % len(LINK_GROUP_PALETTES["Light"]))
+
+        init_members: set[int] = set(existing["task_ids"]) if existing else set()
+        for ptid in (preselect_task_ids or ()):
+            init_members.add(int(ptid))
+        self._selected_ids: set[int] = set(init_members)
+
+        all_tasks = parent.db.get_tasks(hide_completed=False)
+        all_tasks.sort(key=lambda t: (0 if int(t["id"]) in self._selected_ids else 1, 1 if t.get("is_completed") else 0, -int(t["id"])))
+        self._all_tasks = all_tasks
+        self._check_vars: dict[int, tk.BooleanVar] = {}
+        self._swatch_btns: list[tk.Label] = []
+        self._basis_min_height: int = 54
+        self._basis_max_height: int = 192
+        self._last_basis_height: int = 54
+        self._last_basis_width: int = -1
+        self._basis_resize_after_id: Optional[str] = None
+
+        self.title("Редактировать общую задачу" if self.group_id is not None else "Новая общая задача (массив связок)")
+        self.geometry("680x650")
+        self.minsize(560, 520)
+        self.transient(_own)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<Control-Return>", lambda _e: self._save())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._render_tasks_list()
+        self.update_idletasks()
+        px, py = _own.winfo_rootx(), _own.winfo_rooty()
+        pw, ph = _own.winfo_width(), _own.winfo_height()
+        self.geometry(f"680x650+{max(20, px + (pw - 680) // 2)}+{max(20, py + (ph - 650) // 2)}")
+        self.after(15, self._update_basis_height)
+        self.after(25, lambda: _safe_focus_dialog(self, self.entry_title))
+
+    def _close(self) -> None:
+        if self._basis_resize_after_id is not None:
+            try:
+                self.after_cancel(self._basis_resize_after_id)
+            except tk.TclError:
+                pass
+            self._basis_resize_after_id = None
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        if self.winfo_exists():
+            self.destroy()
+        if self._owner is not self.parent_app and self._owner.winfo_exists():
+            try:
+                self._owner.lift()
+                self._owner.grab_set()
+            except tk.TclError:
+                pass
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
+
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top_card = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        top_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        top_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            top_card, text="Заголовок общей задачи *:", font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(12, 8), pady=(10, 5))
+        self.entry_title = ctk.CTkEntry(
+            top_card, height=30, corner_radius=7, fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Например: ОТЧЁТ в Минобрнауки или ЗУ 283 / Садовый Центр",
+        )
+        self.entry_title.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(10, 5))
+        if self._init_title:
+            self.entry_title.insert(0, self._init_title)
+        self.parent_app._bind_context_menu(self.entry_title)
+
+        ctk.CTkLabel(
+            top_card, text="Основание / комментарий:", font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"], anchor="nw",
+        ).grid(row=1, column=0, sticky="nw", padx=(12, 8), pady=(2, 6))
+        self.txt_basis = ctk.CTkTextbox(
+            top_card, height=self._basis_min_height, wrap="word", corner_radius=7, border_width=1,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER, font=ctk.CTkFont(size=12),
+        )
+        self.txt_basis.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(0, 6))
+        if self._init_basis:
+            self.txt_basis.insert("1.0", self._init_basis)
+        self.parent_app._bind_context_menu(self.txt_basis)
+        basis_inner = self.txt_basis._textbox
+        try:
+            basis_inner.edit_modified(False)
+        except tk.TclError:
+            pass
+        basis_inner.bind("<<Modified>>", self._on_basis_modified, add="+")
+        basis_inner.bind("<KeyRelease>", self._schedule_basis_resize, add="+")
+        basis_inner.bind("<<Paste>>", lambda _e: self._schedule_basis_resize(delay_ms=20), add="+")
+        basis_inner.bind("<<Cut>>", lambda _e: self._schedule_basis_resize(delay_ms=20), add="+")
+        basis_inner.bind("<Configure>", self._on_basis_configure, add="+")
+
+        ctk.CTkLabel(
+            top_card, text="Цвет плашки и скобки:", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=palette["muted_text"], anchor="nw",
+        ).grid(row=2, column=0, sticky="nw", padx=(12, 8), pady=(6, 9))
+
+        sw_outer = tk.Frame(top_card, bg=palette["surface_bg"], bd=0, highlightthickness=0)
+        sw_outer.grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
+        sw_outer.grid_columnconfigure(1, weight=1)
+
+        sw_grid = tk.Frame(sw_outer, bg=palette["surface_bg"], bd=0, highlightthickness=0)
+        sw_grid.grid(row=0, column=0, sticky="w")
+
+        self._color_names = LINK_GROUP_COLOR_NAMES
+        self._swatch_hovered_idx: Optional[int] = None
+        surf_bg_sw = palette["surface_bg"]
+        per_row = 8
+
+        for c_i, c_spec in enumerate(pal_list):
+            is_sel = (c_i == self._color_idx)
+            ph = get_pil_color_swatch_photo(
+                c_spec["active"], selected=is_sel, hovered=False,
+                surface_bg=surf_bg_sw, is_dark=is_dark, size=28,
+            )
+            if ph is not None:
+                lbl_sw = tk.Label(
+                    sw_grid, image=ph, bg=surf_bg_sw, bd=0, highlightthickness=0,
+                    padx=0, pady=0, cursor="hand2",
+                )
+                setattr(lbl_sw, "_lp_sw_img", ph)
+            else:
+                lbl_sw = tk.Label(
+                    sw_grid, text=" ✔ " if is_sel else "   ",
+                    font=("Segoe UI", 11, "bold"),
+                    bg=c_spec["active"], fg="#ffffff",
+                    bd=0, highlightthickness=2 if is_sel else 1,
+                    highlightbackground=("#0f172a" if not is_dark else "#ffffff") if is_sel else c_spec["soft"],
+                    padx=4, pady=1, cursor="hand2",
+                )
+            lbl_sw.grid(
+                row=c_i // per_row,
+                column=c_i % per_row,
+                padx=(0, 5),
+                pady=(0, 4 if (c_i // per_row) == 0 else 0),
+            )
+            lbl_sw.bind("<Button-1>", lambda _e, idx=c_i: self._select_color(idx))
+            lbl_sw.bind("<Enter>", lambda _e, idx=c_i: self._on_swatch_hover(idx, True))
+            lbl_sw.bind("<Leave>", lambda _e, idx=c_i: self._on_swatch_hover(idx, False))
+            attach_tooltip(lbl_sw, f"Цвет #{c_i + 1}: {self._color_names[c_i % len(self._color_names)]}")
+            self._swatch_btns.append(lbl_sw)
+
+        cur_pal = pal_list[self._color_idx % len(pal_list)]
+        self._lbl_color_badge = tk.Label(
+            sw_outer,
+            text=f" {self._color_names[self._color_idx % len(self._color_names)]} ",
+            font=self.parent_app._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
+            bg=cur_pal["pill_bg"], fg=cur_pal["pill_fg"],
+            bd=0, highlightthickness=1, highlightbackground=cur_pal["active"],
+            padx=8, pady=4,
+        )
+        self._lbl_color_badge.grid(row=0, column=1, sticky="w", padx=(10, 0))
+
+        list_card = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        list_card.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        list_card.grid_columnconfigure(0, weight=1)
+        list_card.grid_rowconfigure(2, weight=1)
+
+        lhdr = ctk.CTkFrame(list_card, fg_color="transparent")
+        lhdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        lhdr.grid_columnconfigure(0, weight=1)
+
+        self.lbl_sel_count = ctk.CTkLabel(
+            lhdr,
+            text=f"Карточки в этой общей задаче (выбрано: {len(self._selected_ids)})",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"], anchor="w",
+        )
+        self.lbl_sel_count.grid(row=0, column=0, sticky="w")
+
+        self.var_only_sel = tk.BooleanVar(value=False)
+        chk_only = ctk.CTkCheckBox(
+            lhdr, text="Только выбранные", variable=self.var_only_sel,
+            font=ctk.CTkFont(size=11), checkbox_width=18, checkbox_height=18,
+            command=self._render_tasks_list,
+        )
+        chk_only.grid(row=0, column=1, sticky="e")
+
+        self.var_q = tk.StringVar()
+        self.entry_q = ctk.CTkEntry(
+            list_card, textvariable=self.var_q, height=28, corner_radius=7,
+            fg_color=INPUT_BG, border_color=INPUT_BORDER,
+            placeholder_text="Быстрый поиск карточек по #ID, названию, контрагенту или статусу...",
+        )
+        self.entry_q.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        self.parent_app._bind_context_menu(self.entry_q)
+        self.var_q.trace_add("write", lambda *_a: self._render_tasks_list())
+
+        self.scroll_tasks = SmoothScrollableFrame(
+            list_card, corner_radius=8, border_width=1,
+            fg_color=palette["scroll_bg"], bg_color=palette["surface_bg"],
+            border_color=palette["surface_border"],
+        )
+        self.scroll_tasks.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.scroll_tasks.grid_columnconfigure(0, weight=1)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(1, weight=1)
+
+        if self.group_id is not None:
+            ctk.CTkButton(
+                foot, text="Удалить общую задачу", width=164, height=32, corner_radius=8,
+                border_width=1, border_color=("#e6a8b5", "#7f293b"),
+                fg_color=("#fcecef", "#361720"), hover_color=("#f9d4dc", "#4a1e2b"),
+                text_color=("#b91c1c", "#fda4af"), font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._delete_group,
+            ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            foot, text="Сохранить (Ctrl+Enter)", width=182, height=32, corner_radius=8,
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#2563eb"),
+            text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save,
+        ).grid(row=0, column=2, sticky="e", padx=(0, 6))
+
+        ctk.CTkButton(
+            foot, text="Отмена", width=88, height=32, corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), font=ctk.CTkFont(size=12),
+            command=self._close,
+        ).grid(row=0, column=3, sticky="e")
+
+    def _on_basis_modified(self, _event: Optional[tk.Event] = None) -> None:
+        if not hasattr(self, "txt_basis") or not self.txt_basis.winfo_exists():
+            return
+        try:
+            inner = self.txt_basis._textbox
+            if inner.edit_modified():
+                inner.edit_modified(False)
+                self._schedule_basis_resize(delay_ms=14)
+        except tk.TclError:
+            pass
+
+    def _on_basis_configure(self, event: tk.Event) -> None:
+        new_w = int(getattr(event, "width", 0) or 0)
+        if new_w > 60 and abs(new_w - self._last_basis_width) >= 10:
+            self._last_basis_width = new_w
+            self._schedule_basis_resize(delay_ms=20)
+
+    def _schedule_basis_resize(self, _event: Optional[tk.Event] = None, delay_ms: int = 16) -> None:
+        if self._basis_resize_after_id is not None:
+            try:
+                self.after_cancel(self._basis_resize_after_id)
+            except tk.TclError:
+                pass
+        self._basis_resize_after_id = self.after(delay_ms, self._update_basis_height)
+
+    def _compute_basis_height(self) -> tuple[int, bool]:
+        """
+        Вычисляет точную логическую высоту поля «Основание / комментарий» (54..192 px, до ~9 строк)
+        с автоматическим скрытием полосы прокрутки, пока текст полностью помещается в рамку (v6.9).
+        """
+        if not hasattr(self, "txt_basis") or not self.txt_basis.winfo_exists():
+            return self._basis_min_height, False
+        inner = self.txt_basis._textbox
+        raw_text = inner.get("1.0", "end-1c")
+        if not raw_text.strip():
+            return self._basis_min_height, False
+
+        scaling = 1.0
+        try:
+            get_sc = getattr(self.txt_basis, "_get_widget_scaling", None)
+            if callable(get_sc):
+                sc_val = float(get_sc())
+                if sc_val > 0:
+                    scaling = sc_val
+        except Exception:
+            scaling = 1.0
+
+        display_lines = 0
+        ypix_logical = 0.0
+        try:
+            cnt = inner.count("1.0", "end", "displaylines")
+            if isinstance(cnt, tuple) and cnt and cnt[0]:
+                display_lines = int(cnt[0])
+            elif isinstance(cnt, int) and cnt > 0:
+                display_lines = cnt
+        except Exception:
+            display_lines = 0
+
+        try:
+            yp = inner.count("1.0", "end", "ypixels")
+            yp_val = int(yp[0]) if (isinstance(yp, tuple) and yp and yp[0]) else (
+                int(yp) if isinstance(yp, int) else 0
+            )
+            if yp_val > 0:
+                ypix_logical = yp_val / scaling
+        except Exception:
+            ypix_logical = 0.0
+
+        if display_lines <= 0:
+            width_px = max(240, int(inner.winfo_width() or 0))
+            if width_px <= 240:
+                width_px = 440
+            try:
+                fnt = tkfont.Font(font=inner.cget("font"))
+                avg_char_px = max(6.0, fnt.measure("абвгдежзий") / 10.0)
+            except Exception:
+                avg_char_px = 7.4
+            cpl = max(24, int((width_px - 16) / avg_char_px))
+            display_lines = sum(
+                max(1, (len(line) + cpl - 1) // cpl) for line in raw_text.split("\n")
+            )
+
+        display_lines = max(1, display_lines)
+        height_by_lines = 18 + display_lines * 20
+        height_by_px = int(round(ypix_logical)) + 22 if ypix_logical > 0 else 0
+        needed_h = max(self._basis_min_height, height_by_lines, height_by_px)
+
+        win_h = 0
+        try:
+            win_h = int(self.winfo_height() or 0)
+        except tk.TclError:
+            win_h = 0
+        eff_max = max(116, min(self._basis_max_height, int(win_h * 0.32))) if win_h > 300 else self._basis_max_height
+        needs_scroll = needed_h > eff_max
+        return min(eff_max, needed_h), needs_scroll
+
+    def _update_basis_height(self) -> None:
+        self._basis_resize_after_id = None
+        if not hasattr(self, "txt_basis") or not self.txt_basis.winfo_exists():
+            return
+        target_h, needs_scroll = self._compute_basis_height()
+        if target_h != self._last_basis_height:
+            self._last_basis_height = target_h
+            self.txt_basis.configure(height=target_h)
+            if hasattr(self, "scroll_tasks") and self.scroll_tasks.winfo_exists():
+                self.after_idle(lambda: self.scroll_tasks.sync_layout(reset_scroll=False) if self.winfo_exists() else None)
+
+        y_sb = getattr(self.txt_basis, "_y_scrollbar", None)
+        if y_sb is not None:
+            try:
+                if needs_scroll:
+                    y_sb.grid()
+                else:
+                    y_sb.grid_remove()
+            except Exception:
+                pass
+        if not needs_scroll:
+            try:
+                self.txt_basis._textbox.yview_moveto(0.0)
+            except tk.TclError:
+                pass
+
+    def _refresh_swatch_visuals(self) -> None:
+        palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
+        surf_bg_sw = palette["surface_bg"]
+        for i, lbl in enumerate(self._swatch_btns):
+            if not lbl.winfo_exists():
+                continue
+            sel = (i == self._color_idx)
+            hov = (self._swatch_hovered_idx == i)
+            ph = get_pil_color_swatch_photo(
+                pal_list[i]["active"], selected=sel, hovered=hov,
+                surface_bg=surf_bg_sw, is_dark=is_dark, size=28,
+            )
+            if ph is not None:
+                setattr(lbl, "_lp_sw_img", ph)
+                lbl.configure(image=ph, bg=surf_bg_sw)
+            else:
+                lbl.configure(
+                    text=" ✔ " if sel else "   ",
+                    highlightthickness=2 if sel else 1,
+                    highlightbackground=("#0f172a" if not is_dark else "#ffffff") if sel else pal_list[i]["soft"],
+                )
+        if hasattr(self, "_lbl_color_badge") and self._lbl_color_badge.winfo_exists():
+            cur_pal = pal_list[self._color_idx % len(pal_list)]
+            c_name = self._color_names[self._color_idx % len(self._color_names)]
+            self._lbl_color_badge.configure(
+                text=f" {c_name} ",
+                bg=cur_pal["pill_bg"], fg=cur_pal["pill_fg"],
+                highlightbackground=cur_pal["active"],
+            )
+
+    def _on_swatch_hover(self, idx: int, entering: bool) -> None:
+        self._swatch_hovered_idx = idx if entering else (None if self._swatch_hovered_idx == idx else self._swatch_hovered_idx)
+        self._refresh_swatch_visuals()
+
+    def _select_color(self, idx: int) -> None:
+        new_idx = int(idx) % len(LINK_GROUP_PALETTES["Light"])
+        if new_idx == self._color_idx:
+            return
+        self._color_idx = new_idx
+        self._refresh_swatch_visuals()
+        # Сразу перекрашиваем выбранные карточки и чекбоксы ниже в новый цвет для наглядного предпросмотра
+        self._render_tasks_list()
+
+    def _on_toggle_task(self, tid: int, var: tk.BooleanVar) -> None:
+        if var.get():
+            self._selected_ids.add(tid)
+        else:
+            self._selected_ids.discard(tid)
+        self.lbl_sel_count.configure(text=f"Карточки в этой общей задаче (выбрано: {len(self._selected_ids)})")
+
+    def _render_tasks_list(self) -> None:
+        for ch in self.scroll_tasks.winfo_children():
+            ch.destroy()
+        self._check_vars.clear()
+        palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        lpal = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"][self._color_idx % len(LINK_GROUP_PALETTES["Light"])]
+        q = self.var_q.get().strip().casefold()
+        only_sel = bool(self.var_only_sel.get())
+        f11b = self.parent_app._ui_fonts.get("f11b") or ("Segoe UI", 10, "bold")
+        f10 = self.parent_app._ui_fonts.get("f10") or ("Segoe UI", 9)
+
+        shown = []
+        for t in self._all_tasks:
+            tid = int(t["id"])
+            if only_sel and tid not in self._selected_ids:
+                continue
+            hay = f"#{tid} {t['title']} {t.get('entity_ref', '')} {t['status']} {t['category']}".casefold()
+            if not q or q in hay:
+                shown.append(t)
+
+        if not shown:
+            tk.Label(
+                self.scroll_tasks, text="Подходящих карточек не найдено.",
+                bg=palette["scroll_bg"], fg=palette["muted_text"], font=f10, pady=24,
+            ).grid(row=0, column=0)
+            self.scroll_tasks.sync_layout(reset_scroll=True)
+            return
+
+        for idx, t in enumerate(shown[:100]):
+            tid = int(t["id"])
+            is_chk = tid in self._selected_ids
+            row_bg = lpal["pill_bg"] if is_chk else palette["item_bg"]
+            row_bd = lpal["active"] if is_chk else palette["item_border"]
+
+            row = tk.Frame(
+                self.scroll_tasks, bg=row_bg, bd=0,
+                highlightthickness=1, highlightbackground=row_bd, highlightcolor=row_bd,
+                cursor="hand2",
+            )
+            row.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 4))
+            row.grid_columnconfigure(1, weight=1)
+
+            cvar = tk.BooleanVar(value=is_chk)
+            self._check_vars[tid] = cvar
+
+            def _toggle_row(tid_i: int = tid, v_i: tk.BooleanVar = cvar, r_w: tk.Frame = row) -> None:
+                self._on_toggle_task(tid_i, v_i)
+                chk_now = bool(v_i.get())
+                nbg = lpal["pill_bg"] if chk_now else palette["item_bg"]
+                nbd = lpal["active"] if chk_now else palette["item_border"]
+                if r_w.winfo_exists():
+                    r_w.configure(bg=nbg, highlightbackground=nbd, highlightcolor=nbd)
+                    for sub_w in r_w.winfo_children():
+                        set_sbg = getattr(sub_w, "lp_set_surface_bg", None)
+                        if callable(set_sbg):
+                            set_sbg(nbg)
+                        else:
+                            try:
+                                sub_w.configure(bg=nbg)
+                            except tk.TclError:
+                                pass
+
+            chk = make_pil_rounded_checkbox(
+                row, variable=cvar, surface_bg=row_bg,
+                accent_hex=lpal["active"], is_dark=is_dark, size=20,
+                command=_toggle_row,
+            )
+            chk.grid(row=0, column=0, rowspan=2, padx=(8, 6), pady=6, sticky="n")
+
+            ttl_short = t["title"] if len(t["title"]) <= 84 else (t["title"][:81].rstrip() + "…")
+            l1 = tk.Label(
+                row, text=f"#{tid}  •  {ttl_short}", font=f11b,
+                bg=row_bg, fg=palette["label_fg"], anchor="w", justify="left",
+                wraplength=540, bd=0, highlightthickness=0, cursor="hand2",
+            )
+            l1.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=(5, 1))
+
+            sub_parts = [t["status"], t["category"]]
+            if (t.get("entity_ref") or "").strip():
+                ent_s = t["entity_ref"].strip()
+                sub_parts.append(ent_s if len(ent_s) <= 45 else ent_s[:42].rstrip() + "…")
+            l2 = tk.Label(
+                row, text="  •  ".join(sub_parts), font=f10,
+                bg=row_bg, fg=palette["muted_text"], anchor="w",
+                bd=0, highlightthickness=0, cursor="hand2",
+            )
+            l2.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(0, 5))
+
+            def _click_row(_e: tk.Event, v_i: tk.BooleanVar = cvar, cb_fn=_toggle_row) -> str:
+                v_i.set(not bool(v_i.get()))
+                cb_fn()
+                return "break"
+
+            for w_click in (row, l1, l2):
+                w_click.bind("<Button-1>", _click_row)
+
+        self.scroll_tasks.sync_layout(reset_scroll=True)
+
+    def _delete_group(self) -> None:
+        if self.group_id is None:
+            return
+        ttl = self._init_title or f"#{self.group_id}"
+        if not messagebox.askyesno(
+            "Удалить общую задачу",
+            f"Удалить общую задачу «{ttl}»?\n\nСами карточки задач останутся в реестре нетронутыми.",
+            parent=self,
+        ):
+            return
+        try:
+            gid_del = self.group_id
+            self.parent_app.db.delete_link_group(gid_del)
+            if self.parent_app.active_link_group_id == gid_del:
+                self.parent_app.active_link_group_id = None
+                self.parent_app.active_link_group_label = ""
+            cb = self.on_saved
+            self._close()
+            self.parent_app._refresh_links_visuals(reload_list=True)
+            if callable(cb):
+                cb(None)
+            self.parent_app._set_status(f"Общая задача «{ttl}» удалена (карточки дел сохранены).")
+        except Exception as exc:
+            messagebox.showwarning("Удаление общей задачи", str(exc), parent=self)
+
+    def _save(self) -> None:
+        new_title = self.entry_title.get().strip()
+        if not new_title:
+            messagebox.showwarning("Проверка данных", "Укажите заголовок общей задачи.", parent=self)
+            self.entry_title.focus_set()
+            return
+        new_basis = self.txt_basis.get("1.0", "end-1c").strip()
+        sel_ids = sorted(self._selected_ids)
+        try:
+            if self.group_id is None:
+                saved_gid = self.parent_app.db.create_link_group(
+                    title=new_title, basis=new_basis, task_ids=sel_ids, color_idx=self._color_idx
+                )
+            else:
+                self.parent_app.db.update_link_group(
+                    group_id=self.group_id, title=new_title, basis=new_basis,
+                    task_ids=sel_ids, color_idx=self._color_idx,
+                )
+                saved_gid = self.group_id
+                if self.parent_app.active_link_group_id == saved_gid:
+                    self.parent_app.active_link_group_label = new_title
+            cb = self.on_saved
+            self._close()
+            self.parent_app._refresh_links_visuals(reload_list=(self.parent_app.active_link_group_id is not None))
+            if callable(cb):
+                cb(saved_gid)
+            self.parent_app._set_status(f"Общая задача «{new_title}» сохранена (карточек: {len(sel_ids)}).")
+        except Exception as exc:
+            messagebox.showwarning("Общая задача", str(exc), parent=self)
+
+
+class TaskGroupsPickerDialog(ctk.CTkToplevel):
+    """
+    Выбор общих задач (массивов) для конкретной карточки дела (многие-ко-многим, v6.9):
+    одна карточка может быть отмечена сразу в нескольких общих задачах + кнопка «+ Новая общая задача».
+    """
 
     def __init__(self, parent: "LegalPlannerApp", source_task_id: int) -> None:
         super().__init__(parent)
         self.parent_app = parent
         self.source_task_id = int(source_task_id)
-        already = {int(x["id"]) for x in parent.db.get_linked_tasks(self.source_task_id)}
-        already.add(self.source_task_id)
-        self._candidates = [t for t in parent.db.get_tasks(hide_completed=False) if int(t["id"]) not in already]
+        task_obj = parent.db.get_task_by_id(self.source_task_id)
+        self._task_title = task_obj["title"] if task_obj else f"Задача #{self.source_task_id}"
+        self._selected_gids: set[int] = {
+            int(g["id"]) for g in parent.db.get_groups_for_task(self.source_task_id)
+        }
+        self._check_vars: dict[int, tk.BooleanVar] = {}
 
-        self.title(f"Связать задачу #{self.source_task_id} с другим делом")
-        self.geometry("620x480")
-        self.minsize(520, 400)
+        self.title(f"Общие задачи для дела #{self.source_task_id}")
+        self.geometry("600x500")
+        self.minsize(500, 420)
         self.transient(parent)
         self.grab_set()
         apply_window_icon(self)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<Control-Return>", lambda _e: self._save())
         _bind_dialog_ru_hotkeys(self)
 
         self._build_ui()
-        self._render_list()
+        self._render_groups()
         self.update_idletasks()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        self.geometry(f"620x480+{max(20, px + (pw - 620) // 2)}+{max(20, py + (ph - 480) // 2)}")
-        self.after(25, lambda: _safe_focus_dialog(self, self.entry_q))
+        self.geometry(f"600x500+{max(20, px + (pw - 600) // 2)}+{max(20, py + (ph - 500) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close(self) -> None:
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        if self.winfo_exists():
+            self.destroy()
 
     def _build_ui(self) -> None:
         palette = self.parent_app._get_palette()
@@ -17748,87 +18477,423 @@ class LinkTaskDialog(ctk.CTkToplevel):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
-        top.grid_columnconfigure(0, weight=1)
-
-        self.var_q = tk.StringVar()
-        self.entry_q = ctk.CTkEntry(
-            top, textvariable=self.var_q, height=32, fg_color=INPUT_BG, border_color=INPUT_BORDER,
-            placeholder_text="Найти задачу по #ID, наименованию или контрагенту..."
+        head = ctk.CTkFrame(
+            self, corner_radius=9, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
         )
-        self.entry_q.grid(row=0, column=0, sticky="ew")
-        self.parent_app._bind_context_menu(self.entry_q)
-        self.var_q.trace_add("write", lambda *_a: self._render_list())
+        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        head.grid_columnconfigure(0, weight=1)
 
-        self.scroll_cand = SmoothScrollableFrame(
+        t_sh = self._task_title if len(self._task_title) <= 78 else self._task_title[:75].rstrip() + "…"
+        ctk.CTkLabel(
+            head,
+            text=f"Дело #{self.source_task_id}: {t_sh}",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=palette["label_fg"], anchor="w", justify="left", wraplength=540,
+        ).grid(row=0, column=0, sticky="ew", padx=10, pady=(7, 2))
+        ctk.CTkLabel(
+            head,
+            text="Отметьте общие задачи (массивы), в которые входит это дело (можно выбрать несколько):",
+            font=ctk.CTkFont(size=11),
+            text_color=palette["muted_text"], anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 7))
+
+        self.scroll_groups = SmoothScrollableFrame(
             self, corner_radius=10, border_width=1,
-            fg_color=palette["scroll_bg"], border_color=palette["surface_border"]
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
         )
-        self.scroll_cand.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
-        self.scroll_cand.grid_columnconfigure(0, weight=1)
+        self.scroll_groups.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_groups.grid_columnconfigure(0, weight=1)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid_columnconfigure(1, weight=1)
 
         ctk.CTkButton(
-            self, text="Закрыть", width=96, height=30,
+            foot, text="+ Новая общая задача", image=get_ui_icon("plus", "teal", 14), compound="left",
+            width=182, height=32, corner_radius=8, border_width=1,
+            border_color=("#9acbd2", "#2b505d"),
+            fg_color=("#e5f4f6", "#15282f"), hover_color=("#d0ebef", "#1d3740"),
+            text_color=("#0e7490", "#67e8f9"), font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._create_new_group,
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            foot, text="Применить (Ctrl+Enter)", width=176, height=32, corner_radius=8,
+            fg_color=("#2563eb", "#1d4ed8"), hover_color=("#1d4ed8", "#2563eb"),
+            text_color="#ffffff", font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save,
+        ).grid(row=0, column=2, sticky="e", padx=(0, 6))
+
+        ctk.CTkButton(
+            foot, text="Отмена", width=86, height=32, corner_radius=8,
             fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
-            text_color=("#0f172a", "#f8fafc"), command=self.destroy
-        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+            text_color=("#0f172a", "#f8fafc"), font=ctk.CTkFont(size=12),
+            command=self._close,
+        ).grid(row=0, column=3, sticky="e")
 
-    def _render_list(self) -> None:
-        for ch in self.scroll_cand.winfo_children():
+    def _create_new_group(self) -> None:
+        def _after_created(new_gid: Optional[int]) -> None:
+            if new_gid is not None:
+                self._selected_gids.add(int(new_gid))
+            if self.winfo_exists():
+                self._render_groups()
+
+        LinkGroupEditDialog(
+            self.parent_app,
+            group_id=None,
+            preselect_task_ids=[self.source_task_id],
+            on_saved=_after_created,
+            owner=self,
+        )
+
+    def _render_groups(self) -> None:
+        for ch in self.scroll_groups.winfo_children():
             ch.destroy()
+        self._check_vars.clear()
         palette = self.parent_app._get_palette()
-        q = self.var_q.get().strip().casefold()
-        shown = []
-        for t in self._candidates:
-            hay = f"#{t['id']} {t['title']} {t.get('entity_ref', '')} {t['category']}".casefold()
-            if not q or q in hay:
-                shown.append(t)
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
+        f11b = self.parent_app._ui_fonts.get("f11b") or ("Segoe UI", 10, "bold")
+        f10 = self.parent_app._ui_fonts.get("f10") or ("Segoe UI", 9)
 
-        if not shown:
-            ctk.CTkLabel(
-                self.scroll_cand, text="Подходящих задач для связи не найдено.",
-                text_color=palette["muted_text"]
-            ).grid(row=0, column=0, pady=28)
+        groups = self.parent_app.db.get_link_groups()
+        if not groups:
+            tk.Label(
+                self.scroll_groups,
+                text="Общих задач пока нет.\nНажмите «+ Новая общая задача», чтобы создать первую связку.",
+                bg=palette["scroll_bg"], fg=palette["muted_text"], font=f10, justify="center", pady=32,
+            ).grid(row=0, column=0)
+            self.scroll_groups.sync_layout(reset_scroll=True)
             return
 
-        for idx, t in enumerate(shown[:60]):
-            box = ctk.CTkFrame(
-                self.scroll_cand, corner_radius=8, border_width=1,
-                fg_color=palette["item_bg"], border_color=palette["item_border"], cursor="hand2"
+        for idx, g in enumerate(groups):
+            gid = int(g["id"])
+            lpal = pal_list[int(g["color_idx"]) % len(pal_list)]
+            is_chk = gid in self._selected_gids
+            r_bg = lpal["pill_bg"] if is_chk else palette["item_bg"]
+            r_bd = lpal["active"] if is_chk else palette["item_border"]
+
+            box = tk.Frame(
+                self.scroll_groups, bg=r_bg, bd=0,
+                highlightthickness=1, highlightbackground=r_bd, highlightcolor=r_bd,
+                cursor="hand2",
             )
             box.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 5))
-            box.grid_columnconfigure(0, weight=1)
+            box.grid_columnconfigure(2, weight=1)
 
-            l1 = ctk.CTkLabel(
-                box, text=f"#{t['id']}  •  {t['title']}", font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=palette["item_bg"], text_color=palette["label_fg"], anchor="w", justify="left", wraplength=540
+            tk.Frame(box, width=5, bg=lpal["active"], bd=0, highlightthickness=0).grid(
+                row=0, column=0, rowspan=2, sticky="ns", padx=(0, 6)
             )
-            l1.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 1))
 
-            l2 = ctk.CTkLabel(
-                box, text=f"{t['status']}  •  {t['category']}" + (f"  •  {t['entity_ref']}" if t.get("entity_ref") else ""),
-                font=ctk.CTkFont(size=10), fg_color=palette["item_bg"], text_color=palette["muted_text"], anchor="w"
+            cvar = tk.BooleanVar(value=is_chk)
+            self._check_vars[gid] = cvar
+
+            def _toggle_g(g_id: int = gid, v_i: tk.BooleanVar = cvar, b_w: tk.Frame = box, lp: dict[str, str] = lpal) -> None:
+                if v_i.get():
+                    self._selected_gids.add(g_id)
+                else:
+                    self._selected_gids.discard(g_id)
+                nbg = lp["pill_bg"] if v_i.get() else palette["item_bg"]
+                nbd = lp["active"] if v_i.get() else palette["item_border"]
+                if b_w.winfo_exists():
+                    b_w.configure(bg=nbg, highlightbackground=nbd, highlightcolor=nbd)
+                    for sub_w in b_w.winfo_children():
+                        if isinstance(sub_w, tk.Frame) and sub_w.cget("bg") == lp["active"]:
+                            continue
+                        set_sbg = getattr(sub_w, "lp_set_surface_bg", None)
+                        if callable(set_sbg):
+                            set_sbg(nbg)
+                        else:
+                            try:
+                                sub_w.configure(bg=nbg)
+                            except tk.TclError:
+                                pass
+
+            chk = make_pil_rounded_checkbox(
+                box, variable=cvar, surface_bg=r_bg,
+                accent_hex=lpal["active"], is_dark=is_dark, size=20,
+                command=_toggle_g,
             )
-            l2.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+            chk.grid(row=0, column=1, rowspan=2, padx=(2, 6), pady=7, sticky="n")
 
-            for w in (box, l1, l2):
-                w.bind("<Button-1>", lambda _e, tid=int(t["id"]): self._pick(tid))
+            g_title = g["title"] or f"Общая задача #{gid}"
+            l1 = tk.Label(
+                box, text=f"{g_title}  ({g['tasks_count']} дел)", font=f11b,
+                bg=r_bg, fg=lpal["pill_fg"] if is_chk else palette["label_fg"],
+                anchor="w", justify="left", wraplength=430, bd=0, highlightthickness=0, cursor="hand2",
+            )
+            l1.grid(row=0, column=2, sticky="ew", padx=(0, 8), pady=(6, 1))
 
-        self.scroll_cand.sync_layout(reset_scroll=True)
+            sub_t = g["basis"] if g.get("basis") else ("Дела: " + ", ".join(f"#{x}" for x in g["task_ids"][:8]) if g["task_ids"] else "Пустая общая задача")
+            l2 = tk.Label(
+                box, text=sub_t if len(sub_t) <= 92 else sub_t[:89].rstrip() + "…", font=f10,
+                bg=r_bg, fg=palette["muted_text"], anchor="w", bd=0, highlightthickness=0, cursor="hand2",
+            )
+            l2.grid(row=1, column=2, sticky="ew", padx=(0, 8), pady=(0, 6))
 
-    def _pick(self, target_id: int) -> None:
+            def _click_box(_e: tk.Event, v_i: tk.BooleanVar = cvar, cb_fn=_toggle_g) -> str:
+                v_i.set(not bool(v_i.get()))
+                cb_fn()
+                return "break"
+
+            for w_c in (box, l1, l2):
+                w_c.bind("<Button-1>", _click_box)
+
+        self.scroll_groups.sync_layout(reset_scroll=True)
+
+    def _save(self) -> None:
         try:
-            self.parent_app.db.add_task_link(self.source_task_id, target_id)
-            self.destroy()
-            self.parent_app._refresh_links_visuals()
+            self.parent_app.db.set_task_groups_for_task(self.source_task_id, sorted(self._selected_gids))
+            cnt = len(self._selected_gids)
+            self._close()
+            self.parent_app._refresh_links_visuals(reload_list=(self.parent_app.active_link_group_id is not None))
             self.parent_app._dirty_tabs.add(self.parent_app.TAB_LOGS)
             l_cnt = self.parent_app.db.get_logs_count(self.source_task_id)
             self.parent_app._update_tab_badge(self.parent_app.TAB_LOGS, f"({l_cnt})" if l_cnt > 0 else "")
-            self.parent_app._set_status(f"Дело #{self.source_task_id} связано с делом #{target_id}.")
+            self.parent_app._set_status(f"Для дела #{self.source_task_id} обновлено участие в общих задачах ({cnt}).")
         except Exception as exc:
-            messagebox.showwarning("Связанные дела", str(exc), parent=self)
+            messagebox.showwarning("Общие задачи", str(exc), parent=self)
 
+
+class LinkTaskDialog(TaskGroupsPickerDialog):
+    """Алиас обратной совместимости — открывает выбор общих задач для карточки."""
+
+
+class LinkGroupsManagerDialog(ctk.CTkToplevel):
+    """
+    Диспетчер «Общие задачи / Связки» (v6.9):
+      - Быстрая фильтрация реестра: Все дела / Только в общих задачах / Отдельные дела (без связок);
+      - Создание новой общей задачи с набором карточек галочками;
+      - Фильтрация реестра, редактирование состава и удаление любой общей задачи.
+    """
+
+    def __init__(self, parent: "LegalPlannerApp") -> None:
+        super().__init__(parent)
+        self.parent_app = parent
+        self.title("Общие задачи (массивы связок)")
+        self.geometry("680x540")
+        self.minsize(560, 440)
+        self.transient(parent)
+        self.grab_set()
+        apply_window_icon(self)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda _e: self._close())
+        _bind_dialog_ru_hotkeys(self)
+
+        self._build_ui()
+        self._render_list()
+        self.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        self.geometry(f"680x540+{max(20, px + (pw - 680) // 2)}+{max(20, py + (ph - 540) // 2)}")
+        self.after(25, lambda: _safe_focus_dialog(self))
+
+    def _close(self) -> None:
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        if self.winfo_exists():
+            self.destroy()
+
+    def _build_ui(self) -> None:
+        palette = self.parent_app._get_palette()
+        self.configure(fg_color=palette["app_bg"])
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["surface_bg"], border_color=palette["surface_border"],
+        )
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
+        top.grid_columnconfigure(3, weight=1)
+
+        cur_lg = self.parent_app.active_link_group_id
+
+        def _qflt(val: Optional[int], lbl: str) -> None:
+            self.parent_app._set_link_group_filter(val, lbl)
+            self._close()
+
+        ctk.CTkButton(
+            top, text="Все дела", width=88, height=28, corner_radius=7, border_width=1,
+            fg_color=("#2563eb", "#1d4ed8") if cur_lg is None else ("#ffffff", "#1c2432"),
+            hover_color=("#1d4ed8", "#2563eb") if cur_lg is None else ("#dbeafe", "#263247"),
+            border_color=("#1d4ed8", "#60a5fa") if cur_lg is None else ("#94a3b8", "#334155"),
+            text_color="#ffffff" if cur_lg is None else ("#0f172a", "#e2e8f0"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: _qflt(None, ""),
+        ).grid(row=0, column=0, padx=(10, 5), pady=8)
+
+        ctk.CTkButton(
+            top, text="Отдельные (без связок)", width=164, height=28, corner_radius=7, border_width=1,
+            fg_color=("#475569", "#64748b") if cur_lg == -1 else ("#ffffff", "#1c2432"),
+            hover_color=("#334155", "#475569") if cur_lg == -1 else ("#e2e8f0", "#263247"),
+            border_color=("#334155", "#94a3b8") if cur_lg == -1 else ("#94a3b8", "#334155"),
+            text_color="#ffffff" if cur_lg == -1 else ("#0f172a", "#e2e8f0"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: _qflt(-1, "Отдельные дела (без связок)"),
+        ).grid(row=0, column=1, padx=(0, 5), pady=8)
+
+        ctk.CTkButton(
+            top, text="В общих задачах", width=134, height=28, corner_radius=7, border_width=1,
+            fg_color=("#0e7490", "#0284c7") if cur_lg == -2 else ("#ffffff", "#1c2432"),
+            hover_color=("#0b5e75", "#0369a1") if cur_lg == -2 else ("#d0ebef", "#1d3740"),
+            border_color=("#0e7490", "#22d3ee") if cur_lg == -2 else ("#94a3b8", "#334155"),
+            text_color="#ffffff" if cur_lg == -2 else ("#0f172a", "#e2e8f0"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: _qflt(-2, "Все дела в общих задачах"),
+        ).grid(row=0, column=2, padx=(0, 8), pady=8)
+
+        ctk.CTkButton(
+            top, text="+ Новая общая задача", image=get_ui_icon("plus", "white", 14), compound="left",
+            width=176, height=28, corner_radius=7,
+            fg_color=("#1e824c", "#1b5e3c"), hover_color=("#166c3e", "#22744a"),
+            text_color="#ffffff", font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._new_group,
+        ).grid(row=0, column=4, sticky="e", padx=(0, 10), pady=8)
+
+        self.scroll_list = SmoothScrollableFrame(
+            self, corner_radius=10, border_width=1,
+            fg_color=palette["scroll_bg"], border_color=palette["surface_border"],
+        )
+        self.scroll_list.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.scroll_list.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            self, text="Закрыть", width=96, height=30, corner_radius=8,
+            fg_color=("#cbd5e1", "#3b4252"), hover_color=("#94a3b8", "#4c566a"),
+            text_color=("#0f172a", "#f8fafc"), command=self._close,
+        ).grid(row=2, column=0, sticky="e", padx=12, pady=(0, 10))
+
+    def _new_group(self) -> None:
+        LinkGroupEditDialog(
+            self.parent_app, group_id=None,
+            on_saved=lambda _gid: self._render_list() if self.winfo_exists() else None,
+            owner=self,
+        )
+
+    def _edit_group(self, gid: int) -> None:
+        LinkGroupEditDialog(
+            self.parent_app, group_id=gid,
+            on_saved=lambda _gid: self._render_list() if self.winfo_exists() else None,
+            owner=self,
+        )
+
+    def _delete_group(self, gid: int, title: str) -> None:
+        if not messagebox.askyesno(
+            "Удалить общую задачу",
+            f"Удалить общую задачу «{title}»?\nКарточки дел останутся в реестре.",
+            parent=self,
+        ):
+            return
+        self.parent_app.db.delete_link_group(gid)
+        if self.parent_app.active_link_group_id == gid:
+            self.parent_app.active_link_group_id = None
+            self.parent_app.active_link_group_label = ""
+        self.parent_app._refresh_links_visuals(reload_list=True)
+        self._render_list()
+
+    def _render_list(self) -> None:
+        for ch in self.scroll_list.winfo_children():
+            ch.destroy()
+        palette = self.parent_app._get_palette()
+        is_dark = self.parent_app.appearance_mode == "Dark"
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
+        f12b = self.parent_app._ui_fonts.get("f12b") or ("Segoe UI", 11, "bold")
+        f10 = self.parent_app._ui_fonts.get("f10") or ("Segoe UI", 9)
+
+        groups = self.parent_app.db.get_link_groups()
+        if not groups:
+            tk.Label(
+                self.scroll_list,
+                text="Общие задачи ещё не созданы.\nНажмите «+ Новая общая задача», чтобы объединить нужные карточки.",
+                bg=palette["scroll_bg"], fg=palette["muted_text"], font=f10, justify="center", pady=36,
+            ).grid(row=0, column=0)
+            self.scroll_list.sync_layout(reset_scroll=True)
+            return
+
+        for idx, g in enumerate(groups):
+            gid = int(g["id"])
+            lpal = pal_list[int(g["color_idx"]) % len(pal_list)]
+            is_act = (self.parent_app.active_link_group_id == gid)
+            c_bg = lpal["pill_bg"] if is_act else palette["item_bg"]
+            c_bd = lpal["active"] if is_act else palette["item_border"]
+
+            card = tk.Frame(
+                self.scroll_list, bg=c_bg, bd=0,
+                highlightthickness=2 if is_act else 1, highlightbackground=c_bd, highlightcolor=c_bd,
+            )
+            card.grid(row=idx, column=0, sticky="ew", padx=2, pady=(0, 6))
+            card.grid_columnconfigure(1, weight=1)
+
+            tk.Frame(card, width=6, bg=lpal["active"], bd=0, highlightthickness=0).grid(
+                row=0, column=0, rowspan=2, sticky="ns", padx=(0, 8)
+            )
+
+            g_ttl = g["title"] or f"Общая задача #{gid}"
+            tk.Label(
+                card, text=f"{g_ttl}  •  {g['tasks_count']} дел (акт.: {g['active_count']})",
+                font=f12b, bg=c_bg, fg=lpal["pill_fg"] if is_act else palette["label_fg"],
+                anchor="w", justify="left", wraplength=390, bd=0, highlightthickness=0,
+            ).grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(7, 2))
+
+            ids_s = ", ".join(f"#{x}" for x in g["task_ids"][:8]) + ("…" if len(g["task_ids"]) > 8 else "")
+            sub_txt = (g["basis"] + "  •  " if g.get("basis") else "") + (f"Дела: {ids_s}" if ids_s else "Нет карточек")
+            tk.Label(
+                card, text=sub_txt if len(sub_txt) <= 105 else sub_txt[:102].rstrip() + "…",
+                font=f10, bg=c_bg, fg=palette["muted_text"], anchor="w", justify="left",
+                bd=0, highlightthickness=0,
+            ).grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=(0, 7))
+
+            acts = tk.Frame(card, bg=c_bg, bd=0, highlightthickness=0)
+            acts.grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8), pady=6)
+
+            def _apply_flt(g_id: int = gid, ttl: str = g_ttl) -> None:
+                if self.parent_app.active_link_group_id == g_id:
+                    self.parent_app._set_link_group_filter(None, "")
+                else:
+                    self.parent_app._set_link_group_filter(g_id, ttl)
+                self._close()
+
+            btn_f = make_pil_rounded_btn(
+                acts, width=82, height=26, radius=6,
+                text="Снять" if is_act else "Фильтр",
+                icon_kind="close" if is_act else "focus",
+                icon_tone="white" if is_act else "blue", icon_size=13,
+                bg=lpal["active"] if is_act else ("#e8f1fc", "#172438"),
+                hover_bg=lpal["active"] if is_act else ("#d5e6fa", "#1e314d"),
+                border_color=lpal["active"] if is_act else ("#9ebce4", "#304a6e"),
+                fg="#ffffff" if is_act else ("#1e40af", "#93c5fd"),
+                surface_bg=c_bg, is_dark=is_dark, font_size=11, bold=True,
+                command=_apply_flt,
+            )
+            btn_f.pack(side="left", padx=(0, 4))
+
+            btn_e = make_pil_rounded_btn(
+                acts, width=30, height=26, radius=6,
+                icon_kind="edit", icon_tone="slate", icon_size=14,
+                bg=("#ffffff", "#263247"), hover_bg=("#dbeafe", "#334155"),
+                border_color=("#94a3b8", "#475569"), fg=("#1e293b", "#e2e8f0"),
+                surface_bg=c_bg, is_dark=is_dark,
+                command=lambda g_id=gid: self._edit_group(g_id),
+            )
+            btn_e.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn_e, "Редактировать общую задачу и состав карточек")
+
+            btn_d = make_pil_rounded_btn(
+                acts, width=30, height=26, radius=6,
+                icon_kind="trash", icon_tone="red", icon_size=14,
+                bg=("#fef2f2", "#3b1720"), hover_bg=("#fee2e2", "#4a1e2b"),
+                border_color=("#fecaca", "#7f1d1d"), fg="#ef4444",
+                surface_bg=c_bg, is_dark=is_dark,
+                command=lambda g_id=gid, ttl=g_ttl: self._delete_group(g_id, ttl),
+            )
+            btn_d.pack(side="left")
+            attach_tooltip(btn_d, "Удалить общую задачу (карточки дел не удаляются)")
+
+        self.scroll_list.sync_layout(reset_scroll=True)
 
 # =============================================================================
 # Визуальный «Календарь дел и промежуточных сроков» в пастельном дизайн-коде (v4.0)
@@ -28538,6 +29603,7 @@ class LegalPlannerApp(ctk.CTk):
         )
         self.bind("<Unmap>", self._on_app_unmap, add="+")
         self.bind("<Map>", self._on_app_map, add="+")
+        self.bind_all("<Unmap>", self._on_any_toplevel_unmap, add="+")
         self.bind("<Configure>", self._on_app_configure, add="+")
         self.bind("<FocusIn>", self._on_app_focus_in, add="+")
         self.bind("<Activate>", self._on_app_focus_in, add="+")
@@ -28554,6 +29620,8 @@ class LegalPlannerApp(ctk.CTk):
         self._suppress_search_trace: bool = False
         self._focus_icons: dict[str, Any] = {}
         self._active_sync_dialog: Optional[PortableSyncDialog] = None
+        self._minimized_modal_dialogs: list[tuple[tk.Toplevel, bool]] = []
+        self._minimize_check_after_id: Optional[str] = None
         self._pin_locked: bool = self.db.is_app_lock_enabled()
         self.sort_column: str = "updated_at"
         self.sort_reverse: bool = True
@@ -28564,11 +29632,18 @@ class LegalPlannerApp(ctk.CTk):
         self._displayed_tasks_by_id: dict[int, dict[str, Any]] = {}
         self._selected_card_id: Optional[int] = None
         self._task_links_map: dict[int, list[int]] = {}
+        self._task_groups_by_id: dict[int, dict[str, Any]] = {}
+        self._task_groups_by_task: dict[int, list[dict[str, Any]]] = {}
         self._task_link_cluster_color: dict[int, int] = {}
         self._visible_link_groups: list[dict[str, Any]] = []
+        self._link_group_banners: dict[int, tk.Frame] = {}
         self._link_rail_canvas: Optional[tk.Canvas] = None
         self._link_rail_width: int = 0
         self._link_rail_redraw_after_id: Optional[str] = None
+        self._rail_tooltip_win: Optional[tk.Toplevel] = None
+        self._rail_tooltip_text: str = ""
+        self.active_link_group_id: Optional[int] = None
+        self.active_link_group_label: str = ""
         self._cards_dirty: bool = True
         self._table_dirty: bool = True
         self._dirty_tabs: set[str] = set()
@@ -30029,14 +31104,36 @@ class LegalPlannerApp(ctk.CTk):
             "Таблица",
             "Табличный вид реестра\nОтображать дела в виде многострочной таблицы с сортировкой по колонкам",
         )
-        self.seg_registry_view.grid(row=0, column=2, sticky="e", padx=(0, 8))
+        self.seg_registry_view.grid(row=0, column=2, sticky="e", padx=(0, 6))
+
+        self.btn_link_groups = ctk.CTkButton(
+            header_row,
+            text="Связки",
+            image=get_ui_icon("link", "teal", 14),
+            compound="left",
+            width=84,
+            height=28,
+            corner_radius=7,
+            border_width=1,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#e5f4f6", "#15282f"),
+            hover_color=("#d0ebef", "#1d3740"),
+            border_color=("#9acbd2", "#2b505d"),
+            text_color=("#0e7490", "#67e8f9"),
+            command=self._open_link_groups_manager,
+        )
+        self.btn_link_groups.grid(row=0, column=3, sticky="e", padx=(0, 6))
+        attach_tooltip(
+            self.btn_link_groups,
+            "Общие задачи (массивы связок)\nСоздать общую задачу, выбрать карточки галочками или отфильтровать отдельные дела без связок",
+        )
 
         self.btn_renumber_ids = ctk.CTkButton(
             header_row,
-            text="Нумерация 1..N",
+            text="1..N",
             image=get_ui_icon("number", "slate", 13),
             compound="left",
-            width=128,
+            width=64,
             height=28,
             corner_radius=7,
             border_width=1,
@@ -30047,7 +31144,7 @@ class LegalPlannerApp(ctk.CTk):
             text_color=("#0f172a", "#cbd5e1"),
             command=self._renumber_all_tasks,
         )
-        self.btn_renumber_ids.grid(row=0, column=3, sticky="e")
+        self.btn_renumber_ids.grid(row=0, column=4, sticky="e")
         attach_tooltip(
             self.btn_renumber_ids,
             "Устранить пропуски в нумерации (1..N)\nПеренумеровать все задачи по порядку без пробелов с перепривязкой вложений и связей",
@@ -30974,7 +32071,7 @@ class LegalPlannerApp(ctk.CTk):
 
         _lnk_ic = get_tk_icon("link", "teal", 13, _init_dark)
         _lnk_kw: dict[str, Any] = {
-            "text": " Связи:", "font": self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
+            "text": " Связки:", "font": self._ui_fonts.get("f10b") or ("Segoe UI", 9, "bold"),
             "bg": _init_sbg, "fg": self._get_palette()["muted_text"], "bd": 0, "highlightthickness": 0,
         }
         if _lnk_ic is not None:
@@ -30993,7 +32090,7 @@ class LegalPlannerApp(ctk.CTk):
 
         self.btn_add_link = make_pil_rounded_btn(
             self.linked_tasks_bar, width=88, height=24, radius=6,
-            text="Связать", icon_kind="link", icon_tone="teal", icon_size=12,
+            text="В связки", icon_kind="link", icon_tone="teal", icon_size=13,
             bg=("#e5f4f6", "#15282f"), hover_bg=("#d0ebef", "#1d3740"),
             border_color=("#9acbd2", "#2b505d"), fg=("#0e7490", "#67e8f9"),
             surface_bg=_init_sbg, is_dark=_init_dark, font_size=11, bold=True,
@@ -32118,9 +33215,146 @@ class LegalPlannerApp(ctk.CTk):
         if ov is not None:
             ov.schedule_sync_geometry()
 
+    def _collect_managed_modal_dialogs(self) -> list[tk.Toplevel]:
+        """Собирает все открытые дочерние Toplevel-диалоги (кроме оверлея, подсказок и PortableSyncDialog)."""
+        ov_win = getattr(getattr(self, "festive_overlay", None), "_win", None)
+        sync_dlg = getattr(self, "_active_sync_dialog", None)
+        found: list[tk.Toplevel] = []
+        seen: set[int] = set()
+
+        def _walk(parent_w: tk.Misc) -> None:
+            try:
+                children = parent_w.winfo_children()
+            except tk.TclError:
+                return
+            for ch in children:
+                if isinstance(ch, tk.Toplevel):
+                    if id(ch) in seen or ch is ov_win or ch is sync_dlg:
+                        continue
+                    try:
+                        if not ch.winfo_exists():
+                            continue
+                        if ch.wm_overrideredirect():
+                            continue
+                        if ch.wm_state() == "withdrawn":
+                            continue
+                    except tk.TclError:
+                        continue
+                    seen.add(id(ch))
+                    found.append(ch)
+                    _walk(ch)
+
+        _walk(self)
+        return found
+
+    def _hide_modals_for_minimize(self) -> None:
+        """
+        При сворачивании главного окна в Windows снимает Tk modal grab и скрывает transient-диалоги,
+        чтобы Windows не блокировала разворачивание приложения с панели задач (v6.9).
+        """
+        try:
+            grabbed = self.grab_current()
+        except tk.TclError:
+            grabbed = None
+
+        already_tracked = {id(d) for d, _g in self._minimized_modal_dialogs}
+        for dlg in self._collect_managed_modal_dialogs():
+            if id(dlg) in already_tracked:
+                continue
+            had_grab = False
+            if grabbed is not None:
+                try:
+                    g_path = str(grabbed)
+                    d_path = str(dlg)
+                    had_grab = (grabbed is dlg) or (g_path == d_path) or g_path.startswith(d_path + ".")
+                except tk.TclError:
+                    had_grab = False
+            try:
+                dlg.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                dlg.withdraw()
+            except tk.TclError:
+                pass
+            self._minimized_modal_dialogs.append((dlg, had_grab))
+            already_tracked.add(id(dlg))
+
+        if grabbed is not None and grabbed is not getattr(self, "_active_sync_dialog", None):
+            try:
+                grabbed.grab_release()
+            except tk.TclError:
+                pass
+
+    def _restore_modals_after_minimize(self) -> None:
+        """Возвращает скрытые при сворачивании модальные диалоги поверх главного окна и восстанавливает grab."""
+        if not self._minimized_modal_dialogs:
+            return
+        try:
+            if self.wm_state() == "iconic":
+                return
+        except tk.TclError:
+            return
+        items = list(self._minimized_modal_dialogs)
+        self._minimized_modal_dialogs.clear()
+        restored: list[tuple[tk.Toplevel, bool]] = []
+        for dlg, had_grab in items:
+            try:
+                if not dlg.winfo_exists():
+                    continue
+                dlg.deiconify()
+                dlg.lift()
+                restored.append((dlg, had_grab))
+            except tk.TclError:
+                continue
+        if restored:
+            self.after(45, lambda snap=restored: self._regrab_restored_modals(snap))
+
+    def _regrab_restored_modals(self, restored: list[tuple[tk.Toplevel, bool]]) -> None:
+        try:
+            if not self.winfo_exists() or self.wm_state() == "iconic":
+                return
+        except tk.TclError:
+            return
+        top_grab_dlg: Optional[tk.Toplevel] = None
+        for dlg, had_grab in restored:
+            try:
+                if dlg.winfo_exists() and dlg.wm_state() != "withdrawn":
+                    dlg.lift()
+                    if had_grab:
+                        top_grab_dlg = dlg
+            except tk.TclError:
+                continue
+        if top_grab_dlg is not None:
+            try:
+                top_grab_dlg.lift()
+                top_grab_dlg.grab_set()
+                top_grab_dlg.focus_force()
+            except tk.TclError:
+                pass
+
+    def _on_any_toplevel_unmap(self, event: tk.Event) -> None:
+        """Страховка для Windows (Win+D / клик по панели задач): ловит Unmap дочернего диалога при сворачивании."""
+        w = getattr(event, "widget", None)
+        if not isinstance(w, tk.Toplevel) or w is self:
+            return
+        if self._minimize_check_after_id is not None:
+            return
+        self._minimize_check_after_id = self.after(15, self._check_root_minimized_with_modals)
+
+    def _check_root_minimized_with_modals(self) -> None:
+        self._minimize_check_after_id = None
+        try:
+            if self.winfo_exists() and self.wm_state() == "iconic":
+                self._hide_modals_for_minimize()
+        except tk.TclError:
+            pass
+
     def _on_app_focus_in(self, event: tk.Event) -> None:
         if event.widget is not self:
             return
+        if self._minimized_modal_dialogs:
+            self._restore_modals_after_minimize()
         ov = getattr(self, "festive_overlay", None)
         if ov is not None and ov.is_active:
             ov.schedule_ensure_zorder(30)
@@ -32134,6 +33368,7 @@ class LegalPlannerApp(ctk.CTk):
             is_min = False
         if not is_min:
             return
+        self._hide_modals_for_minimize()
         ov = getattr(self, "festive_overlay", None)
         if ov is not None:
             ov.pause()
@@ -32150,6 +33385,7 @@ class LegalPlannerApp(ctk.CTk):
             is_min = False
         if is_min:
             return
+        self._restore_modals_after_minimize()
         ov = getattr(self, "festive_overlay", None)
         if ov is not None:
             ov.resume()
@@ -33224,6 +34460,8 @@ class LegalPlannerApp(ctk.CTk):
 
     def _on_dashboard_card_click(self, filter_key: str) -> None:
         self._defer_festive_tick(120)
+        self.active_link_group_id = None
+        self.active_link_group_label = ""
         if self.active_dashboard_filter == filter_key:
             self.active_dashboard_filter = "all"
             if filter_key == "completed":
@@ -33449,6 +34687,8 @@ class LegalPlannerApp(ctk.CTk):
         self.seg_view_mode.set("Активные")
         self._apply_created_months_preset(None, refresh=False)
         self.active_dashboard_filter = "all"
+        self.active_link_group_id = None
+        self.active_link_group_label = ""
         self._apply_focus_button_style()
 
         palette = self._get_palette()
@@ -33641,6 +34881,10 @@ class LegalPlannerApp(ctk.CTk):
         effective_status = STATUS_IN_PROGRESS if self.focus_mode else self.var_filter_status.get()
         dashboard_filter = "completed" if in_completed_view else self.active_dashboard_filter
         self._reload_task_links_cache()
+        if self.active_link_group_id is not None and self.active_link_group_id > 0:
+            if self.active_link_group_id not in self._task_groups_by_id:
+                self.active_link_group_id = None
+                self.active_link_group_label = ""
         self.displayed_tasks = self.db.get_tasks(
             search_query=self.var_search.get(),
             category=self.var_filter_cat.get(),
@@ -33650,9 +34894,11 @@ class LegalPlannerApp(ctk.CTk):
             dashboard_filter=dashboard_filter,
             created_from=created_from_iso,
             created_to=created_to_iso,
+            link_group_id=self.active_link_group_id,
         )
         for _t in self.displayed_tasks:
             _t["linked_ids"] = list(self._task_links_map.get(int(_t["id"]), ()))
+            _t["groups"] = list(self._task_groups_by_task.get(int(_t["id"]), ()))
         self._render_tree_rows(keep_selection_id=keep_selection_id, keep_scroll=keep_scroll)
 
     def _update_registry_header_labels(self) -> None:
@@ -33669,6 +34915,26 @@ class LegalPlannerApp(ctk.CTk):
             "postponed": "Срез: Отложена",
             "completed": "Срез: Выполнено",
         }
+        self._sync_link_groups_btn_visual()
+        if self.active_link_group_id is not None:
+            if self.active_link_group_id == -1:
+                hdr_t = f"Отдельные ({len(self.displayed_tasks)})"
+                sl_t = "Только без связок"
+            elif self.active_link_group_id == -2:
+                hdr_t = f"В связках ({len(self.displayed_tasks)})"
+                sl_t = "Только в общих задачах"
+            else:
+                g_cur = self._task_groups_by_id.get(self.active_link_group_id) or {}
+                lg_lbl = g_cur.get("title") or self.active_link_group_label or f"Общая задача #{self.active_link_group_id}"
+                lg_sh = lg_lbl if len(lg_lbl) <= 28 else lg_lbl[:26].rstrip() + "…"
+                hdr_t = f"Связка ({len(self.displayed_tasks)})"
+                sl_t = f"«{lg_sh}»"
+            extra_s = slice_names.get(self.active_dashboard_filter, "")
+            if extra_s:
+                sl_t = f"{sl_t} • {extra_s}"
+            self.lbl_table_header.configure(text=hdr_t)
+            self.lbl_active_slice.configure(text=sl_t, text_color=("#0e7490", "#22d3ee"))
+            return
         if self.focus_mode:
             self.lbl_table_header.configure(
                 text=f"Концентрация — В работе ({len(self.displayed_tasks)})"
@@ -33729,12 +34995,15 @@ class LegalPlannerApp(ctk.CTk):
                 )
 
                 st_cell_txt = wrap_tree_cell_text(task["status"], w_map.get("status", 108), max_lines=2)
-                t_links = self._task_links_map.get(int(task["id"]), [])
-                if t_links:
-                    l_short = ", ".join(f"#{lid}" for lid in t_links[:2])
-                    if len(t_links) > 2:
-                        l_short += f" +{len(t_links) - 2}"
-                    st_cell_txt = f"{st_cell_txt}\n🔗 {l_short}"
+                t_grps = self._task_groups_by_task.get(int(task["id"]), [])
+                if t_grps:
+                    g_lbls = [
+                        f"{(g['title'][:14].rstrip() + '…' if len(g['title']) > 16 else (g['title'] or ('#' + str(g['id']))))} ({g['tasks_count']})"
+                        for g in t_grps[:2]
+                    ]
+                    if len(t_grps) > 2:
+                        g_lbls.append(f"+{len(t_grps) - 2}")
+                    st_cell_txt = f"{st_cell_txt}\n🔗 {', '.join(g_lbls)}"
 
                 self.tree.insert(
                     "",
@@ -33952,83 +35221,181 @@ class LegalPlannerApp(ctk.CTk):
             pass
 
     def _reload_task_links_cache(self) -> None:
-        """Обновляет кеш связей между задачами и назначает стабильные цветовые кластеры."""
-        links_map = self.db.get_task_links_map()
-        self._task_links_map = links_map
-
-        # Выделяем связные компоненты (группы связанных дел) для стабильной цветовой маркировки
-        visited: set[int] = set()
-        components: list[list[int]] = []
-        for tid in sorted(links_map.keys()):
-            if tid in visited:
-                continue
-            comp: list[int] = []
-            stack = [tid]
-            visited.add(tid)
-            while stack:
-                cur = stack.pop()
-                comp.append(cur)
-                for nb in links_map.get(cur, ()):
-                    if nb not in visited:
-                        visited.add(nb)
-                        stack.append(nb)
-            comp.sort()
-            components.append(comp)
-        components.sort(key=lambda c: c[0])
-
+        """Обновляет кеш общих задач (многие-ко-многим, v6.9) за один SQL-проход."""
+        full = self.db.get_task_groups_full()
+        self._task_links_map = full["links_map"]
+        self._task_groups_by_id = full["groups"]
+        self._task_groups_by_task = full["task_groups"]
         cluster_colors: dict[int, int] = {}
-        for comp_idx, comp in enumerate(components):
-            color_idx = comp_idx % len(LINK_GROUP_PALETTES["Light"])
-            for tid in comp:
-                cluster_colors[tid] = color_idx
+        for tid, g_list in self._task_groups_by_task.items():
+            if g_list:
+                cluster_colors[tid] = int(g_list[0]["color_idx"]) % len(LINK_GROUP_PALETTES["Light"])
         self._task_link_cluster_color = cluster_colors
+        self._sync_link_groups_btn_visual()
+
+    def _sync_link_groups_btn_visual(self) -> None:
+        btn = getattr(self, "btn_link_groups", None)
+        if btn is None or not btn.winfo_exists():
+            return
+        cnt = len(self._task_groups_by_id)
+        is_flt = self.active_link_group_id is not None
+        lbl = f"Связки ({cnt})" if cnt > 0 else "Связки"
+        w_px = 98 if cnt > 0 else 82
+        if is_flt:
+            btn.configure(
+                text=lbl, width=w_px,
+                image=get_ui_icon("link", "white", 14),
+                fg_color=("#0e7490", "#0284c7"), hover_color=("#0b5e75", "#0369a1"),
+                border_color=("#0b5e75", "#22d3ee"), text_color="#ffffff",
+            )
+        else:
+            btn.configure(
+                text=lbl, width=w_px,
+                image=get_ui_icon("link", "teal", 14),
+                fg_color=("#e5f4f6", "#15282f"), hover_color=("#d0ebef", "#1d3740"),
+                border_color=("#9acbd2", "#2b505d"), text_color=("#0e7490", "#67e8f9"),
+            )
 
     def _get_link_group_style(self, task_id: int) -> dict[str, str]:
-        """Возвращает цветовую палитру связей (active/soft/pill_bg/pill_fg) для указанной задачи."""
+        """Возвращает цветовую палитру основной общей задачи для указанной карточки."""
         mode = "Dark" if self.appearance_mode == "Dark" else "Light"
         pal_list = LINK_GROUP_PALETTES[mode]
         c_idx = self._task_link_cluster_color.get(int(task_id), 0)
         return pal_list[c_idx % len(pal_list)]
 
+    def _get_group_palette_by_color_idx(self, color_idx: int) -> dict[str, str]:
+        mode = "Dark" if self.appearance_mode == "Dark" else "Light"
+        pal_list = LINK_GROUP_PALETTES[mode]
+        return pal_list[int(color_idx) % len(pal_list)]
+
+    def _format_link_group_tooltip(self, grp: dict[str, Any]) -> str:
+        """Формирует подробную всплывающую подсказку для плашки, бейджа и линии общей задачи (v6.9)."""
+        g_title = str(grp.get("title") or "").strip() or f"Общая задача #{grp.get('id', '')}"
+        g_basis = str(grp.get("basis") or "").strip()
+        all_sorted = sorted(grp.get("all_ids") or grp.get("task_ids") or ())
+        ids_txt = ", ".join(f"#{x}" for x in all_sorted)
+        lines = [f"Общая задача: «{g_title}» ({len(all_sorted)} дел)"]
+        if g_basis:
+            lines.append(f"Основание: {g_basis}")
+        if ids_txt:
+            lines.append(f"Дела в составе: {ids_txt}")
+        if grp.get("has_gap"):
+            lines.append("Карточки разделены другими делами — нажмите «Фильтр», чтобы показать только эту общую задачу")
+        elif grp.get("hidden_count", 0) > 0:
+            lines.append(f"Часть дел ({grp['hidden_count']}) скрыта текущими фильтрами (например, в «Выполненных»)")
+        lines.append("Двойной клик или кнопка ✎ — изменить название, основание и состав карточек")
+        return "\n".join(lines)
+
+    def _set_link_group_filter(self, group_id: Optional[int], label: str = "") -> None:
+        """Устанавливает фильтр реестра по общей задаче (>0), отдельным делам (-1), в связках (-2) или снимает (None)."""
+        self.active_link_group_id = group_id
+        self.active_link_group_label = (label or "").strip()
+        self._refresh_task_list(keep_selection_id=self.current_task_id, keep_scroll=False)
+        if group_id is None:
+            self._set_status("Фильтр по общим задачам снят — показаны все подходящие дела.")
+        elif group_id == -1:
+            self._set_status(f"Показаны отдельные дела вне общих задач ({len(self.displayed_tasks)}).")
+        elif group_id == -2:
+            self._set_status(f"Показаны только дела, входящие в общие задачи ({len(self.displayed_tasks)}).")
+        else:
+            g_obj = self._task_groups_by_id.get(group_id) or {}
+            tot_c = int(g_obj.get("tasks_count") or len(self.displayed_tasks))
+            shown_c = len(self.displayed_tasks)
+            extra = f" (ещё {tot_c - shown_c} скрыто фильтрами/разделом «Выполненные»)" if tot_c > shown_c else ""
+            self._set_status(f"Фильтр по общей задаче «{self.active_link_group_label}»: показано {shown_c} из {tot_c} дел{extra}.")
+
+    def _toggle_link_group_filter(self, group_id: int, label: str = "") -> None:
+        gid = int(group_id)
+        if self.active_link_group_id == gid:
+            self._set_link_group_filter(None, "")
+        else:
+            self._set_link_group_filter(gid, label)
+
+    def _open_link_group_edit_dialog(self, group_id: Optional[int], preselect_ids: Optional[list[int]] = None) -> None:
+        LinkGroupEditDialog(self, group_id=group_id, preselect_task_ids=preselect_ids)
+
+    def _open_link_groups_manager(self) -> None:
+        LinkGroupsManagerDialog(self)
+
+    def _show_rail_tooltip(self, event: tk.Event, text: str) -> None:
+        if not text:
+            self._hide_rail_tooltip()
+            return
+        try:
+            rx = int(getattr(event, "x_root", 0) or 0) + 14
+            ry = int(getattr(event, "y_root", 0) or 0) + 14
+            win = self._rail_tooltip_win
+            if win is not None and win.winfo_exists():
+                if self._rail_tooltip_text != text:
+                    lbl = getattr(win, "_lp_tip_lbl", None)
+                    if lbl is not None and lbl.winfo_exists():
+                        lbl.configure(text=text)
+                    self._rail_tooltip_text = text
+                win.geometry(f"+{rx}+{ry}")
+                return
+            win = tk.Toplevel(self)
+            win.wm_overrideredirect(True)
+            try:
+                win.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            is_dark = self.appearance_mode == "Dark"
+            bg = "#1e293b" if is_dark else "#0f172a"
+            fg = "#f8fafc"
+            bd = "#475569" if is_dark else "#334155"
+            frm = tk.Frame(win, bg=bg, highlightthickness=1, highlightbackground=bd, bd=0)
+            frm.pack()
+            lbl = tk.Label(
+                frm, text=text, justify="left", anchor="w", wraplength=340,
+                bg=bg, fg=fg, font=("Segoe UI", 9), padx=8, pady=5,
+            )
+            lbl.pack()
+            setattr(win, "_lp_tip_lbl", lbl)
+            win.geometry(f"+{rx}+{ry}")
+            self._rail_tooltip_win = win
+            self._rail_tooltip_text = text
+        except tk.TclError:
+            self._hide_rail_tooltip()
+
+    def _hide_rail_tooltip(self, _event: Optional[tk.Event] = None) -> None:
+        win = self._rail_tooltip_win
+        self._rail_tooltip_win = None
+        self._rail_tooltip_text = ""
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+
     def _compute_visible_link_groups(self) -> tuple[list[dict[str, Any]], int]:
-        """
-        Вычисляет видимые в текущем списке группы связанных карточек и распределяет их
-        по непересекающимся вертикальным дорожкам (lanes) на левой полосе связей.
-        Возвращает (groups, rail_width_px).
-        """
         pos_by_id = {int(t["id"]): idx for idx, t in enumerate(self.displayed_tasks)}
-        if not pos_by_id or not self._task_links_map:
+        if not pos_by_id or not self._task_groups_by_id:
             return [], 0
 
-        # Собираем связные компоненты, у которых в текущем списке видно >= 2 карточек
-        visited: set[int] = set()
         raw_groups: list[dict[str, Any]] = []
-        for tid in sorted(pos_by_id.keys()):
-            if tid in visited or tid not in self._task_links_map:
-                continue
-            comp: list[int] = []
-            stack = [tid]
-            visited.add(tid)
-            while stack:
-                cur = stack.pop()
-                comp.append(cur)
-                for nb in self._task_links_map.get(cur, ()):
-                    if nb not in visited:
-                        visited.add(nb)
-                        stack.append(nb)
-            vis_ids = sorted(
-                [x for x in comp if x in pos_by_id],
-                key=lambda x: pos_by_id[x],
-            )
-            if len(vis_ids) >= 2:
+        for gid, g_obj in self._task_groups_by_id.items():
+            all_ids = [int(x) for x in g_obj.get("task_ids", ())]
+            vis_ids = sorted([x for x in all_ids if x in pos_by_id], key=lambda x: pos_by_id[x])
+            min_vis = 1 if (self.active_link_group_id == gid) else 2
+            if len(vis_ids) >= min_vis:
                 indices = [pos_by_id[x] for x in vis_ids]
+                has_gap = (indices[-1] - indices[0] + 1) > len(vis_ids)
+                hidden_cnt = max(0, len(all_ids) - len(vis_ids))
                 raw_groups.append(
                     {
+                        "id": gid,
+                        "group_id": gid,
                         "task_ids": vis_ids,
-                        "all_ids": set(comp),
+                        "all_ids": set(all_ids),
                         "min_idx": indices[0],
                         "max_idx": indices[-1],
-                        "color_idx": self._task_link_cluster_color.get(vis_ids[0], 0),
+                        "color_idx": int(g_obj.get("color_idx", 0)) % len(LINK_GROUP_PALETTES["Light"]),
+                        "title": str(g_obj.get("title") or "").strip(),
+                        "basis": str(g_obj.get("basis") or "").strip(),
+                        "tasks_count": len(all_ids),
+                        "has_gap": has_gap,
+                        "hidden_count": hidden_cnt,
                         "lane": 0,
                     }
                 )
@@ -34036,8 +35403,7 @@ class LegalPlannerApp(ctk.CTk):
         if not raw_groups:
             return [], 0
 
-        # Жадное распределение по дорожкам, чтобы вертикальные скобки не накладывались
-        raw_groups.sort(key=lambda g: (g["min_idx"], g["max_idx"]))
+        raw_groups.sort(key=lambda g: (g["min_idx"], g["max_idx"], g["id"]))
         lane_ends: list[int] = []
         for grp in raw_groups:
             placed = False
@@ -34054,7 +35420,7 @@ class LegalPlannerApp(ctk.CTk):
         num_lanes = min(4, max(1, len(lane_ends)))
         for grp in raw_groups:
             grp["lane"] = grp["lane"] % num_lanes
-        rail_w = 18 + num_lanes * 10
+        rail_w = 20 + num_lanes * 11
         return raw_groups, rail_w
 
     def _schedule_link_rail_redraw(self, delay_ms: int = 25) -> None:
@@ -34066,8 +35432,8 @@ class LegalPlannerApp(ctk.CTk):
         self._link_rail_redraw_after_id = self.after(delay_ms, self._redraw_link_rail)
 
     def _redraw_link_rail(self) -> None:
-        """Отрисовывает графические цветные скобки и узлы связей слева от карточек в реестре."""
         self._link_rail_redraw_after_id = None
+        self._hide_rail_tooltip()
         rail = self._link_rail_canvas
         if rail is None or not rail.winfo_exists() or not self._visible_link_groups:
             return
@@ -34087,11 +35453,33 @@ class LegalPlannerApp(ctk.CTk):
         rail.configure(bg=scroll_bg)
         rail.delete("all")
 
-        # Определяем, какие группы сейчас активны (включают выбранную карточку)
+        card_groups_vis: dict[int, list[int]] = {}
+        for grp in self._visible_link_groups:
+            gid = int(grp["id"])
+            for tid in grp["task_ids"]:
+                card_groups_vis.setdefault(int(tid), []).append(gid)
+
+        all_card_spans: list[tuple[int, float, float]] = []
+        for t in self.displayed_tasks:
+            tid_c = int(t["id"])
+            c_info = self._task_card_widgets.get(tid_c)
+            if not c_info:
+                continue
+            cw = c_info.get("card")
+            if cw is None or not cw.winfo_exists():
+                continue
+            try:
+                y1 = float(cw.winfo_y() - rail_y0)
+                y2 = y1 + float(cw.winfo_height())
+                if y2 > y1:
+                    all_card_spans.append((tid_c, y1, y2))
+            except tk.TclError:
+                continue
+
         inactive_groups: list[dict[str, Any]] = []
         active_groups: list[dict[str, Any]] = []
         for grp in self._visible_link_groups:
-            if sel_id is not None and sel_id in grp["all_ids"]:
+            if (self.active_link_group_id == grp["id"]) or (sel_id is not None and sel_id in grp["all_ids"]):
                 active_groups.append(grp)
             else:
                 inactive_groups.append(grp)
@@ -34099,10 +35487,11 @@ class LegalPlannerApp(ctk.CTk):
         x_right = rail_w - 1
 
         def _draw_group(grp: dict[str, Any], is_active: bool) -> None:
+            gid = int(grp["id"])
             lpal = pal_list[int(grp["color_idx"]) % len(pal_list)]
             stroke = lpal["active"] if is_active else lpal["soft"]
-            line_w = 3.0 if is_active else 2.0
-            dot_r = 4.5 if is_active else 3.5
+            line_w = 3.0 if is_active else 2.2
+            dot_r = 4.5 if is_active else 3.6
 
             pts: list[tuple[int, float]] = []
             for tid in grp["task_ids"]:
@@ -34113,61 +35502,99 @@ class LegalPlannerApp(ctk.CTk):
                 if card is None or not card.winfo_exists():
                     continue
                 try:
-                    cy = (card.winfo_y() - rail_y0) + card.winfo_height() / 2.0
+                    base_cy = (card.winfo_y() - rail_y0) + card.winfo_height() / 2.0
                 except tk.TclError:
                     continue
-                if cy > 0:
-                    pts.append((tid, cy))
+                if base_cy > 0:
+                    g_for_card = card_groups_vis.get(tid, [gid])
+                    if len(g_for_card) > 1 and gid in g_for_card:
+                        pos_in_c = g_for_card.index(gid)
+                        offset_y = (pos_in_c - (len(g_for_card) - 1) / 2.0) * 12.0
+                    else:
+                        offset_y = 0.0
+                    pts.append((tid, base_cy + offset_y))
 
-            if len(pts) < 2:
+            if not pts:
                 return
 
             lane = int(grp.get("lane", 0))
-            x_lane = max(6, rail_w - 14 - lane * 10)
+            x_lane = max(6, rail_w - 15 - lane * 11)
             y_top = pts[0][1]
             y_bot = pts[-1][1]
 
-            # Главная вертикальная соединительная линия (скобка между связанными карточками)
-            trunk_id = rail.create_line(
-                x_lane, y_top, x_lane, y_bot,
-                fill=stroke,
-                width=line_w,
-                capstyle="round",
-                joinstyle="round",
-            )
-            # Клик по вертикальной линии переключает на следующую связанную карточку в группе
+            banner_w = self._link_group_banners.get(gid)
+            y_banner: Optional[float] = None
+            if banner_w is not None and banner_w.winfo_exists():
+                try:
+                    bh = banner_w.winfo_height()
+                    if bh > 4:
+                        yb = (banner_w.winfo_y() - rail_y0) + bh / 2.0
+                        if 0 < yb < y_top:
+                            y_banner = yb
+                except tk.TclError:
+                    y_banner = None
+
+            y_trunk_top = y_banner if y_banner is not None else y_top
+            tip_text = self._format_link_group_tooltip(grp)
             vis_order = [tid for tid, _cy in pts]
-            rail.tag_bind(
-                trunk_id,
-                "<Button-1>",
-                lambda _e, ids=vis_order: self._cycle_linked_group_selection(ids),
-            )
+            member_set = set(grp["task_ids"])
+
+            trunk_items: list[int] = []
+            if y_bot > y_trunk_top:
+                skip_spans = sorted(
+                    [
+                        (max(y_trunk_top, y1), min(y_bot, y2))
+                        for tid_c, y1, y2 in all_card_spans
+                        if tid_c not in member_set and y2 > y_trunk_top and y1 < y_bot
+                    ]
+                )
+                cur_y = y_trunk_top
+                for sy1, sy2 in skip_spans:
+                    if sy1 > cur_y + 1:
+                        trunk_items.append(
+                            rail.create_line(x_lane, cur_y, x_lane, sy1, fill=stroke, width=line_w, capstyle="round")
+                        )
+                    if sy2 > sy1 + 1:
+                        trunk_items.append(
+                            rail.create_line(
+                                x_lane, sy1, x_lane, sy2,
+                                fill=lpal["soft"], width=1.6, dash=(3, 4), capstyle="round",
+                            )
+                        )
+                    cur_y = max(cur_y, sy2)
+                if y_bot > cur_y + 1:
+                    trunk_items.append(
+                        rail.create_line(x_lane, cur_y, x_lane, y_bot, fill=stroke, width=line_w, capstyle="round")
+                    )
+
+            if y_banner is not None:
+                trunk_items.append(
+                    rail.create_line(x_lane, y_banner, x_right - 1, y_banner, fill=stroke, width=line_w, capstyle="round")
+                )
+
+            for item_t in trunk_items:
+                rail.tag_bind(item_t, "<Button-1>", lambda _e, ids=vis_order: self._cycle_linked_group_selection(ids))
+                rail.tag_bind(item_t, "<Double-Button-1>", lambda _e, g_id=gid: self._open_link_group_edit_dialog(g_id))
+                rail.tag_bind(item_t, "<Enter>", lambda e, tx=tip_text: self._show_rail_tooltip(e, tx))
+                rail.tag_bind(item_t, "<Motion>", lambda e, tx=tip_text: self._show_rail_tooltip(e, tx))
+                rail.tag_bind(item_t, "<Leave>", self._hide_rail_tooltip)
 
             for tid, cy in pts:
                 is_cur = (sel_id is not None and tid == sel_id)
                 branch_id = rail.create_line(
                     x_lane, cy, x_right - 3, cy,
-                    fill=stroke,
-                    width=line_w,
-                    capstyle="round",
+                    fill=stroke, width=line_w, capstyle="round",
                 )
-                # Узел-точка у левого края карточки (для активной выбранной — с контрастным центром)
                 r = dot_r + (0.8 if is_cur else 0.0)
                 node_fill = ("#ffffff" if not is_dark else "#0f172a") if is_cur else stroke
-                node_out = stroke
-                node_w = 2.5 if is_cur else 1.0
                 node_id = rail.create_oval(
                     x_right - 5 - r, cy - r, x_right - 5 + r, cy + r,
-                    fill=node_fill,
-                    outline=node_out,
-                    width=node_w,
+                    fill=node_fill, outline=stroke, width=2.5 if is_cur else 1.0,
                 )
                 for item_id in (branch_id, node_id):
-                    rail.tag_bind(
-                        item_id,
-                        "<Button-1>",
-                        lambda _e, target=tid: self._on_task_card_click(target),
-                    )
+                    rail.tag_bind(item_id, "<Button-1>", lambda _e, target=tid: self._on_task_card_click(target))
+                    rail.tag_bind(item_id, "<Enter>", lambda e, tx=tip_text: self._show_rail_tooltip(e, tx))
+                    rail.tag_bind(item_id, "<Leave>", self._hide_rail_tooltip)
 
         for grp in inactive_groups:
             _draw_group(grp, is_active=False)
@@ -34175,7 +35602,6 @@ class LegalPlannerApp(ctk.CTk):
             _draw_group(grp, is_active=True)
 
     def _cycle_linked_group_selection(self, group_task_ids: list[int]) -> None:
-        """Переключает выбор на следующую связанную карточку в группе при клике по линии связи."""
         if not group_task_ids:
             return
         if self.current_task_id in group_task_ids:
@@ -34186,11 +35612,16 @@ class LegalPlannerApp(ctk.CTk):
         self._on_task_card_click(next_tid)
         self.after(20, lambda t=next_tid: self._scroll_task_card_into_view(t))
 
-    def _refresh_links_visuals(self) -> None:
-        """Мгновенно обновляет чипы связей в карточке и графическое выделение связей в реестре."""
+    def _refresh_links_visuals(self, reload_list: bool = False) -> None:
+        if reload_list:
+            self._refresh_task_list(keep_selection_id=self.current_task_id, keep_scroll=True)
+            self._render_linked_tasks_bar(self.current_task_id)
+            return
         self._reload_task_links_cache()
+        self._update_registry_header_labels()
         for t in self.displayed_tasks:
             t["linked_ids"] = list(self._task_links_map.get(int(t["id"]), ()))
+            t["groups"] = list(self._task_groups_by_task.get(int(t["id"]), ()))
         self._render_linked_tasks_bar(self.current_task_id)
         self._cards_dirty = True
         self._table_dirty = True
@@ -34281,25 +35712,19 @@ class LegalPlannerApp(ctk.CTk):
             if pill.winfo_exists() and not isinstance(pill, tk.Label):
                 pill.configure(bg_color=bg)
 
-        lbl_link = info.get("lbl_link")
-        if lbl_link is not None and lbl_link.winfo_exists() and link_style is not None:
-            hl_active = bool(is_selected or is_linked_partner)
-            lp_bg = link_style["active"] if hl_active else link_style["pill_bg"]
-            lp_fg = "#ffffff" if hl_active else link_style["pill_fg"]
-            if isinstance(lbl_link, tk.Label):
+        for g_pill_w, g_cidx, g_id_p in info.get("group_pills", ()):
+            if g_pill_w.winfo_exists():
+                g_pal_p = self._get_group_palette_by_color_idx(g_cidx)
+                sel_gids = {int(gg["id"]) for gg in self._task_groups_by_task.get(self._selected_card_id or -1, ())}
+                hl_active = bool(is_selected or (g_id_p in sel_gids) or (self.active_link_group_id == g_id_p))
+                lp_bg = g_pal_p["active"] if hl_active else g_pal_p["pill_bg"]
+                lp_fg = "#ffffff" if hl_active else g_pal_p["pill_fg"]
                 ic_lk = get_tk_icon("link", "white" if hl_active else "teal", 12, is_dark_m)
                 kw_lk: dict[str, Any] = {"bg": lp_bg, "fg": lp_fg}
                 if ic_lk is not None:
                     kw_lk["image"] = ic_lk
-                    setattr(lbl_link, "_lp_img_ref", ic_lk)
-                lbl_link.configure(**kw_lk)
-            else:
-                lbl_link.configure(
-                    fg_color=lp_bg,
-                    text_color=lp_fg,
-                    image=get_ui_icon("link", "white" if hl_active else "teal", 12),
-                    bg_color=bg,
-                )
+                    setattr(g_pill_w, "_lp_img_ref", ic_lk)
+                g_pill_w.configure(**kw_lk)
 
     def _highlight_selected_task_card(
         self,
@@ -34362,6 +35787,8 @@ class LegalPlannerApp(ctk.CTk):
             saved_offset = canvas_scroll_offset(canvas)
 
         self._task_card_widgets.clear()
+        self._link_group_banners.clear()
+        self._hide_rail_tooltip()
         self._selected_card_id = keep_selection_id
         self._link_rail_canvas = None
         for child in self.scroll_task_cards.winfo_children():
@@ -34390,10 +35817,29 @@ class LegalPlannerApp(ctk.CTk):
             self.scroll_task_cards.sync_layout(reset_scroll=True)
             return
 
-        # Вычисляем видимые группы связанных карточек и полосу графических скобок слева
+        # Вычисляем видимые группы связанных карточек и полосу графических скобок слева (Вариант 2 — v6.9)
         self._visible_link_groups, self._link_rail_width = self._compute_visible_link_groups()
         has_rail = self._link_rail_width > 0
         card_col = 1 if has_rail else 0
+
+        banners_by_top_tid: dict[int, list[dict[str, Any]]] = {}
+        for g in self._visible_link_groups:
+            if g.get("task_ids"):
+                banners_by_top_tid.setdefault(int(g["task_ids"][0]), []).append(g)
+
+        has_any_grouped_visible = any(bool(self._task_groups_by_task.get(int(t["id"]))) for t in self.displayed_tasks)
+
+        banner_grid_row_by_gid: dict[int, int] = {}
+        card_grid_row: list[int] = []
+        _g_row = 0
+        for _t in self.displayed_tasks:
+            _tid_r = int(_t["id"])
+            for _bg in banners_by_top_tid.get(_tid_r, ()):
+                banner_grid_row_by_gid[int(_bg["id"])] = _g_row
+                _g_row += 1
+            card_grid_row.append(_g_row)
+            _g_row += 1
+        total_grid_rows = max(1, _g_row)
 
         if has_rail:
             self.scroll_task_cards.grid_columnconfigure(0, weight=0, minsize=self._link_rail_width)
@@ -34410,7 +35856,7 @@ class LegalPlannerApp(ctk.CTk):
             self._link_rail_canvas.grid(
                 row=0,
                 column=0,
-                rowspan=len(self.displayed_tasks),
+                rowspan=total_grid_rows,
                 sticky="ns",
                 padx=(2, 0),
                 pady=(0, 8),
@@ -34479,12 +35925,122 @@ class LegalPlannerApp(ctk.CTk):
                     )
                     card_bw = 2 if (is_sel or is_linked_partner) else 1
 
+                    # Вариант 2 (v6.9): цветная плашка-заголовок с крупными чёткими PIL-иконками над каждой общей задачей
+                    ic_banner_lk = get_tk_icon("link", "teal", 15, is_dark)
+                    for b_grp in banners_by_top_tid.get(tid, ()):
+                        b_gid = int(b_grp["id"])
+                        b_pal = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"][int(b_grp["color_idx"]) % len(LINK_GROUP_PALETTES["Light"])]
+                        b_bg = b_pal["pill_bg"]
+                        b_fg = b_pal["pill_fg"]
+                        b_bd = b_pal["active"]
+                        b_title = b_grp.get("title") or ""
+                        b_all_ids = sorted(b_grp["all_ids"])
+                        b_is_filtered = (self.active_link_group_id == b_gid)
+                        b_tip = self._format_link_group_tooltip(b_grp)
+
+                        banner = tk.Frame(
+                            self.scroll_task_cards, bg=b_bg, bd=0,
+                            highlightthickness=1, highlightbackground=b_bd, highlightcolor=b_bd,
+                            cursor="hand2",
+                        )
+                        banner.grid(
+                            row=banner_grid_row_by_gid[b_gid], column=card_col, sticky="ew",
+                            padx=(1 if has_rail else 3, 3), pady=(3, 3),
+                        )
+                        banner.grid_columnconfigure(1, weight=1)
+                        self._link_group_banners[b_gid] = banner
+
+                        tk.Frame(banner, width=5, bg=b_bd, bd=0, highlightthickness=0).grid(
+                            row=0, column=0, sticky="ns", padx=(0, 7)
+                        )
+
+                        if b_title:
+                            b_head_txt = f"{b_title} ({len(b_all_ids)})"
+                            b_font = fonts["f11b"]
+                        else:
+                            b_head_txt = f"Общая задача ({len(b_all_ids)}) — нажмите «Ред.», чтобы оглавить"
+                            b_font = fonts["f10"]
+
+                        b_lbl_kw: dict[str, Any] = {
+                            "text": f"  {b_head_txt}", "font": b_font,
+                            "bg": b_bg, "fg": b_fg, "anchor": "w", "justify": "left",
+                            "bd": 0, "highlightthickness": 0, "pady": 4, "cursor": "hand2",
+                        }
+                        if ic_banner_lk is not None:
+                            b_lbl_kw["image"] = ic_banner_lk
+                            b_lbl_kw["compound"] = "left"
+                        lbl_b_txt = tk.Label(banner, **b_lbl_kw)
+                        if ic_banner_lk is not None:
+                            setattr(lbl_b_txt, "_lp_img_ref", ic_banner_lk)
+                        lbl_b_txt.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+                        b_btns = tk.Frame(banner, bg=b_bg, bd=0, highlightthickness=0)
+                        b_btns.grid(row=0, column=2, sticky="e", padx=(2, 5), pady=3)
+
+                        btn_b_flt = make_pil_rounded_btn(
+                            b_btns,
+                            width=88 if b_is_filtered else 82,
+                            height=24, radius=6,
+                            text="Все дела" if b_is_filtered else "Фильтр",
+                            icon_kind="close" if b_is_filtered else "focus",
+                            icon_tone="white" if b_is_filtered else "blue",
+                            icon_size=14,
+                            bg=b_bd if b_is_filtered else ("#ffffff", "#1e293b"),
+                            hover_bg=b_bd if b_is_filtered else ("#dbeafe", "#263247"),
+                            border_color=b_bd,
+                            fg="#ffffff" if b_is_filtered else b_fg,
+                            surface_bg=b_bg, is_dark=is_dark, font_size=10, bold=True,
+                            command=lambda g_id=b_gid, bl=b_title: self._toggle_link_group_filter(g_id, bl),
+                        )
+                        btn_b_flt.pack(side="left", padx=(0, 4))
+                        attach_tooltip(
+                            btn_b_flt,
+                            "Снять фильтр и показать все дела"
+                            if b_is_filtered
+                            else "Фильтр ▽: показать в реестре только дела этой общей задачи (работает вместе с остальными фильтрами)",
+                        )
+
+                        btn_b_edit = make_pil_rounded_btn(
+                            b_btns,
+                            width=30, height=24, radius=6,
+                            icon_kind="edit", icon_tone="slate", icon_size=14,
+                            bg=("#ffffff", "#1e293b"), hover_bg=("#dbeafe", "#263247"),
+                            border_color=b_bd, fg=b_fg,
+                            surface_bg=b_bg, is_dark=is_dark,
+                            command=lambda g_id=b_gid: self._open_link_group_edit_dialog(g_id),
+                        )
+                        btn_b_edit.pack(side="left")
+                        attach_tooltip(
+                            btn_b_edit,
+                            "Редактировать общую задачу\nИзменить заголовок, основание, цвет и состав карточек галочками",
+                        )
+
+                        for bw_i in (banner, lbl_b_txt):
+                            bw_i.bind(
+                                "<Double-Button-1>",
+                                lambda _e, g_id=b_gid: self._open_link_group_edit_dialog(g_id),
+                            )
+                            attach_tooltip(bw_i, b_tip)
+
+                    # Чёткое визуальное отличие отдельных карточек (вне общих задач) на фоне сгруппированных!
+                    task_grps = self._task_groups_by_task.get(tid, [])
+                    is_standalone = (len(task_grps) == 0)
+                    if is_standalone and has_any_grouped_visible and not is_sel:
+                        card_bd = "#64748b" if not is_dark else "#94a3b8"
+                        card_bw = 2
+                    elif not is_standalone and not is_sel and not is_linked_partner and link_style is not None:
+                        card_bd = link_style["soft"]
+
                     # Вариант D1 (v6.7): 1 скруглённый CTkFrame на карточку + нативное содержимое внутри
                     card = ctk.CTkFrame(
                         self.scroll_task_cards, corner_radius=_card_rad, border_width=card_bw,
                         fg_color=bg, bg_color=scroll_bg, border_color=card_bd, cursor="hand2",
                     )
-                    card.grid(row=idx, column=card_col, sticky="ew", padx=(1 if has_rail else 3, 3), pady=(0, 8))
+                    card.grid(
+                        row=card_grid_row[idx], column=card_col, sticky="ew",
+                        padx=(1 if has_rail else 3, 3),
+                        pady=(2 if (is_standalone and has_any_grouped_visible) else 0, 8),
+                    )
                     card.grid_columnconfigure(1, weight=1)
 
                     strip = tk.Frame(card, width=5, bg=colors["strip"], bd=0, highlightthickness=0, cursor="hand2")
@@ -34549,39 +36105,82 @@ class LegalPlannerApp(ctk.CTk):
                     lbl_status.pack(side="left")
                     pills_list.append(lbl_status)
 
-                    lbl_link: Optional[Any] = None
-                    if linked_ids and link_style is not None:
-                        if len(linked_ids) == 1:
-                            link_txt = f" #{linked_ids[0]} "
-                        elif len(linked_ids) == 2:
-                            link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} "
-                        else:
-                            link_txt = f" #{linked_ids[0]}, #{linked_ids[1]} +{len(linked_ids) - 2} "
-                        is_link_hl = is_sel or is_linked_partner
-                        lp_bg = link_style["active"] if is_link_hl else link_style["pill_bg"]
-                        lp_fg = "#ffffff" if is_link_hl else link_style["pill_fg"]
-                        lk_ic = ic_link_w if is_link_hl else ic_link_t
-                        lk_kw: dict[str, Any] = {
-                            "text": link_txt, "font": fonts["f11b"],
-                            "bg": lp_bg, "fg": lp_fg, "bd": 0, "highlightthickness": 0,
-                            "padx": 5, "pady": 2, "cursor": "hand2",
-                        }
-                        if lk_ic is not None:
-                            lk_kw["image"] = lk_ic
-                            lk_kw["compound"] = "left"
-                        lbl_link = tk.Label(left_pills, **lk_kw)
-                        if lk_ic is not None:
-                            setattr(lbl_link, "_lp_img_ref", lk_ic)
-                        lbl_link.pack(side="left", padx=(5, 0))
-                        lbl_link.bind(
+                    group_pills_list: list[tuple[tk.Label, int, int]] = []
+                    if task_grps:
+                        sel_gids_now = {int(gg["id"]) for gg in self._task_groups_by_task.get(keep_selection_id or -1, ())}
+                        for g_it in task_grps[:2]:
+                            g_id_i = int(g_it["id"])
+                            g_cidx = int(g_it["color_idx"]) % len(LINK_GROUP_PALETTES["Light"])
+                            g_pal_i = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"][g_cidx]
+                            g_ttl_raw = g_it["title"] or f"Общая задача #{g_id_i}"
+                            g_ttl_sh = g_ttl_raw if len(g_ttl_raw) <= 18 else (g_ttl_raw[:16].rstrip() + "…")
+                            g_pill_txt = f" {g_ttl_sh} ({g_it['tasks_count']}) "
+                            is_g_hl = bool(is_sel or (g_id_i in sel_gids_now) or (self.active_link_group_id == g_id_i))
+                            lp_bg = g_pal_i["active"] if is_g_hl else g_pal_i["pill_bg"]
+                            lp_fg = "#ffffff" if is_g_hl else g_pal_i["pill_fg"]
+                            lk_ic = ic_link_w if is_g_hl else ic_link_t
+                            lk_kw: dict[str, Any] = {
+                                "text": g_pill_txt, "font": fonts["f10b"],
+                                "bg": lp_bg, "fg": lp_fg, "bd": 0, "highlightthickness": 0,
+                                "padx": 5, "pady": 2, "cursor": "hand2",
+                            }
+                            if lk_ic is not None:
+                                lk_kw["image"] = lk_ic
+                                lk_kw["compound"] = "left"
+                            g_pill = tk.Label(left_pills, **lk_kw)
+                            if lk_ic is not None:
+                                setattr(g_pill, "_lp_img_ref", lk_ic)
+                            g_pill.pack(side="left", padx=(5, 0))
+                            g_pill.bind(
+                                "<Button-1>",
+                                lambda _e, gid_c=g_id_i, g_l=g_ttl_raw: (
+                                    self._toggle_link_group_filter(gid_c, g_l),
+                                    "break",
+                                )[1],
+                            )
+                            _gtip = [f"Общая задача: «{g_ttl_raw}» ({g_it['tasks_count']} дел)"]
+                            if g_it.get("basis"):
+                                _gtip.append(f"Основание: {g_it['basis']}")
+                            _gtip.append("Дела: " + ", ".join(f"#{x}" for x in g_it["task_ids"][:8]))
+                            _gtip.append("Нажмите, чтобы отфильтровать реестр по этой общей задаче")
+                            attach_tooltip(g_pill, "\n".join(_gtip))
+                            group_pills_list.append((g_pill, g_cidx, g_id_i))
+                            pills_list.append(g_pill)
+                        if len(task_grps) > 2:
+                            more_g = tk.Label(
+                                left_pills, text=f" +{len(task_grps) - 2} ", font=fonts["f10b"],
+                                bg="#e2e8f0" if not is_dark else "#334155",
+                                fg="#334155" if not is_dark else "#e2e8f0",
+                                bd=0, padx=4, pady=2, cursor="hand2",
+                            )
+                            more_g.pack(side="left", padx=(4, 0))
+                            more_g.bind("<Button-1>", lambda _e, t_i=tid: (TaskGroupsPickerDialog(self, t_i), "break")[1])
+                            attach_tooltip(
+                                more_g,
+                                "Все общие задачи этой карточки:\n"
+                                + "\n".join(f"• {g['title'] or ('#' + str(g['id']))} ({g['tasks_count']})" for g in task_grps),
+                            )
+                            pills_list.append(more_g)
+                    elif has_any_grouped_visible:
+                        st_bg_s = "#ffffff" if not is_dark else "#1e293b"
+                        st_fg_s = "#475569" if not is_dark else "#cbd5e1"
+                        st_bd_s = "#94a3b8" if not is_dark else "#64748b"
+                        lbl_standalone = tk.Label(
+                            left_pills, text=" ◆ Отдельная ", font=fonts["f10b"],
+                            bg=st_bg_s, fg=st_fg_s, bd=0,
+                            highlightthickness=1, highlightbackground=st_bd_s,
+                            padx=4, pady=1, cursor="hand2",
+                        )
+                        lbl_standalone.pack(side="left", padx=(5, 0))
+                        lbl_standalone.bind(
                             "<Button-1>",
-                            lambda _e, target=linked_ids[0]: self._on_card_link_pill_click(target),
+                            lambda _e, t_i=tid: (TaskGroupsPickerDialog(self, t_i), "break")[1],
                         )
                         attach_tooltip(
-                            lbl_link,
-                            "Связанные дела: " + ", ".join(f"#{x}" for x in linked_ids)
-                            + f"\nНажмите, чтобы перейти к делу #{linked_ids[0]}",
+                            lbl_standalone,
+                            "Отдельная задача (не входит ни в одну общую задачу)\nНажмите, чтобы включить её в общую задачу",
                         )
+                        pills_list.append(lbl_standalone)
 
                     upd_label_str = task.get("updated_at_display") or task.get("created_date_ru") or "—"
                     lbl_updated = tk.Label(
@@ -34733,7 +36332,7 @@ class LegalPlannerApp(ctk.CTk):
                         "lbl_subtasks": lbl_sub,
                         "lbl_pin": lbl_pin,
                         "lbl_files": lbl_files,
-                        "lbl_link": lbl_link,
+                        "group_pills": group_pills_list,
                         "pills": pills_list,
                     }
 
@@ -36575,6 +38174,13 @@ class LegalPlannerApp(ctk.CTk):
             parts.append(f"Создана: с {self.var_created_from.get().strip()}")
         elif c_to_iso:
             parts.append(f"Создана: по {self.var_created_to.get().strip()}")
+        if self.active_link_group_id is not None:
+            if self.active_link_group_id == -1:
+                parts.append("Только отдельные дела (без связок)")
+            elif self.active_link_group_id == -2:
+                parts.append("Только дела в общих задачах")
+            else:
+                parts.append(f"Общая задача: «{self.active_link_group_label or self.active_link_group_id}»")
         if self.var_search.get().strip():
             parts.append(f"Поиск: «{self.var_search.get().strip()}»")
         return ", ".join(parts) if parts else "Все задачи"
@@ -36618,6 +38224,7 @@ class LegalPlannerApp(ctk.CTk):
                     dashboard_filter="all",
                     created_from=self.var_created_from.get().strip(),
                     created_to=self.var_created_to.get().strip(),
+                    link_group_id=self.active_link_group_id,
                 )
                 act_part = [t for t in all_matching if not t.get("is_completed")]
                 done_part = [t for t in all_matching if t.get("is_completed")]
@@ -36902,12 +38509,17 @@ class LegalPlannerApp(ctk.CTk):
         LinkTaskDialog(self, self.current_task_id)
 
     def _render_linked_tasks_bar(self, task_id: Optional[int]) -> None:
+        """Отрисовывает в правой панели цветные чипы всех «Общих задач» (массивов), куда входит карточка (v6.9)."""
         if not hasattr(self, "linked_chips_frame") or not self.linked_chips_frame.winfo_exists():
             return
         bg = self._active_detail_bg or self._get_palette()["scroll_bg"]
         is_dark = self.appearance_mode == "Dark"
-        link_ids = tuple(self._task_links_map.get(int(task_id), ())) if task_id is not None else ()
-        sig = (self.appearance_mode, bg, task_id is None, link_ids)
+        grps = list(self._task_groups_by_task.get(int(task_id), ())) if task_id is not None else []
+        grps_sig = tuple(
+            (int(g["id"]), str(g["title"]), str(g["basis"]), int(g["color_idx"]), int(g["tasks_count"]))
+            for g in grps
+        )
+        sig = (self.appearance_mode, bg, task_id is None, grps_sig, self.active_link_group_id)
         if getattr(self, "_last_linked_bar_sig", None) == sig:
             return
         self._last_linked_bar_sig = sig
@@ -36919,36 +38531,33 @@ class LegalPlannerApp(ctk.CTk):
         f10b = self._ui_fonts.get("f10b") or ("Segoe UI", 10, "bold")
         if task_id is None:
             tk.Label(
-                self.linked_chips_frame, text="Сохраните задачу для добавления связей",
-                font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0
+                self.linked_chips_frame, text="Сохраните задачу для добавления в общую задачу",
+                font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0,
             ).pack(side="left")
             return
 
-        if not link_ids:
+        if not grps:
             tk.Label(
-                self.linked_chips_frame, text="Нет связанных дел",
-                font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0
+                self.linked_chips_frame, text="Отдельная задача (не входит в общие задачи)",
+                font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0,
             ).pack(side="left")
             return
 
-        links = self.db.get_linked_tasks(task_id)
-        if not links:
-            tk.Label(
-                self.linked_chips_frame, text="Нет связанных дел",
-                font=f10, bg=bg, fg=muted_fg, bd=0, highlightthickness=0
-            ).pack(side="left")
-            return
-
-        l_style = self._get_link_group_style(task_id)
-        chip_bg = l_style["pill_bg"]
-        chip_bd = l_style["active"]
-        chip_fg = l_style["pill_fg"]
         x_fg = "#fda4af" if is_dark else "#be123c"
         ic_x = get_tk_icon("close", "red", 11, is_dark)
+        pal_list = LINK_GROUP_PALETTES["Dark" if is_dark else "Light"]
 
-        for lt in links[:5]:
-            lt_id = int(lt["id"])
-            short_t = lt["title"] if len(lt["title"]) <= 22 else (lt["title"][:20].rstrip() + "…")
+        for g in grps[:4]:
+            gid = int(g["id"])
+            lpal = pal_list[int(g["color_idx"]) % len(pal_list)]
+            is_flt = (self.active_link_group_id == gid)
+            chip_bg = lpal["active"] if is_flt else lpal["pill_bg"]
+            chip_fg = "#ffffff" if is_flt else lpal["pill_fg"]
+            chip_bd = lpal["active"]
+
+            g_ttl = g["title"] or f"Общая задача #{gid}"
+            short_t = g_ttl if len(g_ttl) <= 20 else (g_ttl[:18].rstrip() + "…")
+
             chip = tk.Frame(
                 self.linked_chips_frame, bg=chip_bg, bd=0,
                 highlightthickness=1, highlightbackground=chip_bd, highlightcolor=chip_bd,
@@ -36956,35 +38565,47 @@ class LegalPlannerApp(ctk.CTk):
             chip.pack(side="left", padx=(0, 4))
 
             lbl = tk.Label(
-                chip, text=f"#{lt_id} {short_t}", font=f10b,
-                bg=chip_bg, fg=chip_fg, bd=0, padx=5, pady=1, cursor="hand2"
+                chip, text=f"{short_t} ({g['tasks_count']})", font=f10b,
+                bg=chip_bg, fg=chip_fg, bd=0, padx=5, pady=1, cursor="hand2",
             )
             lbl.pack(side="left")
-            lbl.bind("<Button-1>", lambda _e, target=lt_id: self._navigate_to_task(target, target_tab=self.TAB_CARD))
+            lbl.bind("<Button-1>", lambda _e, g_id=gid, ttl=g_ttl: self._toggle_link_group_filter(g_id, ttl))
+            lbl.bind("<Double-Button-1>", lambda _e, g_id=gid: self._open_link_group_edit_dialog(g_id))
+            _ctip = f"Общая задача: «{g_ttl}» ({g['tasks_count']} дел)"
+            if g.get("basis"):
+                _ctip += f"\nОснование: {g['basis']}"
+            _ctip += "\nКлик — отфильтровать реестр • Двойной клик — редактировать"
+            attach_tooltip(lbl, _ctip)
 
-            bx_kw: dict[str, Any] = {"bg": chip_bg, "fg": x_fg, "bd": 0, "padx": 3, "pady": 1, "cursor": "hand2"}
-            if ic_x is not None:
+            bx_kw: dict[str, Any] = {"bg": chip_bg, "fg": "#ffffff" if is_flt else x_fg, "bd": 0, "padx": 3, "pady": 1, "cursor": "hand2"}
+            if ic_x is not None and not is_flt:
                 bx_kw["image"] = ic_x
             else:
                 bx_kw["text"] = "×"
                 bx_kw["font"] = f10b
             btn_x = tk.Label(chip, **bx_kw)
-            if ic_x is not None:
+            if ic_x is not None and not is_flt:
                 setattr(btn_x, "_lp_img_ref", ic_x)
             btn_x.pack(side="left")
-            btn_x.bind("<Button-1>", lambda _e, a=task_id, b=lt_id: self._unlink_tasks(a, b))
-            attach_tooltip(btn_x, f"Удалить связь с задачей #{lt_id}")
+            btn_x.bind("<Button-1>", lambda _e, g_id=gid, tid_c=int(task_id), ttl=g_ttl: self._remove_task_from_group_ui(g_id, tid_c, ttl))
+            attach_tooltip(btn_x, f"Исключить дело #{task_id} из общей задачи «{g_ttl}»")
 
-        if len(links) > 5:
-            tk.Label(
-                self.linked_chips_frame, text=f"+{len(links) - 5}", font=f10b,
-                bg=bg, fg=chip_fg, bd=0, padx=3
-            ).pack(side="left", padx=(2, 0))
+        if len(grps) > 4:
+            lbl_m = tk.Label(
+                self.linked_chips_frame, text=f"+{len(grps) - 4}", font=f10b,
+                bg=bg, fg=muted_fg, bd=0, padx=3, cursor="hand2",
+            )
+            lbl_m.pack(side="left", padx=(2, 0))
+            lbl_m.bind("<Button-1>", lambda _e: self._open_link_task_dialog())
+
+    def _remove_task_from_group_ui(self, group_id: int, task_id: int, group_title: str) -> None:
+        self.db.remove_task_from_group(group_id, task_id)
+        self._refresh_links_visuals(reload_list=(self.active_link_group_id is not None))
+        self._set_status(f"Дело #{task_id} исключено из общей задачи «{group_title}».")
 
     def _unlink_tasks(self, task_id_a: int, task_id_b: int) -> None:
         self.db.remove_task_link(task_id_a, task_id_b)
         self._refresh_links_visuals()
-        self._set_status(f"Связь между задачами #{task_id_a} и #{task_id_b} удалена.")
 
     def _open_global_search(self) -> None:
         GlobalSearchDialog(self)
@@ -37383,6 +39004,8 @@ class LegalPlannerApp(ctk.CTk):
         self.seg_view_mode.set("Активные")
         self._apply_created_months_preset(None, refresh=False)
         self.active_dashboard_filter = "all"
+        self.active_link_group_id = None
+        self.active_link_group_label = ""
         stored_reg = self.db.get_setting("registry_view_mode", "").strip().lower()
         if stored_reg in ("cards", "table"):
             self.registry_view_mode = stored_reg

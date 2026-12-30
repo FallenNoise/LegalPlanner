@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=6.8"
+if not defined APP_VERSION set "APP_VERSION=6.9"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="6.9" goto :write_v69_msg
 if "%APP_VERSION%"=="6.8" goto :write_v68_msg
 if "%APP_VERSION%"=="6.7" goto :write_v67_msg
 if "%APP_VERSION%"=="6.6" goto :write_v66_msg
@@ -123,6 +124,19 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v69_msg
+echo Release v6.9: Many-to-Many General Tasks (Arrays) — checkbox builder, large PIL banner icons, Title(N) card badges, clear standalone distinction, composable filters and Windows modal minimize fix> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения релиза v6.9:>> "%COMMIT_MSG_FILE%"
+echo - feat(db,groups): add many-to-many task_group_members table, task_link_groups.color_idx, one-time automatic migration of legacy task_links, composable SQL link_group_id filter (-1 standalone, -2 grouped, positive group_id) and renumber/swap support>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,banners): render colored group banners with crisp 15px icons and large 24px PIL rounded Filter/Edit buttons, replace #ID pair badges on cards with General Task Title (N) pills and add multi-lane offset connectors + dashed pass-through on left rail>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,standalone): visually highlight standalone (ungrouped) cards with crisp border and "Отдельная" pill plus quick Standalone/Grouped filters in LinkGroupsManagerDialog>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,dialogs): add LinkGroupsManagerDialog ("Связки" button in registry header), checkbox-driven LinkGroupEditDialog (title, auto-expanding basis, 16 diverse PIL color swatches in 2x8 grid, task checklist) and TaskGroupsPickerDialog ("В связки" in card right panel)>> "%COMMIT_MSG_FILE%"
+echo - fix(ui,windows): globally release Tk grab and withdraw transient modal dialogs on root minimize (_hide_modals_for_minimize/_restore_modals_after_minimize) so Windows always restores the app from taskbar>> "%COMMIT_MSG_FILE%"
+echo - feat(search,reports): index General Tasks in registry search, Ctrl+K global search, HTML reports and Excel Sheet 2 (column O)>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 6.9, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v68_msg

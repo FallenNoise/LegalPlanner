@@ -49,7 +49,8 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.8"
+APP_VERSION: str = "6.9"
+LINK_GROUP_COLOR_COUNT: int = 16
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
 APP_ICON_FILENAME: str = "app_icon.ico"
@@ -6044,21 +6045,74 @@ class DatabaseManager:
                     updated_at        TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS task_link_groups (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title      TEXT NOT NULL DEFAULT '',
+                    basis      TEXT NOT NULL DEFAULT '',
+                    color_idx  INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS task_group_members (
+                    group_id INTEGER NOT NULL,
+                    task_id  INTEGER NOT NULL,
+                    added_at TEXT NOT NULL,
+                    PRIMARY KEY (group_id, task_id),
+                    FOREIGN KEY (group_id) REFERENCES task_link_groups(id) ON DELETE CASCADE,
+                    FOREIGN KEY (task_id)  REFERENCES tasks(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tgm_task ON task_group_members(task_id);
+
                 CREATE TABLE IF NOT EXISTS task_links (
                     id            INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id_1     INTEGER NOT NULL,
                     task_id_2     INTEGER NOT NULL,
                     relation_note TEXT NOT NULL DEFAULT '',
+                    group_id      INTEGER DEFAULT NULL,
                     created_at    TEXT NOT NULL,
                     UNIQUE (task_id_1, task_id_2),
                     FOREIGN KEY (task_id_1) REFERENCES tasks(id) ON DELETE CASCADE,
-                    FOREIGN KEY (task_id_2) REFERENCES tasks(id) ON DELETE CASCADE
+                    FOREIGN KEY (task_id_2) REFERENCES tasks(id) ON DELETE CASCADE,
+                    FOREIGN KEY (group_id)  REFERENCES task_link_groups(id) ON DELETE SET NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_task_links_1 ON task_links(task_id_1);
                 CREATE INDEX IF NOT EXISTS idx_task_links_2 ON task_links(task_id_2);
                 """
             )
+            tlg_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(task_link_groups)").fetchall()
+            }
+            if "color_idx" not in tlg_cols:
+                conn.execute("ALTER TABLE task_link_groups ADD COLUMN color_idx INTEGER NOT NULL DEFAULT 0")
+                for _c_idx, _gr in enumerate(
+                    conn.execute("SELECT id FROM task_link_groups ORDER BY id ASC").fetchall()
+                ):
+                    conn.execute(
+                        "UPDATE task_link_groups SET color_idx = ? WHERE id = ?",
+                        (_c_idx % LINK_GROUP_COLOR_COUNT, int(_gr["id"])),
+                    )
+            tl_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(task_links)").fetchall()
+            }
+            if "group_id" not in tl_cols:
+                conn.execute("ALTER TABLE task_links ADD COLUMN group_id INTEGER DEFAULT NULL")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_task_links_group ON task_links(group_id)")
+
+            # Однократная автоматическая миграция старых парных связей task_links -> Общие задачи (многие-ко-многим)
+            m2m_done = conn.execute(
+                "SELECT value FROM settings WHERE key = 'migrated_task_links_to_m2m_v69'"
+            ).fetchone()
+            if m2m_done is None:
+                self._migrate_legacy_task_links_to_groups(conn)
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_task_links_to_m2m_v69', '1')"
+                )
+
             tpl_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(task_templates)").fetchall()
@@ -6678,6 +6732,7 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (new_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_1 = task_id_2, task_id_2 = task_id_1 WHERE task_id_1 > task_id_2")
@@ -6716,6 +6771,7 @@ class DatabaseManager:
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (tmp_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (tmp_id, old_id))
 
@@ -6726,6 +6782,7 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (old_id, new_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (old_id, new_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (old_id, new_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (old_id, new_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (old_id, new_id))
                 for arow in att_new:
@@ -6742,6 +6799,7 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, tmp_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, tmp_id))
                 conn.execute("UPDATE task_links SET task_id_1 = task_id_2, task_id_2 = task_id_1 WHERE task_id_1 > task_id_2")
@@ -6821,6 +6879,7 @@ class DatabaseManager:
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE attachments SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (tmp_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (tmp_id, old_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (tmp_id, old_id))
 
@@ -6833,6 +6892,7 @@ class DatabaseManager:
                 )
                 conn.execute("UPDATE subtasks SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE logs SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
+                conn.execute("UPDATE task_group_members SET task_id = ? WHERE task_id = ?", (new_id, tmp_id))
                 conn.execute("UPDATE task_links SET task_id_1 = ? WHERE task_id_1 = ?", (new_id, tmp_id))
                 conn.execute("UPDATE task_links SET task_id_2 = ? WHERE task_id_2 = ?", (new_id, tmp_id))
                 for arow in att_by_old[old_id]:
@@ -6916,6 +6976,7 @@ class DatabaseManager:
         dashboard_filter: str = "all",
         created_from: str = "",
         created_to: str = "",
+        link_group_id: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         """
         Возвращает список задач с учетом фильтров, живого поиска и быстрого среза дашборда.
@@ -6950,9 +7011,34 @@ class DatabaseManager:
                         WHERE st.task_id = t.id
                           AND (PY_LOWER(st.title) LIKE ? ESCAPE '\\' OR PY_LOWER(COALESCE(st.comment, '')) LIKE ? ESCAPE '\\')
                     )
+                    OR EXISTS (
+                        SELECT 1 FROM task_group_members tgm
+                        INNER JOIN task_link_groups tlg ON tlg.id = tgm.group_id
+                        WHERE tgm.task_id = t.id
+                          AND (
+                              PY_LOWER(COALESCE(tlg.title, '')) LIKE ? ESCAPE '\\'
+                              OR PY_LOWER(COALESCE(tlg.basis, '')) LIKE ? ESCAPE '\\'
+                          )
+                    )
                 )"""
             )
-            params.extend([needle, needle, needle, needle, needle, needle, needle])
+            params.extend([needle, needle, needle, needle, needle, needle, needle, needle, needle])
+
+        if link_group_id is not None:
+            lg_val = int(link_group_id)
+            if lg_val == -1:
+                where_clauses.append(
+                    "NOT EXISTS (SELECT 1 FROM task_group_members tgm WHERE tgm.task_id = t.id)"
+                )
+            elif lg_val == -2:
+                where_clauses.append(
+                    "EXISTS (SELECT 1 FROM task_group_members tgm WHERE tgm.task_id = t.id)"
+                )
+            elif lg_val > 0:
+                where_clauses.append(
+                    "EXISTS (SELECT 1 FROM task_group_members tgm WHERE tgm.task_id = t.id AND tgm.group_id = ?)"
+                )
+                params.append(lg_val)
 
         if category and category != "Все":
             where_clauses.append("t.category = ?")
@@ -7892,6 +7978,48 @@ class DatabaseManager:
                         "status": r["status"],
                         "snippet": snip,
                         "target_tab": "Документы",
+                    }
+                )
+
+            lg_rows = conn.execute(
+                """
+                SELECT DISTINCT
+                    t.id AS task_id, t.title AS task_title, t.status,
+                    COALESCE(g.title, '') AS grp_title,
+                    COALESCE(g.basis, '') AS grp_basis
+                FROM task_group_members m
+                INNER JOIN task_link_groups g ON g.id = m.group_id
+                INNER JOIN tasks t ON t.id = m.task_id
+                WHERE COALESCE(t.deleted_at, '') = ''
+                  AND (
+                      PY_LOWER(COALESCE(g.title, '')) LIKE ? ESCAPE '\\'
+                      OR PY_LOWER(COALESCE(g.basis, '')) LIKE ? ESCAPE '\\'
+                  )
+                ORDER BY t.id DESC
+                LIMIT ?
+                """,
+                (like_pat, like_pat, limit),
+            ).fetchall()
+            seen_lg_tids: set[int] = set()
+            for r in lg_rows:
+                tid_lg = int(r["task_id"])
+                if tid_lg in seen_lg_tids:
+                    continue
+                seen_lg_tids.add(tid_lg)
+                parts_sn = []
+                if (r["grp_title"] or "").strip():
+                    parts_sn.append(f"Общая задача: «{r['grp_title'].strip()}»")
+                if (r["grp_basis"] or "").strip():
+                    parts_sn.append(r["grp_basis"].strip())
+                results.append(
+                    {
+                        "kind": "link_group",
+                        "kind_label": "🔗 Общая задача",
+                        "task_id": tid_lg,
+                        "task_title": r["task_title"],
+                        "status": r["status"],
+                        "snippet": " • ".join(parts_sn) or r["task_title"],
+                        "target_tab": "Карточка",
                     }
                 )
 
@@ -9664,50 +9792,356 @@ class DatabaseManager:
         note = f"Почта [{mode_label}] → {to_str}{cc_part} | Тема: «{(subject or '').strip() or '(без темы)'}»{att_part}."
         return self.add_log(task_id, note)
 
-    def get_task_links_map(self) -> dict[int, list[int]]:
+    @staticmethod
+    def _migrate_legacy_task_links_to_groups(conn: sqlite3.Connection) -> int:
         """
-        Возвращает карту всех активных двунаправленных связей между неудалёнными задачами
-        за один SQL-запрос: {task_id: [linked_id_1, linked_id_2, ...]} (отсортировано по ID).
+        Однократно переносит все существующие парные связи task_links (v2.6–v6.9) в систему
+        общих задач многие-ко-многим (task_link_groups + task_group_members) с сохранением
+        уже заданных заголовков и оснований. Возвращает число перенесённых групп.
         """
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT l.task_id_1, l.task_id_2
-                FROM task_links l
-                INNER JOIN tasks t1 ON t1.id = l.task_id_1
-                INNER JOIN tasks t2 ON t2.id = l.task_id_2
-                WHERE COALESCE(t1.deleted_at, '') = ''
-                  AND COALESCE(t2.deleted_at, '') = ''
-                ORDER BY l.task_id_1 ASC, l.task_id_2 ASC
-                """
-            ).fetchall()
-        links_map: dict[int, list[int]] = {}
+        rows = conn.execute(
+            """
+            SELECT l.task_id_1, l.task_id_2, l.group_id, l.created_at
+            FROM task_links l
+            INNER JOIN tasks t1 ON t1.id = l.task_id_1
+            INNER JOIN tasks t2 ON t2.id = l.task_id_2
+            ORDER BY l.id ASC
+            """
+        ).fetchall()
+        if not rows:
+            return 0
+
+        existing_gids = {
+            int(r["id"]): (str(r["title"] or "").strip(), str(r["basis"] or "").strip(), int(r["color_idx"] or 0))
+            for r in conn.execute("SELECT id, title, basis, COALESCE(color_idx, 0) AS color_idx FROM task_link_groups").fetchall()
+        }
+        adj: dict[int, list[int]] = {}
+        edge_gids: dict[tuple[int, int], Optional[int]] = {}
         for r in rows:
             a, b = int(r["task_id_1"]), int(r["task_id_2"])
-            links_map.setdefault(a, []).append(b)
-            links_map.setdefault(b, []).append(a)
-        for k in links_map:
-            links_map[k].sort()
-        return links_map
+            lo, hi = (a, b) if a < b else (b, a)
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+            gid = int(r["group_id"]) if r["group_id"] is not None else None
+            edge_gids[(lo, hi)] = gid if gid in existing_gids else None
+
+        visited: set[int] = set()
+        components: list[list[int]] = []
+        for tid in sorted(adj.keys()):
+            if tid in visited:
+                continue
+            comp: list[int] = []
+            stack = [tid]
+            visited.add(tid)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nb in adj.get(cur, ()):
+                    if nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+            comp.sort()
+            components.append(comp)
+        components.sort(key=lambda c: c[0])
+
+        ts = now_ru_str()
+        migrated = 0
+        used_gids: set[int] = set()
+        for c_idx, comp in enumerate(components):
+            cset = set(comp)
+            chosen_gid: Optional[int] = None
+            for (lo, hi), gid in edge_gids.items():
+                if gid is not None and lo in cset and hi in cset and gid not in used_gids:
+                    if chosen_gid is None:
+                        chosen_gid = gid
+                    else:
+                        if (not existing_gids[chosen_gid][0]) and existing_gids[gid][0]:
+                            chosen_gid = gid
+            if chosen_gid is None:
+                cur = conn.execute(
+                    "INSERT INTO task_link_groups (title, basis, color_idx, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    ("", "", c_idx % LINK_GROUP_COLOR_COUNT, ts, ts),
+                )
+                chosen_gid = int(cur.lastrowid)
+            else:
+                conn.execute(
+                    "UPDATE task_link_groups SET color_idx = ? WHERE id = ?",
+                    (c_idx % LINK_GROUP_COLOR_COUNT, chosen_gid),
+                )
+            used_gids.add(chosen_gid)
+            for tid in comp:
+                conn.execute(
+                    "INSERT OR IGNORE INTO task_group_members (group_id, task_id, added_at) VALUES (?, ?, ?)",
+                    (chosen_gid, tid, ts),
+                )
+            migrated += 1
+        return migrated
+
+    def get_task_groups_full(self) -> dict[str, Any]:
+        """
+        За один быстрый проход возвращает полную структуру общих задач (многие-ко-многим, v6.9):
+          - groups:      {group_id: {id, title, basis, color_idx, task_ids, active_ids, tasks_count, active_count, ...}}
+          - groups_list: список всех общих задач (отсортированный по ID)
+          - task_groups: {task_id: [group_dict_1, group_dict_2, ...]}
+          - links_map:   {task_id: [соседние_id_по_общим_задачам...]} (для обратной совместимости)
+        """
+        with self._connect() as conn:
+            g_rows = conn.execute(
+                """
+                SELECT id, title, basis, COALESCE(color_idx, 0) AS color_idx, created_at, updated_at
+                FROM task_link_groups
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            m_rows = conn.execute(
+                """
+                SELECT m.group_id, m.task_id, t.status
+                FROM task_group_members m
+                INNER JOIN tasks t ON t.id = m.task_id
+                WHERE COALESCE(t.deleted_at, '') = ''
+                ORDER BY m.group_id ASC, m.task_id ASC
+                """
+            ).fetchall()
+
+        groups: dict[int, dict[str, Any]] = {}
+        for idx_g, r in enumerate(g_rows):
+            gid = int(r["id"])
+            groups[gid] = {
+                "id": gid,
+                "title": str(r["title"] or "").strip(),
+                "basis": str(r["basis"] or "").strip(),
+                "color_idx": int(r["color_idx"] if r["color_idx"] is not None else idx_g) % LINK_GROUP_COLOR_COUNT,
+                "created_at": str(r["created_at"] or ""),
+                "updated_at": str(r["updated_at"] or ""),
+                "task_ids": [],
+                "active_ids": [],
+                "tasks_count": 0,
+                "active_count": 0,
+            }
+
+        task_groups: dict[int, list[dict[str, Any]]] = {}
+        for r in m_rows:
+            gid = int(r["group_id"])
+            tid = int(r["task_id"])
+            g_obj = groups.get(gid)
+            if g_obj is None:
+                continue
+            g_obj["task_ids"].append(tid)
+            if str(r["status"] or "") != STATUS_COMPLETED:
+                g_obj["active_ids"].append(tid)
+            task_groups.setdefault(tid, []).append(g_obj)
+
+        links_map: dict[int, set[int]] = {}
+        for g_obj in groups.values():
+            tids = g_obj["task_ids"]
+            g_obj["tasks_count"] = len(tids)
+            g_obj["active_count"] = len(g_obj["active_ids"])
+            if len(tids) >= 2:
+                for a in tids:
+                    s = links_map.setdefault(a, set())
+                    for b in tids:
+                        if b != a:
+                            s.add(b)
+
+        links_map_sorted: dict[int, list[int]] = {k: sorted(v) for k, v in links_map.items()}
+        groups_list = list(groups.values())
+        return {
+            "groups": groups,
+            "groups_list": groups_list,
+            "task_groups": task_groups,
+            "links_map": links_map_sorted,
+        }
+
+    def get_link_groups(self) -> list[dict[str, Any]]:
+        """Возвращает список всех общих задач (массивов связок) с составом дел."""
+        return self.get_task_groups_full()["groups_list"]
+
+    def get_groups_for_task(self, task_id: int) -> list[dict[str, Any]]:
+        """Возвращает список общих задач, в которые входит указанная карточка."""
+        return list(self.get_task_groups_full()["task_groups"].get(int(task_id), ()))
+
+    def create_link_group(
+        self,
+        title: str,
+        basis: str = "",
+        task_ids: Optional[list[int]] = None,
+        color_idx: Optional[int] = None,
+    ) -> int:
+        """Создаёт новую общую задачу (массив) и включает в неё выбранные карточки (v6.9)."""
+        clean_title = (title or "").strip()
+        if not clean_title:
+            raise ValueError("Укажите заголовок общей задачи.")
+        clean_basis = (basis or "").strip()
+        ts = now_ru_str()
+        clean_tids = sorted({int(x) for x in (task_ids or [])})
+        with self._connect() as conn:
+            if color_idx is None:
+                used_cnt = int(conn.execute("SELECT COUNT(*) FROM task_link_groups").fetchone()[0])
+                c_idx = used_cnt % LINK_GROUP_COLOR_COUNT
+            else:
+                c_idx = int(color_idx) % LINK_GROUP_COLOR_COUNT
+            cur = conn.execute(
+                "INSERT INTO task_link_groups (title, basis, color_idx, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (clean_title, clean_basis, c_idx, ts, ts),
+            )
+            gid = int(cur.lastrowid)
+            for tid in clean_tids:
+                row = conn.execute(
+                    "SELECT id FROM tasks WHERE id = ? AND COALESCE(deleted_at, '') = ''", (tid,)
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO task_group_members (group_id, task_id, added_at) VALUES (?, ?, ?)",
+                        (gid, tid, ts),
+                    )
+                    conn.execute(
+                        "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                        (tid, f"Задача включена в общую задачу «{clean_title}».", ts),
+                    )
+            return gid
+
+    def update_link_group(
+        self,
+        group_id: int,
+        title: str,
+        basis: str = "",
+        task_ids: Optional[list[int]] = None,
+        color_idx: Optional[int] = None,
+    ) -> bool:
+        """Обновляет название, основание, цвет и (опционально) состав карточек общей задачи (v6.9)."""
+        gid = int(group_id)
+        clean_title = (title or "").strip()
+        if not clean_title:
+            raise ValueError("Укажите заголовок общей задачи.")
+        clean_basis = (basis or "").strip()
+        ts = now_ru_str()
+        with self._connect() as conn:
+            exists = conn.execute("SELECT id, color_idx FROM task_link_groups WHERE id = ?", (gid,)).fetchone()
+            if exists is None:
+                return False
+            new_cidx = (int(color_idx) % LINK_GROUP_COLOR_COUNT) if color_idx is not None else int(exists["color_idx"] or 0)
+            conn.execute(
+                "UPDATE task_link_groups SET title = ?, basis = ?, color_idx = ?, updated_at = ? WHERE id = ?",
+                (clean_title, clean_basis, new_cidx, ts, gid),
+            )
+            if task_ids is not None:
+                want_set = {int(x) for x in task_ids}
+                cur_rows = conn.execute(
+                    "SELECT task_id FROM task_group_members WHERE group_id = ?", (gid,)
+                ).fetchall()
+                cur_set = {int(r["task_id"]) for r in cur_rows}
+                for rem_tid in sorted(cur_set - want_set):
+                    conn.execute(
+                        "DELETE FROM task_group_members WHERE group_id = ? AND task_id = ?",
+                        (gid, rem_tid),
+                    )
+                for add_tid in sorted(want_set - cur_set):
+                    t_ok = conn.execute(
+                        "SELECT id FROM tasks WHERE id = ? AND COALESCE(deleted_at, '') = ''", (add_tid,)
+                    ).fetchone()
+                    if t_ok is not None:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO task_group_members (group_id, task_id, added_at) VALUES (?, ?, ?)",
+                            (gid, add_tid, ts),
+                        )
+            return True
+
+    def delete_link_group(self, group_id: int) -> bool:
+        """Удаляет общую задачу (сами карточки дел остаются нетронутыми)."""
+        gid = int(group_id)
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM task_link_groups WHERE id = ?", (gid,))
+            return cur.rowcount > 0
+
+    def set_task_groups_for_task(self, task_id: int, group_ids: list[int]) -> None:
+        """Задаёт точный список общих задач, в которые входит указанная карточка (многие-ко-многим, v6.9)."""
+        tid = int(task_id)
+        want = {int(g) for g in group_ids}
+        ts = now_ru_str()
+        with self._connect() as conn:
+            t_ok = conn.execute(
+                "SELECT id FROM tasks WHERE id = ? AND COALESCE(deleted_at, '') = ''", (tid,)
+            ).fetchone()
+            if t_ok is None:
+                raise ValueError("Задача не найдена.")
+            cur_rows = conn.execute(
+                "SELECT group_id FROM task_group_members WHERE task_id = ?", (tid,)
+            ).fetchall()
+            cur_set = {int(r["group_id"]) for r in cur_rows}
+            for rem_g in sorted(cur_set - want):
+                conn.execute(
+                    "DELETE FROM task_group_members WHERE group_id = ? AND task_id = ?",
+                    (rem_g, tid),
+                )
+            for add_g in sorted(want - cur_set):
+                g_row = conn.execute(
+                    "SELECT id, title FROM task_link_groups WHERE id = ?", (add_g,)
+                ).fetchone()
+                if g_row is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO task_group_members (group_id, task_id, added_at) VALUES (?, ?, ?)",
+                        (add_g, tid, ts),
+                    )
+                    g_ttl = str(g_row["title"] or "").strip() or f"#{add_g}"
+                    conn.execute(
+                        "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                        (tid, f"Задача включена в общую задачу «{g_ttl}».", ts),
+                    )
+
+    def add_task_to_group(self, group_id: int, task_id: int) -> bool:
+        """Добавляет карточку задачи в указанную общую задачу."""
+        gid, tid = int(group_id), int(task_id)
+        ts = now_ru_str()
+        with self._connect() as conn:
+            g_row = conn.execute("SELECT id, title FROM task_link_groups WHERE id = ?", (gid,)).fetchone()
+            t_row = conn.execute(
+                "SELECT id FROM tasks WHERE id = ? AND COALESCE(deleted_at, '') = ''", (tid,)
+            ).fetchone()
+            if g_row is None or t_row is None:
+                return False
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO task_group_members (group_id, task_id, added_at) VALUES (?, ?, ?)",
+                (gid, tid, ts),
+            )
+            if cur.rowcount > 0:
+                g_ttl = str(g_row["title"] or "").strip() or f"#{gid}"
+                conn.execute(
+                    "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
+                    (tid, f"Задача включена в общую задачу «{g_ttl}».", ts),
+                )
+                return True
+            return False
+
+    def remove_task_from_group(self, group_id: int, task_id: int) -> bool:
+        """Исключает карточку задачи из указанной общей задачи."""
+        gid, tid = int(group_id), int(task_id)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM task_group_members WHERE group_id = ? AND task_id = ?",
+                (gid, tid),
+            )
+            return cur.rowcount > 0
+
+    def get_task_links_map(self) -> dict[int, list[int]]:
+        """Возвращает карту соседних задач по общим задачам (обратная совместимость)."""
+        return self.get_task_groups_full()["links_map"]
 
     def get_linked_tasks(self, task_id: int) -> list[dict[str, Any]]:
-        """Возвращает список связанных дел (двунаправленные связи task_links)."""
+        """Возвращает список соседних задач, разделяющих хотя бы одну общую задачу с task_id."""
+        tid = int(task_id)
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT
-                    l.id AS link_id,
-                    l.relation_note,
-                    l.created_at AS linked_at,
+                SELECT DISTINCT
                     t.id, t.title, t.status, t.priority, t.category, t.deadline
-                FROM task_links l
-                INNER JOIN tasks t
-                    ON t.id = CASE WHEN l.task_id_1 = ? THEN l.task_id_2 ELSE l.task_id_1 END
-                WHERE (l.task_id_1 = ? OR l.task_id_2 = ?)
+                FROM task_group_members m1
+                INNER JOIN task_group_members m2 ON m2.group_id = m1.group_id AND m2.task_id != m1.task_id
+                INNER JOIN tasks t ON t.id = m2.task_id
+                WHERE m1.task_id = ?
                   AND COALESCE(t.deleted_at, '') = ''
                 ORDER BY t.id ASC
                 """,
-                (task_id, task_id, task_id),
+                (tid,),
             ).fetchall()
         res: list[dict[str, Any]] = []
         for r in rows:
@@ -9722,55 +10156,29 @@ class DatabaseManager:
         task_id_a: int,
         task_id_b: int,
         relation_note: str = "",
+        group_title: Optional[str] = None,
+        group_basis: Optional[str] = None,
+        group_id: Optional[int] = None,
     ) -> bool:
-        """Создаёт двунаправленную связь между двумя задачами."""
+        """Обёртка обратной совместимости: добавляет пару задач в указанную или новую общую задачу."""
         a, b = int(task_id_a), int(task_id_b)
         if a == b:
             raise ValueError("Нельзя связать задачу саму с собой.")
-        lo, hi = (a, b) if a < b else (b, a)
-        ts = now_ru_str()
-        with self._connect() as conn:
-            t_lo = conn.execute(
-                "SELECT id, title, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
-                (lo,),
-            ).fetchone()
-            t_hi = conn.execute(
-                "SELECT id, title, COALESCE(deleted_at, '') AS deleted_at FROM tasks WHERE id = ?",
-                (hi,),
-            ).fetchone()
-            if t_lo is None or t_hi is None:
-                raise ValueError("Одна из связываемых задач не найдена.")
-            if str(t_lo["deleted_at"] or "").strip() or str(t_hi["deleted_at"] or "").strip():
-                raise ValueError(
-                    "Нельзя связать дело с задачей, находящейся в «Корзине». Сначала восстановите её."
-                )
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO task_links (task_id_1, task_id_2, relation_note, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (lo, hi, (relation_note or "").strip(), ts),
-            )
-            if cur.rowcount == 0:
-                return False
-            conn.execute(
-                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
-                (a, f"Добавлена связь с делом #{b} «{t_hi['title'] if b == hi else t_lo['title']}».", ts),
-            )
-            conn.execute(
-                "INSERT INTO logs (task_id, note, created_at) VALUES (?, ?, ?)",
-                (b, f"Добавлена связь с делом #{a} «{t_lo['title'] if a == lo else t_hi['title']}».", ts),
-            )
-            return True
+        if group_id is not None:
+            r1 = self.add_task_to_group(group_id, a)
+            r2 = self.add_task_to_group(group_id, b)
+            return r1 or r2
+        ttl = (group_title or "").strip() or f"Общая задача (#{min(a, b)}, #{max(a, b)})"
+        self.create_link_group(title=ttl, basis=(group_basis or relation_note or "").strip(), task_ids=[a, b])
+        return True
 
     def remove_task_link(self, task_id_a: int, task_id_b: int) -> bool:
-        """Удаляет связь между двумя задачами."""
+        """Обёртка обратной совместимости: удаляет legacy-запись из task_links."""
         a, b = int(task_id_a), int(task_id_b)
         lo, hi = (a, b) if a < b else (b, a)
         with self._connect() as conn:
             cur = conn.execute(
-                "DELETE FROM task_links WHERE task_id_1 = ? AND task_id_2 = ?",
-                (lo, hi),
+                "DELETE FROM task_links WHERE task_id_1 = ? AND task_id_2 = ?", (lo, hi)
             )
             return cur.rowcount > 0
 
@@ -12310,6 +12718,7 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             ("Описание / Правовая позиция", 46.0, "left"),
             ("Создана", 16.5, "center"),
             ("Изменена", 16.5, "center"),
+            ("Общие задачи / Связки", 32.0, "left"),
         ]
         n_reg_cols = len(reg_cols)
         last_reg_col_ltr = get_column_letter(n_reg_cols)
@@ -12348,6 +12757,8 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             cell.border = head_border
             ws_reg.column_dimensions[get_column_letter(col_idx)].width = col_w
 
+        groups_full_xl = self.get_task_groups_full()
+        xl_task_groups = groups_full_xl["task_groups"]
         task_palette_by_id: dict[int, tuple[str, str, str]] = {}
         reg_start_row = 5
         cur_row = reg_start_row
@@ -12415,6 +12826,18 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                     desc_clean or "—",
                     created_clean,
                     upd_clean,
+                    (
+                        "; ".join(
+                            (
+                                (g["title"] or f"Общая задача #{g['id']}")
+                                + f" ({g['tasks_count']})"
+                                + (f" — {g['basis']}" if (len(xl_task_groups.get(tid, [])) == 1 and g.get("basis")) else "")
+                            )
+                            for g in xl_task_groups.get(tid, [])
+                        )
+                        if xl_task_groups.get(tid)
+                        else "—"
+                    ),
                 ]
 
                 row_fill = _fill(row_bg)
@@ -12476,6 +12899,14 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                     elif col_idx in (13, 14):  # Создана / Изменена
                         cell.number_format = "@"
                         cell.font = Font(name=FONT_NAME, size=9, color="475569")
+                    elif col_idx == 15:  # Общие задачи / Связки
+                        cell.number_format = "@"
+                        if xl_task_groups.get(tid):
+                            cell.fill = _fill("E0F2FE")
+                            cell.font = Font(name=FONT_NAME, size=9, bold=True, color="0B586E")
+                        else:
+                            cell.alignment = align_center
+                            cell.font = Font(name=FONT_NAME, size=9, color="94A3B8")
 
                 ws_reg.row_dimensions[cur_row].height = _estimate_row_height(
                     [
@@ -13287,6 +13718,8 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
                 for lrow in log_rows:
                     latest_log_map[int(lrow["task_id"])] = dict(lrow)
 
+        html_groups_full = self.get_task_groups_full()
+        html_task_groups = html_groups_full["task_groups"]
         rows_html: list[str] = []
         for t in records:
             row_class = ""
@@ -13312,6 +13745,14 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             prio_cls = "tag-crit" if t["priority"] == PRIORITY_PROCEDURAL else "tag-neutral"
 
             details_parts: list[str] = []
+            _t_grps = html_task_groups.get(int(t["id"]), [])
+            if _t_grps:
+                _g_badges = " ".join(
+                    f'<span class="tag tag-neutral" style="background:#d2f1f6;color:#0b586e;margin-right:4px;">'
+                    + f'🔗 {html.escape(g["title"] or ("Общая задача #" + str(g["id"])))} ({g["tasks_count"]})</span>'
+                    for g in _t_grps
+                )
+                details_parts.append(f'<div style="margin-bottom:4px;">{_g_badges}</div>')
             if t.get("description"):
                 desc_safe = render_rich_text_to_html(t["description"])
                 details_parts.append(f'<div class="desc-text">{desc_safe}</div>')
@@ -13849,19 +14290,43 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
             else ""
         )
 
-        # --- Связанные дела ---
-        linked_tasks = self.get_linked_tasks(task_id)
-        linked_parts: list[str] = [
-            f'<li><strong>#{lt["id"]}</strong> {html.escape(lt["title"])}'
-            f' <span class="tag tag-neutral">{html.escape(lt["status"])}</span>'
-            + (f' <span class="muted">({html.escape(lt["relation_note"])})</span>' if lt.get("relation_note") else "")
-            + "</li>"
-            for lt in linked_tasks
-        ]
+        # --- Общие задачи / Массивы (многие-ко-многим, v6.9) ---
+        card_groups = self.get_groups_for_task(task_id)
+        grp_blocks_html: list[str] = []
+        if card_groups:
+            all_sib_ids = sorted({tid_s for g in card_groups for tid_s in g["task_ids"] if tid_s != int(task_id)})
+            sib_map: dict[int, dict[str, Any]] = {}
+            if all_sib_ids:
+                ph_s = ",".join("?" for _ in all_sib_ids)
+                with self._connect() as conn:
+                    for sr in conn.execute(
+                        f"SELECT id, title, status FROM tasks WHERE id IN ({ph_s}) AND COALESCE(deleted_at, '') = ''",
+                        all_sib_ids,
+                    ).fetchall():
+                        sib_map[int(sr["id"])] = dict(sr)
+            for cg in card_groups:
+                gt_s = html.escape(cg["title"] or f"Общая задача #{cg['id']}")
+                gb_s = (
+                    f'<div class="muted" style="margin-top:3px;"><strong>Основание:</strong> {html.escape(cg["basis"])}</div>'
+                    if cg.get("basis")
+                    else ""
+                )
+                sib_lis = [
+                    f'<li><strong>#{sid}</strong> {html.escape(sib_map[sid]["title"])}'
+                    f' <span class="tag tag-neutral">{html.escape(sib_map[sid]["status"])}</span></li>'
+                    for sid in cg["task_ids"]
+                    if sid != int(task_id) and sid in sib_map
+                ]
+                sib_ul = f'<ul class="file-list" style="margin-top:6px;">{"".join(sib_lis)}</ul>' if sib_lis else ""
+                grp_blocks_html.append(
+                    f'<div style="background:#eef8fa;border-left:4px solid #0e7490;padding:8px 11px;'
+                    f'border-radius:0 6px 6px 0;margin-bottom:8px;">'
+                    f'<div><strong>🔗 {gt_s} ({cg["tasks_count"]} дел)</strong></div>{gb_s}{sib_ul}</div>'
+                )
         linked_block = (
-            f'<div class="section"><h2>Связанные дела ({len(linked_tasks)})</h2>'
-            f'<ul class="file-list">{"".join(linked_parts)}</ul></div>'
-            if linked_tasks
+            f'<div class="section"><h2>Общие задачи / Связки ({len(card_groups)})</h2>'
+            f'{"".join(grp_blocks_html)}</div>'
+            if grp_blocks_html
             else ""
         )
 
