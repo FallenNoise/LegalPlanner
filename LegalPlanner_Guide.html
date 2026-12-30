@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Юридический планер v6.9 — Руководство пользователя, развертывание и история версий</title>
+    <title>Юридический планер v7.0 — Новогоднее юбилейное руководство пользователя и история версий</title>
     <style>
         :root {
             --bg: #eef5fc;
@@ -29,14 +29,26 @@
             font-size: 14px;
             line-height: 1.6;
             color: var(--text);
-            background: var(--bg);
+            background: radial-gradient(circle at 12% 8%, #dbeafe 0%, #eef5fc 36%, #e0f2fe 72%, #fef3c7 100%);
+            background-attachment: fixed;
             margin: 0;
             padding: 24px 16px 48px 16px;
         }
-        .page {
-            max-width: 1040px;
-            margin: 0 auto;
-        }
+        .ny-page-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 999; }
+        body.snow-off .ny-page-canvas { display: none; }
+        .ny-garland { position: absolute; top: 6px; left: 12px; right: 12px; height: 22px; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; z-index: 3; }
+        body.garland-off .ny-garland { display: none; }
+        .ny-bulb { width: 10px; height: 13px; border-radius: 50% 50% 50% 50% / 38% 38% 62% 62%; position: relative; animation: nyTwinkle 2.2s ease-in-out infinite; }
+        .ny-bulb::before { content: ""; position: absolute; top: -3px; left: 2px; width: 6px; height: 4px; background: #1e293b; border-radius: 2px; }
+        .ny-bulb.b-red    { background: #fb7185; box-shadow: 0 0 10px #ef4444, 0 0 18px rgba(239,68,68,0.65); }
+        .ny-bulb.b-gold   { background: #fde047; box-shadow: 0 0 10px #f59e0b, 0 0 18px rgba(245,158,11,0.65); animation-delay: 0.45s; }
+        .ny-bulb.b-green  { background: #4ade80; box-shadow: 0 0 10px #22c55e, 0 0 18px rgba(34,197,94,0.65); animation-delay: 0.9s; }
+        .ny-bulb.b-blue   { background: #38bdf8; box-shadow: 0 0 10px #0ea5e9, 0 0 18px rgba(14,165,233,0.65); animation-delay: 1.35s; }
+        .ny-bulb.b-violet { background: #c084fc; box-shadow: 0 0 10px #a855f7, 0 0 18px rgba(168,85,247,0.65); animation-delay: 1.8s; }
+        @keyframes nyTwinkle { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.42; transform: scale(0.86); } }
+        .festive-btn { background: #fef3c7; color: #92400e; border: 1px solid #d97706; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer; }
+        .festive-btn:hover { background: #fde68a; }
+        .page { position: relative; z-index: 2; max-width: 1040px; margin: 0 auto; }
         .hero {
             position: relative;
             overflow: hidden;
@@ -470,7 +482,7 @@
                 background: #ffffff;
                 padding: 0;
             }
-            .nav, .print-btn, .snow-toggle-btn, .ny-snow-layer {
+            .nav, .print-btn, .snow-toggle-btn, .festive-btn, .ny-snow-layer, .ny-page-canvas, .ny-garland {
                 display: none !important;
             }
             section {
@@ -487,9 +499,11 @@
     </style>
 </head>
 <body>
+<canvas class="ny-page-canvas" id="nyPageCanvas" aria-hidden="true"></canvas>
 <div class="page">
 
-    <header class="hero">
+    <header class="hero" style="padding-top:36px;">
+        <div class="ny-garland" aria-hidden="true"><span class="ny-bulb b-red" style="margin-top:0px;"></span><span class="ny-bulb b-gold" style="margin-top:3px;"></span><span class="ny-bulb b-green" style="margin-top:5px;"></span><span class="ny-bulb b-blue" style="margin-top:3px;"></span><span class="ny-bulb b-violet" style="margin-top:0px;"></span><span class="ny-bulb b-red" style="margin-top:0px;"></span><span class="ny-bulb b-gold" style="margin-top:3px;"></span><span class="ny-bulb b-green" style="margin-top:5px;"></span><span class="ny-bulb b-blue" style="margin-top:3px;"></span><span class="ny-bulb b-violet" style="margin-top:0px;"></span><span class="ny-bulb b-red" style="margin-top:0px;"></span><span class="ny-bulb b-gold" style="margin-top:3px;"></span><span class="ny-bulb b-green" style="margin-top:5px;"></span><span class="ny-bulb b-blue" style="margin-top:3px;"></span><span class="ny-bulb b-violet" style="margin-top:0px;"></span><span class="ny-bulb b-red" style="margin-top:0px;"></span><span class="ny-bulb b-gold" style="margin-top:3px;"></span><span class="ny-bulb b-green" style="margin-top:5px;"></span><span class="ny-bulb b-blue" style="margin-top:3px;"></span><span class="ny-bulb b-violet" style="margin-top:0px;"></span></div>
         <div class="ny-snow-layer" aria-hidden="true">
             <span class="ny-flake" style="left:4%;animation-duration:7.5s;animation-delay:0s;">❄</span>
             <span class="ny-flake" style="left:13%;animation-duration:9.2s;animation-delay:1.3s;font-size:11px;">✦</span>
@@ -508,9 +522,9 @@
                     <h1>🎄 Юридический планер — Задачник юрисконсульта</h1>
                     <p class="subtitle">Локальное портативное десктопное приложение под Windows для ведения правовых задач, сроков, этапов, документов, электронной почты и журнала работы</p>
                 </div>
-                <div class="version-badge jubilee">❄ Версия 6.9 • Новогоднее издание &nbsp;|&nbsp; 30.12.2026</div>
+                <div class="version-badge jubilee">🎄 Версия 7.0 • Юбилейное новогоднее издание &nbsp;|&nbsp; 30.12.2026</div>
             </div>
-            <div class="ny-countdown-pill" id="nyCountdownBadge">❄ Новогоднее издание LegalPlanner v6.9 • Пусть все сроки и дела будут в идеальном порядке!</div>
+            <div class="ny-countdown-pill" id="nyCountdownBadge">🎄 Юбилейное новогоднее издание LegalPlanner v7.0 • Пусть в новом 2027 году все сроки и дела будут в идеальном порядке!</div>
             <div class="hero-copyright">
                 <span><strong>Разработчик:</strong> Бойбородов Илья Олегович (FallenNoise)</span>
                 <span><strong>E-mail:</strong> <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a></span>
@@ -526,36 +540,38 @@
         <a href="#hotkeys">Горячие клавиши и советы</a>
         <a href="#changelog">История изменений по версиям</a>
         <button class="snow-toggle-btn" id="btnToggleSnow" onclick="toggleGuideSnow()">❄ Снег: Вкл</button>
+        <button class="snow-toggle-btn" id="btnToggleGarland" onclick="toggleGuideGarland()">💡 Гирлянда: Вкл</button>
+        <button class="festive-btn" onclick="launchGuideFireworks()">🎆 Салют</button>
         <button class="print-btn" onclick="window.print()">Печать / PDF</button>
     </nav>
 
     <div class="jubilee-banner">
         <div class="jubilee-head">
             <div class="jubilee-title-wrap">
-                <span class="jubilee-pill">★ Линейка 6.x • Релиз v6.9</span>
-                <h2>Юридический планер v6.9 — Новогоднее издание: оглавление массивов связок, аккуратная карточка с разворотом описания, Библиотека и «Почта»</h2>
+                <span class="jubilee-pill">★ Юбилейный релиз v7.0 • Новогоднее издание 2027</span>
+                <h2>Юридический планер v7.0 — Новогоднее юбилейное издание: «Итоги года / периода» (Wrapped), «Общие задачи», быстрая карточка, Библиотека и «Почта»</h2>
             </div>
-            <span class="jubilee-date">30.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.8</span>
+            <span class="jubilee-date">30.12.2026 &nbsp;•&nbsp; 100% совместимость с v2.6–v6.9</span>
         </div>
         <p class="jubilee-lead">
-            <strong>Комбо-модуль «Почта»</strong> — ключевое нововведение линейки 6.x: отправляйте письма и пакеты документов напрямую из <strong>Карточки задачи</strong>, вкладки <strong>«Документы»</strong> и <strong>«Библиотеки документов»</strong> без сторонних библиотек — через <strong>SMTP</strong> (Mail.ru / Яндекс Почта / Gmail / корпоративный сервер), редактируемый черновик <strong>Microsoft Outlook / .eml</strong> или <strong>Веб-почту</strong> в браузере, с автоподстановкой E-mail из справочника <strong>«Контрагенты / Объекты»</strong> и автоматической фиксацией в <strong>«Ходе работы»</strong>.
+            <strong>Юбилейная версия 7.0</strong> открывает новую веху планера: встречайте праздничную и при этом практичную круглый год функцию <strong>«Итоги года / Итоги периода» (LegalPlanner Wrapped)</strong> — личная аналитика закрытых дел, этапов, документов, общих задач и рабочих серий с живой новогодней шапкой, HiDPI-графиком и экспортом в печатную <strong>HTML-открытку (A4)</strong>, а также полную систему <strong>«Общие задачи»</strong> (многие-ко-многим, 16 цветов), ускоренный интерфейс «Умный гибрид», Библиотеку документов и комбо-модуль «Почта».
         </p>
         <div class="jubilee-grid">
             <div class="jubilee-card">
-                <div class="jubilee-card-title">3 режима отправки в одном окне</div>
-                <p>Прямая отправка <strong>SMTP</strong> (пресеты Mail.ru, Яндекс, Gmail и свой сервер), готовый черновик <strong>Microsoft Outlook / .eml</strong> с вложениями и помощник <strong>Веб-почты</strong> (браузер + подготовленная папка с файлами).</p>
+                <div class="jubilee-card-title">🎄 Итоги года / периода (Wrapped)</div>
+                <p>Сводка за <strong>Год / Квартал / Месяц / Всё время</strong>: 6 KPI-плиток, 2× HiDPI график активности, топ категорий и контрагентов, персональный «Титул периода», копирование текста и экспорт новогодней <strong>HTML-открытки (A4)</strong>.</p>
             </div>
             <div class="jubilee-card">
-                <div class="jubilee-card-title">Из Карточки, Документов и Библиотеки</div>
-                <p>Кнопка <strong>«Почта»</strong> в Карточке, чекбоксы и конверт на каждом файле во вкладке «Документы», кнопка панели и ПКМ-меню в «Библиотеке», упаковка вложений в <code>.zip</code> и контроль объёма (&gt; 20 МБ).</p>
+                <div class="jubilee-card-title">🔗 Общие задачи (16 цветов, M2M)</div>
+                <p>Объединяйте карточки в массивы галочками (одно дело может входить сразу в несколько общих задач), выбирайте любой из <strong>16 цветов</strong>, фильтруйте <strong>«Отдельные дела»</strong> и комбинируйте с любыми фильтрами.</p>
             </div>
             <div class="jubilee-card">
-                <div class="jubilee-card-title">E-mail контрагентов и «Ход работы»</div>
-                <p>Новое поле <strong>E-mail</strong> в справочнике <strong>«Контрагенты / Объекты»</strong> автоматически подставляет адреса всех контрагентов дела; редактируемые <strong>шаблоны темы и текста писем</strong> (в «Шаблонах» и прямо в окне письма), подпись и автозапись в журнал задачи.</p>
+                <div class="jubilee-card-title">⚡ Быстрая карточка и S2-статусы</div>
+                <p>«Умный гибрид» (<strong>22–24</strong> вызова <code>.configure()</code> за клик), ровный правый край, разворот описания по клику в текст, пауза дедлайнов для <strong>«Заморожена / Отложена»</strong> и 8-KPI отчёт <strong>Excel (.xlsx)</strong>.</p>
             </div>
             <div class="jubilee-card">
-                <div class="jubilee-card-title">SSL Windows, IMAP и 67 HiDPI-иконок</div>
-                <p>Автоподгрузка сертификатов Windows (<code>ROOT</code>/<code>CA</code>) + опция для антивирусов с SSL-инспекцией, копия в «Отправленные» по IMAP (с кириллицей UTF-7), локальный <code>planner_config.json</code> и 67 иконок (<code>mail</code>).</p>
+                <div class="jubilee-card-title">📧 Почта, Библиотека и 24 живые темы</div>
+                <p>Отправка писем (SMTP / Outlook / Веб-почта) с автоподстановкой E-mail контрагентов, быстрый фоновый предпросмотр PDF/DOCX/XLSX в «Библиотеке», 24 интерактивные темы и фикс сворачивания модальных окон Windows.</p>
             </div>
         </div>
     </div>
@@ -677,7 +693,7 @@
                 </ul>
             </div>
             <div class="card">
-                <h4>Раздел «Библиотека документов» и «Уставной фонд» (единый электронный архив, v5.2–v6.9)</h4>
+                <h4>Раздел «Библиотека документов» и «Уставной фонд» (единый электронный архив, v5.2–v7.0)</h4>
                 <ul>
                     <li><strong>Полноэкранное 3-колоночное окно с автовыравниванием колонок (v6.4):</strong> открывается сразу <strong>на весь экран</strong> кнопкой <strong>«Библиотека»</strong> и автоматически подбирает ширину каталога полок, списка документов и предпросмотра по содержимому (кнопка <strong>«Автоширина»</strong>, полные названия полок до 46 символов и динамические переносы); объединяет вложения всех активных задач и самостоятельные общие документы без привязки к задаче (<code>attachments\library\</code> — устав, реквизиты, доверенности, типовые формы, автоматически попадают в бэкапы и Яндекс.Диск).</li>
                     <li><strong>Полнотекстовый поиск и встроенный предпросмотр:</strong> индексация и поиск внутри текста <strong><code>.pdf</code> (через <code>pypdf</code>)</strong>, <code>.docx</code>, <code>.xlsx</code>/<code>.xlsm</code>, <code>.odt</code>, <code>.rtf</code>, <code>.txt</code>, <code>.csv</code>, <code>.html</code> с выбором области («Везде», «Только внутри текста», «Только названия и реквизиты»), сниппетами совпадений, предпросмотром изображений (<code>Pillow</code>) и подсветкой найденных слов прямо в тексте.</li>
@@ -687,7 +703,7 @@
                 </ul>
             </div>
             <div class="card">
-                <h4>Живые дизайн-системы тем v5.0–v6.9: все 24 темы интерактивны, вечные даты/годовщины и 67 HiDPI-иконок</h4>
+                <h4>Живые дизайн-системы тем v5.0–v7.0: все 24 темы интерактивны, вечные даты/годовщины и 69 HiDPI-иконок</h4>
                 <ul>
                     <li><strong>24 готовые темы оформления (2 базовые + 11 праздничных и сезонных групп в Тёмном и Светлом исполнении):</strong> классические <strong>Тёмная</strong> и <strong>Светлая</strong>, а также <strong>Новый год</strong>, <strong>23 Февраля</strong>, <strong>8 Марта</strong>, <strong>9 Мая — День Победы</strong>, <strong>12 Июня — День России</strong>, <strong>Золотая осень</strong>, <strong>Хэллоуин (31 октября)</strong>, <strong>День рождения (9 июля, 09.07.1987 — с живым счётчиком возраста и обратным отсчётом)</strong>, <strong>3 Декабря — День юриста</strong>, <strong>12 Декабря — День Конституции РФ</strong> и <strong>Торжественная юридическая классика</strong>.</li>
                     <li><strong>Кардинальное преображение интерфейса при смене темы:</strong> динамическая <strong>тематическая HD-эмблема</strong> «Весы правосудия» с уникальным круглым мини-медальоном, <strong>многоцветный декоративный фриз</strong> шапки, полноширинная праздничная плашка в шапке (не обрезается кнопками при любом DPI), <strong>изменение геометрии углов</strong> (<code>6–7 px</code> строгий стиль / <code>12 px</code> классика / <code>13–15 px</code> праздничный), единый акцент кнопок и вкладок, сохранение индивидуальных контрастных цветов всех 8 KPI-плиток (с адаптацией радиуса углов под тему) и кликабельный бейдж темы в статус-баре.</li>
@@ -793,7 +809,7 @@
         <ol>
             <li>Установите Python 3.10–3.13 с сайта <code>python.org</code>, обязательно отметив галочку <strong>Add python.exe to PATH</strong>.</li>
             <li>Создайте короткую папку для сборки без кириллицы и пробелов, например <code>C:\LegalPlanner_build\</code>.</li>
-            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v6.9.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
+            <li>Распакуйте в неё все файлы из архива <code>LegalPlanner_pack_v7.0.zip</code> (<code>database.py</code>, <code>main.py</code>, <code>app_icon.ico</code>, <code>build_exe.bat</code>, <code>LegalPlanner_Guide.html</code>).</li>
             <li>Запустите <code>build_exe.bat</code> двойным кликом (или через командную строку <code>cmd</code>). Скрипт сам очистит старый кеш, создаст окружение <code>.venv</code>, установит <code>customtkinter</code>, <code>pillow</code>, <code>openpyxl</code>, <code>pypdf</code>, <code>pypdfium2</code> и <code>pyinstaller</code>, соберёт <code>dist\LegalPlanner.exe</code> и скопирует туда <code>LegalPlanner_Guide.html</code>.</li>
         </ol>
 
@@ -859,7 +875,7 @@
             <li><code>Ctrl+Enter</code> в поле журнала хода работы или в окне редактирования этапа — быстрое сохранение записи.</li>
             <li><code>Esc</code> — быстрое закрытие любого всплывающего окна (календарь, редактирование этапа, управление базой данных).</li>
             <li><strong>Ложное срабатывание антивируса на .exe:</strong> для программ, собранных PyInstaller в один файл, Защитник Windows иногда выдаёт предупреждение SmartScreen. При необходимости добавьте рабочую папку с <code>LegalPlanner.exe</code> в исключения антивируса.</li>
-            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 6.9 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
+            <li><strong>Открытие справки из программы:</strong> нажмите левой кнопкой мыши по надписи <code>Версия 7.0 (Справка)</code> в правом нижнем углу главного окна — откроется этот файл.</li>
         </ul>
     </section>
 
@@ -871,6 +887,20 @@
         <p>Список ведётся в обратном хронологическом порядке (актуальная версия сверху) и дополняется с каждой новой сборкой.</p>
 
         <div class="changelog-item latest">
+            <div class="ver-head">
+                <span class="ver-tag">v7.0</span>
+                <span class="ver-title">🎄 Юбилейный новогодний релиз: «Итоги года / Итоги периода» (LegalPlanner Wrapped) и праздничное оформление документации со снегом и салютом</span>
+                <span class="ver-date">30.12.2026</span>
+            </div>
+            <ul>
+                <li><strong>Окно «Итоги года / Итоги периода» (<code>PeriodSummaryDialog</code>, <code>get_period_wrapped_stats</code>):</strong> мгновенная аналитика вашей работы за <em>Текущий год</em>, <em>Прошлый год</em>, <em>Квартал</em>, <em>Месяц</em> или <em>Всё время</em> — 6 KPI-карточек (выполненные дела, закрытые этапы, записи журнала, документы и Библиотека, общие задачи, активные рабочие дни и лучшая серия), 2× HiDPI PIL-график динамики с выделенным пиком <code>★</code>, топ категорий и контрагентов, крупнейшие общие задачи и автоматически присваиваемый <em>«Титул периода»</em>.</li>
+                <li><strong>Живая новогодняя шапка на пуле Canvas-объектов, копирование и печатная HTML-открытка (A4):</strong> в шапке окна мягко падает снег, мерцает гирлянда и запускается мини-салют (сверхлёгкий пул без пересоздания текста на кадрах); одной кнопкой можно скопировать текстовую сводку в буфер обмена или сохранить автономную праздничную <strong>HTML-открытку (A4)</strong> с SVG-графиком и отключаемым снегом (<code>export_wrapped_to_html</code>).</li>
+                <li><strong>Удобный доступ круглый год:</strong> кнопка <strong>«Итоги»</strong> добавлена в панель фильтров рядом с <code>Ctrl+K</code> и <code>Корзина</code> (видна во всех 24 темах без перегрузки верхней панели), праздничная золотая кнопка <strong>«Итоги года»</strong> выведена на новогодний баннер, а также добавлен переход из «Утреннего брифинга».</li>
+                <li><strong>Новогоднее интерактивное руководство v7.0:</strong> в <code>LegalPlanner_Guide.html</code> добавлены полноэкранный HTML5-снегопад, мерцающая гирлянда из 20 цветных лампочек, интерактивная кнопка <strong>«🎆 Салют»</strong>, переключатели снега и гирлянды с сохранением в <code>localStorage</code> и чистый режим печати PDF/A4.</li>
+            </ul>
+        </div>
+
+        <div class="changelog-item">
             <div class="ver-head">
                 <span class="ver-tag">v6.9</span>
                 <span class="ver-title">Система «Общие задачи / Массивы» (многие-ко-многим): набор карточек чекбоксами, крупные иконки плашек, бейджи «Название (N)», выделение отдельных дел и фикс сворачивания окон</span>
@@ -1697,7 +1727,7 @@
     </section>
 
     <footer>
-        <strong>Юридический планер (Задачник юрисконсульта) — Версия 6.9</strong><br>
+        <strong>Юридический планер (Задачник юрисконсульта) — Юбилейная версия 7.0</strong><br>
         &copy; Разработчик: <strong>Бойбородов Илья Олегович (FallenNoise)</strong> &nbsp;|&nbsp;
         E-mail: <a href="mailto:fflash08@mail.ru">fflash08@mail.ru</a>
     </footer>
@@ -1706,8 +1736,7 @@
 <script>
 (function() {
     function ruPlural(n, f1, f2, f5) {
-        var m = Math.abs(n) % 100;
-        var d = m % 10;
+        var m = Math.abs(n) % 100; var d = m % 10;
         if (m >= 11 && m <= 19) return f5;
         if (d === 1) return f1;
         if (d >= 2 && d <= 4) return f2;
@@ -1715,35 +1744,98 @@
     }
     var badge = document.getElementById("nyCountdownBadge");
     if (badge) {
-        var now = new Date();
-        var y = now.getFullYear(), m = now.getMonth() + 1, day = now.getDate();
+        var now = new Date(); var y = now.getFullYear(), m = now.getMonth() + 1, day = now.getDate();
         if (m === 1 && day <= 14) {
-            badge.textContent = "🎄 С Новым " + y + " годом! • Пусть все дела и сроки будут в идеальном порядке!";
+            badge.textContent = "🎄 С Новым " + y + " годом! • Юбилейное издание LegalPlanner v7.0 • Пусть все дела и сроки будут в идеальном порядке!";
         } else if (m === 12 && day === 31) {
-            badge.textContent = "🎄 С наступающим Новым " + (y + 1) + " годом! • До полуночи — считанные часы!";
+            badge.textContent = "🎄 С наступающим Новым " + (y + 1) + " годом! • До полуночи — считанные часы! • LegalPlanner v7.0";
         } else {
-            var target = new Date(y + 1, 0, 1);
-            var todayStart = new Date(y, now.getMonth(), day);
+            var target = new Date(y + 1, 0, 1); var todayStart = new Date(y, now.getMonth(), day);
             var days = Math.max(1, Math.round((target - todayStart) / 86400000));
-            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Новогоднее издание LegalPlanner v6.9";
+            badge.textContent = "❄ До Нового " + (y + 1) + " года: " + days + " " + ruPlural(days, "день", "дня", "дней") + " (01.01." + (y + 1) + ") • Юбилейное новогоднее издание LegalPlanner v7.0";
         }
     }
-    var btn = document.getElementById("btnToggleSnow");
-    function syncSnowBtn() {
-        var off = document.body.classList.contains("snow-off");
-        if (btn) btn.textContent = off ? "❄ Снег: Выкл" : "❄ Снег: Вкл";
+    var btnSnow = document.getElementById("btnToggleSnow");
+    var btnGarland = document.getElementById("btnToggleGarland");
+    function syncBtns() {
+        var snowOff = document.body.classList.contains("snow-off");
+        var garOff = document.body.classList.contains("garland-off");
+        if (btnSnow) btnSnow.textContent = snowOff ? "❄ Снег: Выкл" : "❄ Снег: Вкл";
+        if (btnGarland) btnGarland.textContent = garOff ? "💡 Гирлянда: Выкл" : "💡 Гирлянда: Вкл";
     }
     try {
         if (localStorage.getItem("lp_guide_snow") === "0") document.body.classList.add("snow-off");
+        if (localStorage.getItem("lp_guide_garland") === "0") document.body.classList.add("garland-off");
     } catch (e) {}
-    syncSnowBtn();
+    syncBtns();
     window.toggleGuideSnow = function() {
         document.body.classList.toggle("snow-off");
-        try {
-            localStorage.setItem("lp_guide_snow", document.body.classList.contains("snow-off") ? "0" : "1");
-        } catch (e) {}
-        syncSnowBtn();
+        try { localStorage.setItem("lp_guide_snow", document.body.classList.contains("snow-off") ? "0" : "1"); } catch (e) {}
+        syncBtns();
     };
+    window.toggleGuideGarland = function() {
+        document.body.classList.toggle("garland-off");
+        try { localStorage.setItem("lp_guide_garland", document.body.classList.contains("garland-off") ? "0" : "1"); } catch (e) {}
+        syncBtns();
+    };
+    var cv = document.getElementById("nyPageCanvas");
+    if (!cv || !cv.getContext) return;
+    var ctx = cv.getContext("2d"); var flakes = []; var sparks = []; var tickN = 0;
+    function resizeCv() { cv.width = window.innerWidth; cv.height = window.innerHeight; }
+    resizeCv(); window.addEventListener("resize", resizeCv);
+    for (var i = 0; i < 64; i++) {
+        flakes.push({ x: Math.random() * cv.width, y: Math.random() * cv.height, r: 1.4 + Math.random() * 3.1, vy: 0.45 + Math.random() * 1.05, vx: (Math.random() - 0.5) * 0.4, phase: Math.random() * 6.28, alpha: 0.42 + Math.random() * 0.48 });
+    }
+    var fwColors = ["#ef4444", "#fbbf24", "#22c55e", "#38bdf8", "#c084fc", "#fb7185", "#fde047"];
+    function spawnBurst(cx, cy) {
+        var col = fwColors[Math.floor(Math.random() * fwColors.length)];
+        var col2 = fwColors[Math.floor(Math.random() * fwColors.length)];
+        for (var k = 0; k < 28; k++) {
+            var ang = (Math.PI * 2 * k) / 28 + (Math.random() - 0.5) * 0.12;
+            var spd = 1.8 + Math.random() * 4.2;
+            sparks.push({ x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 44 + Math.floor(Math.random() * 20), maxLife: 64, color: (k % 2 === 0) ? col : col2, r: 2.2 + Math.random() * 1.8 });
+        }
+    }
+    window.launchGuideFireworks = function() {
+        if (document.body.classList.contains("snow-off")) { document.body.classList.remove("snow-off"); syncBtns(); }
+        var w = cv.width || window.innerWidth; var h = cv.height || window.innerHeight;
+        spawnBurst(w * 0.25, h * 0.24);
+        setTimeout(function() { spawnBurst(w * 0.52, h * 0.19); }, 180);
+        setTimeout(function() { spawnBurst(w * 0.78, h * 0.26); }, 360);
+    };
+    function loop() {
+        tickN++;
+        var snowOff = document.body.classList.contains("snow-off");
+        if (!snowOff || sparks.length > 0) {
+            ctx.clearRect(0, 0, cv.width, cv.height);
+            if (!snowOff) {
+                for (var i = 0; i < flakes.length; i++) {
+                    var f = flakes[i]; f.y += f.vy; f.x += f.vx + Math.sin(tickN * 0.015 + f.phase) * 0.45;
+                    if (f.y > cv.height + 8) { f.y = -8; f.x = Math.random() * cv.width; }
+                    if (f.x > cv.width + 8) f.x = -8; if (f.x < -8) f.x = cv.width + 8;
+                    ctx.beginPath(); ctx.fillStyle = "rgba(255, 255, 255, " + f.alpha.toFixed(2) + ")";
+                    ctx.shadowColor = "rgba(186, 230, 253, 0.85)"; ctx.shadowBlur = 4;
+                    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+                }
+                ctx.shadowBlur = 0;
+            }
+            if (sparks.length > 0) {
+                var nextSp = [];
+                for (var j = 0; j < sparks.length; j++) {
+                    var s = sparks[j]; s.x += s.vx; s.y += s.vy; s.vy += 0.065; s.vx *= 0.985; s.life--;
+                    if (s.life > 0) {
+                        var op = Math.max(0, s.life / s.maxLife);
+                        ctx.beginPath(); ctx.globalAlpha = op; ctx.fillStyle = s.color;
+                        ctx.arc(s.x, s.y, s.r * (0.45 + 0.55 * op), 0, Math.PI * 2); ctx.fill();
+                        nextSp.push(s);
+                    }
+                }
+                ctx.globalAlpha = 1; sparks = nextSp;
+            }
+        }
+        requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
 })();
 </script>
 </body>

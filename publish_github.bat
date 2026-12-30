@@ -6,7 +6,7 @@ cd /d "%~dp0"
 rem Версия читается автоматически из database.py (APP_VERSION) - править вручную не нужно
 set "APP_VERSION="
 for /f "usebackq tokens=3 delims== " %%a in (`findstr /C:"APP_VERSION: str = " database.py`) do set "APP_VERSION=%%~a"
-if not defined APP_VERSION set "APP_VERSION=6.9"
+if not defined APP_VERSION set "APP_VERSION=7.0"
 
 set "REPO_URL=https://github.com/FallenNoise/LegalPlanner.git"
 set "REPO_WEB=https://github.com/FallenNoise/LegalPlanner"
@@ -87,6 +87,7 @@ echo [4/6] Формирование коммита со всеми измене�
 git diff --cached --quiet
 if not errorlevel 1 goto :no_new_changes
 
+if "%APP_VERSION%"=="7.0" goto :write_v70_msg
 if "%APP_VERSION%"=="6.9" goto :write_v69_msg
 if "%APP_VERSION%"=="6.8" goto :write_v68_msg
 if "%APP_VERSION%"=="6.7" goto :write_v67_msg
@@ -124,6 +125,17 @@ if "%APP_VERSION%"=="3.2" goto :write_v32_msg
 if "%APP_VERSION%"=="3.1" goto :write_v31_msg
 if "%APP_VERSION%"=="3.0" goto :write_v30_msg
 echo Release %TAG_NAME%: LegalPlanner v%APP_VERSION%> "%COMMIT_MSG_FILE%"
+goto :do_commit
+
+:write_v70_msg
+echo Release v7.0: Jubilee New Year Edition — LegalPlanner Wrapped (Year/Period Summary with persistent-pool animated snow/garland/fireworks hero, HiDPI PIL activity chart, printable HTML/A4 card) and Festive Animated Documentation> "%COMMIT_MSG_FILE%"
+echo.>> "%COMMIT_MSG_FILE%"
+echo Изменения юбилейного релиза v7.0:>> "%COMMIT_MSG_FILE%"
+echo - feat(db,wrapped): add get_period_wrapped_stats() (Year/PrevYear/Quarter/Month/All-time KPIs, monthly/weekly activity buckets, peak period, active days streak, top categories/counterparties/groups, earned period title) and offline printable export_wrapped_to_html() with SVG chart and toggleable canvas snow>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,wrapped): add PeriodSummaryDialog ("Итоги года / Итоги периода") with persistent Canvas object pool hero (snow, twinkling garland, fireworks burst at sub-millisecond frame cost), period switcher, 6 pastel KPI tiles, 2x HiDPI PIL bar chart, clipboard summary copy and A4 HTML card export>> "%COMMIT_MSG_FILE%"
+echo - feat(ui,entry): add always-accessible "Итоги" button in filter bar, festive "Итоги года" golden pill in holiday banner and quick trigger in MorningBriefingDialog>> "%COMMIT_MSG_FILE%"
+echo - docs(festive): overhaul LegalPlanner_Guide.html into New Year 2027 Jubilee Edition with full-page canvas snowfall, twinkling CSS garland bulbs, interactive fireworks button, snow/garland toggles, frosted winter backdrop and clean A4 print mode>> "%COMMIT_MSG_FILE%"
+echo - chore(release): bump APP_VERSION to 7.0, update build_exe.bat, publish_github.bat, README.md, CHANGELOG.md and LegalPlanner_Guide.html>> "%COMMIT_MSG_FILE%"
 goto :do_commit
 
 :write_v69_msg

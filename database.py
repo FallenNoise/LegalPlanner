@@ -49,7 +49,7 @@ from typing import Any, Callable, Iterator, Optional
 # Версия и справочники приложения (единый источник истины для database.py и main.py)
 # =============================================================================
 
-APP_VERSION: str = "6.9"
+APP_VERSION: str = "7.0"
 LINK_GROUP_COLOR_COUNT: int = 16
 DEVELOPER_COPYRIGHT: str = "Бойбородов Илья Олегович (FallenNoise), e-mail: fflash08@mail.ru"
 GUIDE_FILENAME: str = "LegalPlanner_Guide.html"
@@ -14628,6 +14628,544 @@ tbody tr:nth-child(even) {{ background: #f8fafc; }}
     # -------------------------------------------------------------------------
     # Полное резервное копирование (.zip)
     # -------------------------------------------------------------------------
+
+    # -------------------------------------------------------------------------
+    # «Итоги года / Итоги периода» (LegalPlanner Wrapped — v7.0)
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_any_ts_to_date(raw: Any) -> Optional[date]:
+        """Разбирает русскую дату/время (ДД.ММ.ГГГГ[ ЧЧ:ММ]) или ISO (ГГГГ-ММ-ДД) в date."""
+        s = str(raw or "").strip()
+        if not s:
+            return None
+        token = s.split()[0].strip()
+        for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(token, fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    def get_period_wrapped_stats(
+        self,
+        period_key: str = "year",
+        ref_date: Optional[date] = None,
+    ) -> dict[str, Any]:
+        """
+        Собирает комплексную статистику личных результатов («Итоги года / Итоги периода», v7.0)
+        за выбранный период: year / prev_year / quarter / month / all.
+        """
+        today = ref_date if ref_date is not None else date.today()
+        p_key = str(period_key or "year").strip().lower()
+        if p_key not in ("year", "prev_year", "quarter", "month", "all"):
+            p_key = "year"
+
+        month_names_ru = (
+            "", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+            "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+        )
+        month_short_ru = (
+            "", "Янв", "Фев", "Мар", "Апр", "Май", "Июн",
+            "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек",
+        )
+
+        start_d: Optional[date] = None
+        end_d: Optional[date] = None
+        if p_key == "year":
+            y = today.year
+            start_d, end_d = date(y, 1, 1), date(y, 12, 31)
+            period_label = f"Итоги {y} года"
+            date_range_label = f"01.01.{y} — 31.12.{y}"
+        elif p_key == "prev_year":
+            y = today.year - 1
+            start_d, end_d = date(y, 1, 1), date(y, 12, 31)
+            period_label = f"Итоги {y} года"
+            date_range_label = f"01.01.{y} — 31.12.{y}"
+        elif p_key == "quarter":
+            q = (today.month - 1) // 3 + 1
+            q_start_m = (q - 1) * 3 + 1
+            q_end_m = q_start_m + 2
+            start_d = date(today.year, q_start_m, 1)
+            end_d = date(today.year, 12, 31) if q_end_m == 12 else (date(today.year, q_end_m + 1, 1) - timedelta(days=1))
+            period_label = f"Итоги {q}-го квартала {today.year}"
+            date_range_label = f"{start_d.strftime('%d.%m.%Y')} — {end_d.strftime('%d.%m.%Y')}"
+        elif p_key == "month":
+            start_d = date(today.year, today.month, 1)
+            end_d = date(today.year, 12, 31) if today.month == 12 else (date(today.year, today.month + 1, 1) - timedelta(days=1))
+            period_label = f"Итоги: {month_names_ru[today.month]} {today.year}"
+            date_range_label = f"{start_d.strftime('%d.%m.%Y')} — {end_d.strftime('%d.%m.%Y')}"
+        else:
+            period_label = "Итоги за всё время"
+            date_range_label = "Вся история базы данных"
+
+        def _in_range(d_val: Optional[date]) -> bool:
+            if p_key == "all":
+                return True
+            if d_val is None:
+                return False
+            if start_d is not None and d_val < start_d:
+                return False
+            if end_d is not None and d_val > end_d:
+                return False
+            return True
+
+        with self._connect() as conn:
+            t_rows = conn.execute(
+                "SELECT id, title, category, priority, status, entity_ref, deadline, created_at, updated_at FROM tasks WHERE COALESCE(deleted_at, '') = ''"
+            ).fetchall()
+            sub_rows = conn.execute(
+                "SELECT s.task_id, s.is_done FROM subtasks s INNER JOIN tasks t ON t.id = s.task_id WHERE COALESCE(t.deleted_at, '') = ''"
+            ).fetchall()
+            log_rows = conn.execute(
+                "SELECT l.task_id, l.created_at FROM logs l INNER JOIN tasks t ON t.id = l.task_id WHERE COALESCE(t.deleted_at, '') = ''"
+            ).fetchall()
+            att_rows = conn.execute(
+                "SELECT a.task_id, a.added_at FROM attachments a INNER JOIN tasks t ON t.id = a.task_id WHERE COALESCE(t.deleted_at, '') = ''"
+            ).fetchall()
+            lib_rows = conn.execute("SELECT id, added_at FROM library_documents").fetchall()
+
+        groups_full = self.get_task_groups_full()
+        all_groups = groups_full["groups_list"]
+
+        sub_by_task: dict[int, tuple[int, int]] = {}
+        for sr in sub_rows:
+            tid = int(sr["task_id"])
+            dn, tot = sub_by_task.get(tid, (0, 0))
+            sub_by_task[tid] = (dn + (1 if int(sr["is_done"] or 0) == 1 else 0), tot + 1)
+
+        tasks_created = 0
+        tasks_completed = 0
+        tasks_active_now = 0
+        tasks_in_progress_now = 0
+        tasks_frozen_now = 0
+        tasks_postponed_now = 0
+        procedural_completed = 0
+        touched_task_ids: set[int] = set()
+        active_dates: set[date] = set()
+        has_prev_year_data = False
+        prev_y = today.year - 1
+
+        cat_stats: dict[str, list[int]] = {}
+        cp_counts: dict[str, int] = {}
+
+        buckets: list[dict[str, Any]] = []
+        bucket_idx_by_month: dict[int, int] = {}
+        bucket_idx_by_ym: dict[tuple[int, int], int] = {}
+        if p_key in ("year", "prev_year"):
+            chart_year = today.year if p_key == "year" else (today.year - 1)
+            for m_i in range(1, 13):
+                bucket_idx_by_month[m_i] = len(buckets)
+                buckets.append({"label": month_short_ru[m_i], "full_label": f"{month_names_ru[m_i]} {chart_year}", "created": 0, "completed": 0, "logs": 0, "score": 0})
+        elif p_key == "quarter":
+            q = (today.month - 1) // 3 + 1
+            for m_i in range((q - 1) * 3 + 1, (q - 1) * 3 + 4):
+                bucket_idx_by_month[m_i] = len(buckets)
+                buckets.append({"label": month_short_ru[m_i], "full_label": f"{month_names_ru[m_i]} {today.year}", "created": 0, "completed": 0, "logs": 0, "score": 0})
+        elif p_key == "month":
+            for w_i in range(1, 6):
+                buckets.append({"label": f"Нед {w_i}", "full_label": f"{w_i}-я неделя ({month_names_ru[today.month]})", "created": 0, "completed": 0, "logs": 0, "score": 0})
+        else:
+            all_month_keys: list[tuple[int, int]] = []
+            cy, cm = today.year, today.month
+            for _ in range(12):
+                all_month_keys.append((cy, cm))
+                cm -= 1
+                if cm == 0:
+                    cm = 12
+                    cy -= 1
+            all_month_keys.reverse()
+            for idx_b, (by, bm) in enumerate(all_month_keys):
+                bucket_idx_by_ym[(by, bm)] = idx_b
+                buckets.append({"label": f"{month_short_ru[bm]}\n{str(by)[2:]}", "full_label": f"{month_names_ru[bm]} {by}", "created": 0, "completed": 0, "logs": 0, "score": 0})
+
+        def _bucket_for_date(d_val: Optional[date]) -> Optional[int]:
+            if d_val is None or not buckets:
+                return None
+            if p_key in ("year", "prev_year", "quarter"):
+                return bucket_idx_by_month.get(d_val.month)
+            if p_key == "month":
+                return min(4, max(0, (d_val.day - 1) // 7))
+            return bucket_idx_by_ym.get((d_val.year, d_val.month))
+
+        for tr in t_rows:
+            tid = int(tr["id"])
+            st_val = str(tr["status"] or "")
+            st_cf = st_val.strip().casefold()
+            is_done = st_cf == STATUS_COMPLETED.casefold()
+            c_date = self._parse_any_ts_to_date(tr["created_at"])
+            u_date = self._parse_any_ts_to_date(tr["updated_at"]) or c_date
+
+            if (c_date and c_date.year == prev_y) or (u_date and u_date.year == prev_y):
+                has_prev_year_data = True
+
+            if not is_done:
+                tasks_active_now += 1
+                if st_cf == STATUS_IN_PROGRESS.casefold():
+                    tasks_in_progress_now += 1
+                elif st_cf == STATUS_FROZEN.casefold():
+                    tasks_frozen_now += 1
+                elif st_cf == STATUS_POSTPONED.casefold():
+                    tasks_postponed_now += 1
+
+            created_in = _in_range(c_date)
+            completed_in = is_done and _in_range(u_date)
+            updated_in = _in_range(u_date)
+
+            if created_in:
+                tasks_created += 1
+                if c_date is not None:
+                    active_dates.add(c_date)
+                    bi = _bucket_for_date(c_date)
+                    if bi is not None:
+                        buckets[bi]["created"] += 1
+            if completed_in:
+                tasks_completed += 1
+                if str(tr["priority"] or "") == PRIORITY_PROCEDURAL:
+                    procedural_completed += 1
+                if u_date is not None:
+                    active_dates.add(u_date)
+                    bi = _bucket_for_date(u_date)
+                    if bi is not None:
+                        buckets[bi]["completed"] += 1
+
+            if created_in or completed_in or updated_in:
+                touched_task_ids.add(tid)
+                cat_nm = str(tr["category"] or "Прочее").strip() or "Прочее"
+                cs = cat_stats.setdefault(cat_nm, [0, 0])
+                cs[0] += 1
+                if completed_in:
+                    cs[1] += 1
+                ent_raw = str(tr["entity_ref"] or "").strip()
+                if ent_raw:
+                    for part in ent_raw.split(";"):
+                        cp_nm = part.strip()
+                        if cp_nm:
+                            cp_counts[cp_nm] = cp_counts.get(cp_nm, 0) + 1
+
+        logs_count = 0
+        for lr in log_rows:
+            ld = self._parse_any_ts_to_date(lr["created_at"])
+            if ld and ld.year == prev_y:
+                has_prev_year_data = True
+            if _in_range(ld):
+                logs_count += 1
+                touched_task_ids.add(int(lr["task_id"]))
+                if ld is not None:
+                    active_dates.add(ld)
+                    bi = _bucket_for_date(ld)
+                    if bi is not None:
+                        buckets[bi]["logs"] += 1
+
+        attachments_added = 0
+        for ar in att_rows:
+            ad = self._parse_any_ts_to_date(ar["added_at"])
+            if _in_range(ad):
+                attachments_added += 1
+                if ad is not None:
+                    active_dates.add(ad)
+
+        library_docs_added = 0
+        for ldr in lib_rows:
+            ld_d = self._parse_any_ts_to_date(ldr["added_at"])
+            if _in_range(ld_d):
+                library_docs_added += 1
+                if ld_d is not None:
+                    active_dates.add(ld_d)
+
+        subtasks_done = 0
+        subtasks_total = 0
+        for tid in touched_task_ids:
+            dn, tot = sub_by_task.get(tid, (0, 0))
+            subtasks_done += dn
+            subtasks_total += tot
+
+        for b in buckets:
+            b["score"] = b["completed"] * 4 + b["created"] * 2 + b["logs"]
+
+        peak_bucket = max(buckets, key=lambda b: (b["score"], b["completed"], b["logs"])) if buckets else None
+        if peak_bucket is not None and peak_bucket["score"] <= 0:
+            peak_bucket = None
+
+        sorted_days = sorted(active_dates)
+        best_streak = 0
+        cur_streak = 0
+        prev_d: Optional[date] = None
+        for d_cur in sorted_days:
+            if prev_d is not None and (d_cur - prev_d).days == 1:
+                cur_streak += 1
+            else:
+                cur_streak = 1
+            if cur_streak > best_streak:
+                best_streak = cur_streak
+            prev_d = d_cur
+
+        groups_total = len(all_groups)
+        groups_completed = sum(1 for g in all_groups if g["tasks_count"] > 0 and g["active_count"] == 0)
+        groups_active = sum(1 for g in all_groups if g["active_count"] > 0)
+        top_groups = sorted([g for g in all_groups if g["tasks_count"] > 0], key=lambda g: (-g["tasks_count"], g["id"]))[:4]
+        top_categories = sorted([(k, v[0], v[1]) for k, v in cat_stats.items()], key=lambda x: (-x[1], -x[2], x[0].casefold()))[:4]
+        top_counterparties = sorted(cp_counts.items(), key=lambda x: (-x[1], x[0].casefold()))[:4]
+
+        docs_total = attachments_added + library_docs_added
+        total_touched = len(touched_task_ids)
+        completion_rate_pct = int(round((tasks_completed / total_touched) * 100)) if total_touched > 0 else 0
+
+        if procedural_completed >= 2:
+            badge_title = "Страж процессуальных сроков"
+            badge_note = f"Безупречно закрыто дел с процессуальными сроками: {procedural_completed}."
+        elif groups_total >= 2 and groups_completed >= 1:
+            badge_title = "Архитектор правовых массивов"
+            badge_note = f"Системная работа с общими задачами: полностью доведено до результата {groups_completed} из {groups_total}."
+        elif subtasks_done >= 15:
+            badge_title = "Мастер пошаговой реализации"
+            badge_note = f"Завершено {subtasks_done} промежуточных этапов — каждый сложный вопрос разобран по полочкам."
+        elif docs_total >= 15:
+            badge_title = "Хранитель правового архива"
+            badge_note = f"Сформирован и подшит массив из {docs_total} документов и материалов дел."
+        elif tasks_completed >= 5:
+            badge_title = "Мастер закрытия поручений"
+            badge_note = f"Успешно доведено до статуса «Выполнена» {tasks_completed} правовых задач."
+        elif logs_count >= 20:
+            badge_title = "Летописец юридической практики"
+            badge_note = f"Зафиксировано {logs_count} записей в журнале хода работы — ни одна деталь не потеряна."
+        else:
+            badge_title = "Надёжный правовой курс"
+            badge_note = "Все поручения, сроки и документы собраны в единой системе и находятся под контролем."
+
+        return {
+            "period_key": p_key, "period_label": period_label, "date_range_label": date_range_label,
+            "year_num": today.year, "has_prev_year_data": has_prev_year_data,
+            "tasks_created": tasks_created, "tasks_completed": tasks_completed, "tasks_touched": total_touched,
+            "tasks_active_now": tasks_active_now, "tasks_in_progress_now": tasks_in_progress_now,
+            "tasks_frozen_now": tasks_frozen_now, "tasks_postponed_now": tasks_postponed_now,
+            "completion_rate_pct": completion_rate_pct, "subtasks_done": subtasks_done, "subtasks_total": subtasks_total,
+            "logs_count": logs_count, "attachments_added": attachments_added, "library_docs_added": library_docs_added,
+            "docs_total": docs_total, "groups_total": groups_total, "groups_completed": groups_completed,
+            "groups_active": groups_active, "top_groups": top_groups, "top_categories": top_categories,
+            "top_counterparties": top_counterparties, "buckets": buckets, "peak_bucket": peak_bucket,
+            "active_days_count": len(active_dates), "best_streak_days": best_streak,
+            "procedural_completed": procedural_completed, "badge_title": badge_title, "badge_note": badge_note,
+            "generated_at": now_ru_str(),
+        }
+
+    def export_wrapped_to_html(
+        self,
+        file_path: str,
+        period_key: str = "year",
+        ref_date: Optional[date] = None,
+    ) -> str:
+        """
+        Формирует автономную новогоднюю / управленческую HTML-открытку «Итоги года / периода»
+        (LegalPlanner Wrapped v7.0) с SVG-графиком активности, анимацией снега и чистой печатью A4.
+        """
+        stats = self.get_period_wrapped_stats(period_key=period_key, ref_date=ref_date)
+        buckets = stats["buckets"]
+        peak = stats["peak_bucket"]
+
+        svg_w, svg_h = 840, 196
+        n_b = max(1, len(buckets))
+        max_score = max([int(b["score"]) for b in buckets] + [1])
+        pad_l, pad_r, pad_t, pad_b = 26, 20, 28, 38
+        plot_w = svg_w - pad_l - pad_r
+        plot_h = svg_h - pad_t - pad_b
+        step = plot_w / n_b
+        bar_w = max(16, min(46, step * 0.56))
+        svg_bars: list[str] = [
+            f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{svg_w - pad_r}" y2="{pad_t + plot_h}" stroke="#cbd5e1" stroke-width="1.5"/>'
+        ]
+        for idx_b, b in enumerate(buckets):
+            sc_v = int(b["score"])
+            bh = max(4.0, (sc_v / max_score) * plot_h) if sc_v > 0 else 3.0
+            bx = pad_l + idx_b * step + (step - bar_w) / 2.0
+            by = pad_t + plot_h - bh
+            is_peak = (peak is not None and b is peak)
+            fill_c = "url(#gradPeak)" if is_peak else ("url(#gradBar)" if sc_v > 0 else "#e2e8f0")
+            lbl_clean = html.escape(b["label"].replace("\n", " "))
+            if is_peak:
+                svg_bars.append(
+                    f'<text x="{bx + bar_w/2:.1f}" y="{max(14, by - 8):.1f}" text-anchor="middle" '
+                    f'font-size="11" font-weight="700" fill="#b45309">★ {sc_v}</text>'
+                )
+            elif sc_v > 0:
+                svg_bars.append(
+                    f'<text x="{bx + bar_w/2:.1f}" y="{max(14, by - 6):.1f}" text-anchor="middle" '
+                    f'font-size="10" font-weight="600" fill="#334155">{sc_v}</text>'
+                )
+            tip_b = html.escape(f"{b['full_label']}: выполнено {b['completed']}, создано {b['created']}, записей журнала {b['logs']}")
+            svg_bars.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" rx="5" fill="{fill_c}"><title>{tip_b}</title></rect>')
+            svg_bars.append(
+                f'<text x="{bx + bar_w/2:.1f}" y="{pad_t + plot_h + 18:.1f}" text-anchor="middle" '
+                f'font-size="10.5" font-weight="{"700" if is_peak else "500"}" fill="{"#0f172a" if is_peak else "#64748b"}">{lbl_clean}</text>'
+            )
+
+        chart_svg = (
+            f'<svg viewBox="0 0 {svg_w} {svg_h}" width="100%" height="196" xmlns="http://www.w3.org/2000/svg">'
+            '<defs>'
+            '<linearGradient id="gradBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#60a5fa"/></linearGradient>'
+            '<linearGradient id="gradPeak" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d97706"/><stop offset="100%" stop-color="#fbbf24"/></linearGradient>'
+            '</defs>' + "".join(svg_bars) + "</svg>"
+        )
+
+        max_cat = max([c[1] for c in stats["top_categories"]] + [1])
+        cat_rows_html = "".join(
+            f'<div class="bar-row"><div class="bar-meta"><span>{html.escape(nm)}</span><strong>{tot} дел (закр.: {dn})</strong></div>'
+            f'<div class="bar-track"><div class="bar-fill" style="width:{max(8, int(round(tot/max_cat*100)))}%;"></div></div></div>'
+            for nm, tot, dn in stats["top_categories"]
+        ) or '<p class="muted">За выбранный период активности по категориям пока нет.</p>'
+
+        max_cp = max([c[1] for c in stats["top_counterparties"]] + [1])
+        cp_rows_html = "".join(
+            f'<div class="bar-row"><div class="bar-meta"><span>{html.escape(nm)}</span><strong>{cnt}</strong></div>'
+            f'<div class="bar-track"><div class="bar-fill bar-teal" style="width:{max(8, int(round(cnt/max_cp*100)))}%;"></div></div></div>'
+            for nm, cnt in stats["top_counterparties"]
+        ) or '<p class="muted">Контрагенты и объекты за этот период не указаны.</p>'
+
+        grp_pills_html = "".join(
+            f'<span class="grp-pill">🔗 {html.escape(g["title"] or ("Общая задача #" + str(g["id"])))} <strong>({g["tasks_count"]})</strong></span>'
+            for g in stats["top_groups"]
+        ) or '<span class="muted">Общие задачи пока не создавались.</span>'
+
+        peak_html = (
+            f'Пик продуктивности: <strong>{html.escape(peak["full_label"])}</strong> '
+            f'(выполнено дел: {peak["completed"]}, создано: {peak["created"]}, записей журнала: {peak["logs"]})'
+            if peak is not None else "Активность за выбранный период ещё только набирает обороты."
+        )
+
+        html_doc = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>🎄 {html.escape(stats['period_label'])} — Юридический планер v{APP_VERSION}</title>
+    <style>
+        @page {{ size: A4 portrait; margin: 12mm; }}
+        * {{ box-sizing: border-box; }}
+        body {{ margin: 0; padding: 24px 16px 40px; font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; background: linear-gradient(160deg, #e0f2fe 0%, #f1f5f9 45%, #fef3c7 100%); min-height: 100vh; }}
+        .snow-canvas {{ position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }}
+        body.snow-off .snow-canvas {{ display: none; }}
+        .wrap {{ position: relative; z-index: 2; max-width: 900px; margin: 0 auto; background: rgba(255, 255, 255, 0.96); border: 1px solid #cbd5e1; border-radius: 18px; box-shadow: 0 18px 48px rgba(15, 23, 42, 0.14); overflow: hidden; }}
+        .hero {{ position: relative; background: linear-gradient(135deg, #0b2239 0%, #164e63 52%, #14532d 100%); color: #ffffff; padding: 28px 30px 24px; }}
+        .hero::before {{ content: ""; position: absolute; top: 0; left: 0; right: 0; height: 6px; background: repeating-linear-gradient(90deg, #16a34a 0 26px, #dc2626 26px 52px, #fbbf24 52px 78px, #38bdf8 78px 104px); }}
+        .hero-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }}
+        .hero h1 {{ margin: 0 0 6px; font-size: 26px; letter-spacing: -0.3px; }}
+        .hero-sub {{ margin: 0; font-size: 13.5px; color: #bae6fd; }}
+        .ver-pill {{ background: rgba(251, 191, 36, 0.18); border: 1px solid rgba(251, 191, 36, 0.7); color: #fef3c7; padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }}
+        .badge-banner {{ margin-top: 16px; padding: 12px 16px; border-radius: 12px; background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.28); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }}
+        .badge-title {{ font-size: 16px; font-weight: 800; color: #fde68a; }}
+        .badge-note {{ font-size: 13px; color: #f8fafc; margin-top: 2px; }}
+        .toolbar {{ display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 10px 24px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }}
+        .tbtn {{ border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }}
+        .tbtn:hover {{ background: #eff6ff; border-color: #60a5fa; }}
+        .tbtn-primary {{ background: #2563eb; border-color: #1d4ed8; color: #ffffff; }}
+        .tbtn-primary:hover {{ background: #1d4ed8; }}
+        .content {{ padding: 22px 26px 26px; }}
+        .kpi-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }}
+        .kpi {{ border-radius: 12px; padding: 14px 16px; border: 1px solid #cbd5e1; border-top: 4px solid #2563eb; background: #f8fafc; }}
+        .kpi-val {{ font-size: 28px; font-weight: 800; line-height: 1.1; color: #0f172a; }}
+        .kpi-lbl {{ font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: #475569; margin-bottom: 4px; }}
+        .kpi-sub {{ font-size: 11.5px; color: #64748b; margin-top: 4px; }}
+        .k-green {{ background: #ecfdf5; border-color: #a7f3d0; border-top-color: #16a34a; }} .k-green .kpi-val {{ color: #15803d; }}
+        .k-blue {{ background: #eff6ff; border-color: #bfdbfe; border-top-color: #2563eb; }} .k-blue .kpi-val {{ color: #1d4ed8; }}
+        .k-violet {{ background: #f5f3ff; border-color: #ddd6fe; border-top-color: #7c3aed; }} .k-violet .kpi-val {{ color: #6d28d9; }}
+        .k-amber {{ background: #fffbeb; border-color: #fde68a; border-top-color: #d97706; }} .k-amber .kpi-val {{ color: #b45309; }}
+        .k-teal {{ background: #ecfeff; border-color: #a5f3fc; border-top-color: #0e7490; }} .k-teal .kpi-val {{ color: #0e7490; }}
+        .k-rose {{ background: #fff1f2; border-color: #fecdd3; border-top-color: #e11d48; }} .k-rose .kpi-val {{ color: #be123c; }}
+        .card {{ border: 1px solid #e2e8f0; border-radius: 12px; padding: 15px 18px; background: #ffffff; margin-bottom: 16px; }}
+        .card h2 {{ margin: 0 0 8px; font-size: 15px; color: #0f172a; }}
+        .peak-line {{ font-size: 12.5px; color: #475569; margin: 0 0 8px; }}
+        .cols-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }}
+        .bar-row {{ margin-bottom: 9px; }}
+        .bar-meta {{ display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; gap: 8px; }}
+        .bar-track {{ height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }}
+        .bar-fill {{ height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2563eb, #60a5fa); }}
+        .bar-teal {{ background: linear-gradient(90deg, #0e7490, #22d3ee); }}
+        .grp-pill {{ display: inline-block; margin: 3px 6px 3px 0; padding: 5px 10px; border-radius: 999px; background: #e0f2fe; border: 1px solid #7dd3fc; color: #075985; font-size: 12px; }}
+        .muted {{ color: #64748b; font-size: 12.5px; }}
+        .footer {{ text-align: center; padding: 12px 20px 16px; font-size: 11.5px; color: #64748b; border-top: 1px solid #e2e8f0; background: #f8fafc; }}
+        @media print {{
+            body {{ background: #ffffff; padding: 0; }}
+            .snow-canvas, .toolbar {{ display: none !important; }}
+            .wrap {{ box-shadow: none; border: none; }}
+            .hero, .kpi, .bar-fill, .grp-pill {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+        }}
+    </style>
+</head>
+<body>
+<canvas class="snow-canvas" id="wrappedSnow"></canvas>
+<div class="wrap">
+    <header class="hero">
+        <div class="hero-top">
+            <div>
+                <h1>🎄 {html.escape(stats['period_label'])}</h1>
+                <p class="hero-sub">LegalPlanner Wrapped • Период: {html.escape(stats['date_range_label'])} • Сформировано: {html.escape(stats['generated_at'])}</p>
+            </div>
+            <div class="ver-pill">★ Юридический планер v{APP_VERSION}</div>
+        </div>
+        <div class="badge-banner">
+            <div>
+                <div class="badge-title">🏆 {html.escape(stats['badge_title'])}</div>
+                <div class="badge-note">{html.escape(stats['badge_note'])}</div>
+            </div>
+            <div style="font-size:12.5px;color:#e0f2fe;">Закрытие: <strong>{stats['completion_rate_pct']}%</strong> &nbsp;•&nbsp; Сейчас в работе: <strong>{stats['tasks_active_now']}</strong></div>
+        </div>
+    </header>
+    <div class="toolbar">
+        <button class="tbtn" id="btnSnow" onclick="toggleSnow()">❄ Снег: Вкл</button>
+        <button class="tbtn tbtn-primary" onclick="window.print()">🖨 Печать / PDF (A4)</button>
+    </div>
+    <main class="content">
+        <div class="kpi-grid">
+            <div class="kpi k-green"><div class="kpi-lbl">Выполнено дел</div><div class="kpi-val">{stats['tasks_completed']}</div><div class="kpi-sub">Создано новых: {stats['tasks_created']} • Проц. сроков: {stats['procedural_completed']}</div></div>
+            <div class="kpi k-blue"><div class="kpi-lbl">Закрыто этапов</div><div class="kpi-val">{stats['subtasks_done']}</div><div class="kpi-sub">Из {stats['subtasks_total']} этапов по делам периода</div></div>
+            <div class="kpi k-violet"><div class="kpi-lbl">Записей в журнале</div><div class="kpi-val">{stats['logs_count']}</div><div class="kpi-sub">Хронология действий и переговоров</div></div>
+            <div class="kpi k-amber"><div class="kpi-lbl">Документов и файлов</div><div class="kpi-val">{stats['docs_total']}</div><div class="kpi-sub">Вложений: {stats['attachments_added']} • Библиотека: {stats['library_docs_added']}</div></div>
+            <div class="kpi k-teal"><div class="kpi-lbl">Общие задачи (массивы)</div><div class="kpi-val">{stats['groups_total']}</div><div class="kpi-sub">Завершено полностью: {stats['groups_completed']} • Активных: {stats['groups_active']}</div></div>
+            <div class="kpi k-rose"><div class="kpi-lbl">Активных рабочих дней</div><div class="kpi-val">{stats['active_days_count']}</div><div class="kpi-sub">Лучшая серия подряд: {stats['best_streak_days']} дн.</div></div>
+        </div>
+        <div class="card"><h2>📊 Динамика активности по периоду</h2><p class="peak-line">{peak_html}</p>{chart_svg}</div>
+        <div class="cols-2">
+            <div class="card" style="margin-bottom:0;"><h2>📂 Топ категорий дел</h2>{cat_rows_html}</div>
+            <div class="card" style="margin-bottom:0;"><h2>🏛 Топ контрагентов и объектов</h2>{cp_rows_html}</div>
+        </div>
+        <div class="card" style="margin-top:16px;margin-bottom:0;"><h2>🔗 Крупнейшие общие задачи (массивы связок)</h2><div>{grp_pills_html}</div></div>
+    </main>
+    <div class="footer">Юридический планер (Задачник юрисконсульта) v{APP_VERSION} • LegalPlanner Wrapped • С наступающим Новым годом! 🎄</div>
+</div>
+<script>
+(function() {{
+    var cv = document.getElementById("wrappedSnow");
+    if (!cv || !cv.getContext) return;
+    var ctx = cv.getContext("2d");
+    var flakes = [];
+    function resize() {{ cv.width = window.innerWidth; cv.height = window.innerHeight; }}
+    resize(); window.addEventListener("resize", resize);
+    for (var i = 0; i < 48; i++) {{ flakes.push({{ x: Math.random() * cv.width, y: Math.random() * cv.height, r: 1.5 + Math.random() * 2.8, vy: 0.6 + Math.random() * 1.1, vx: (Math.random() - 0.5) * 0.5 }}); }}
+    function tick() {{
+        if (!document.body.classList.contains("snow-off")) {{
+            ctx.clearRect(0, 0, cv.width, cv.height); ctx.fillStyle = "rgba(255,255,255,0.78)";
+            for (var i = 0; i < flakes.length; i++) {{
+                var f = flakes[i]; f.y += f.vy; f.x += f.vx + Math.sin(f.y * 0.015) * 0.35;
+                if (f.y > cv.height + 6) {{ f.y = -6; f.x = Math.random() * cv.width; }}
+                if (f.x > cv.width + 6) f.x = -6; if (f.x < -6) f.x = cv.width + 6;
+                ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+            }}
+        }}
+        requestAnimationFrame(tick);
+    }}
+    tick();
+    window.toggleSnow = function() {{
+        document.body.classList.toggle("snow-off");
+        var b = document.getElementById("btnSnow");
+        if (b) b.textContent = document.body.classList.contains("snow-off") ? "❄ Снег: Выкл" : "❄ Снег: Вкл";
+    }};
+}})();
+</script>
+</body>
+</html>
+"""
+        with open(file_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(html_doc)
+        return file_path
 
     def create_backup(self, custom_zip_path: Optional[str] = None) -> str:
         """
